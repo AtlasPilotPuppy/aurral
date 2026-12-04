@@ -1375,6 +1375,69 @@ test("YouTube Music sync uses the shared import path without logging its externa
   }
 });
 
+test("a YouTube Music sync gives the video ids to tracks saved before and to their existing jobs", async () => {
+  const originalStart = downloadWorker.start;
+  downloadWorker.start = async () => {};
+  vi.spyOn(youtubeMusicPlaylistClient, "getPlaylist").mockImplementation(async () => ({
+    id: "PLabcdefghij_123",
+    artworkUrl: null,
+    name: "Source title",
+    tracks: [
+      playlistTrack({
+        artistName: "music addicted",
+        trackName: "Old Song",
+        youtubeId: "abc123DEF45",
+      }),
+      playlistTrack({
+        artistName: "music addicted",
+        trackName: "New Song",
+        youtubeId: "zzz999ZZZ99",
+      }),
+    ],
+    stats: { sourceItems: 2, unavailable: 0, podcast: 0, incomplete: 0, duplicate: 0 },
+    excluded: [],
+  }));
+  try {
+    const saved = linkTracks([{ artistName: "music addicted", trackName: "Old Song" }], "yt-sync");
+    const playlist = flowPlaylistConfig.createStaticPlaylist({
+      id: "yt-sync",
+      name: "YouTube Mix",
+      ownerUserId: 7,
+      tracks: saved,
+      importSource: {
+        provider: "youtube-music-playlist",
+        externalId: "PLabcdefghij_123",
+        syncEnabled: true,
+        syncIntervalHours: 24,
+      },
+    });
+    const oldJobId = saved[0]!.canonicalJobId;
+    assert.equal(downloadTracker.getJob(oldJobId)?.youtubeId, null);
+
+    const result = await syncStaticPlaylistImport({
+      playlistId: playlist.id,
+      user: { id: 7 },
+      force: true,
+    });
+
+    assert.equal(result.skipped, false);
+    const tracks = requireFixture(flowPlaylistConfig.getStaticPlaylist(playlist.id)).tracks;
+    assert.deepEqual(
+      tracks.map((entry) => [entry.trackName, entry.youtubeId]),
+      [
+        ["Old Song", "abc123DEF45"],
+        ["New Song", "zzz999ZZZ99"],
+      ],
+    );
+    assert.equal(tracks[0]?.canonicalJobId, oldJobId);
+    assert.equal(downloadTracker.getJob(oldJobId)?.youtubeId, "abc123DEF45");
+    assert.equal(downloadTracker.getJob(tracks[1]!.canonicalJobId!)?.youtubeId, "zzz999ZZZ99");
+  } finally {
+    downloadWorker.start = originalStart;
+    downloadWorker.stop();
+  }
+});
+
 test("Spotify sync logs replacement tracks and excluded entries separately from download jobs", async () => {
   const originalStart = downloadWorker.start;
   const originalListPlaylistTracks = spotifyClient.listPlaylistTracks;
