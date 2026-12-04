@@ -831,12 +831,27 @@ export class LibraryManager {
       ? { name: album.albumArtist, mbid: VARIOUS_ARTISTS_MBID }
       : { name: artist?.name || album.albumArtist || "Unknown Artist", mbid: artist?.mbid || null };
     const compilation = isVariousArtistsCredit(credit.name, credit.mbid);
+    const creditNames = new Set(
+      [credit.name, ...storedStringList(artist?.metadata?.aliases)]
+        .filter((name): name is string => Boolean(name))
+        .map((name) => name.trim().toLowerCase()),
+    );
+    // An album filed under one artist can hold tracks by others, such as a tribute or a
+    // composer's collection. Such a track is matched by its own performer too.
     const artistAliasesFor = (track: LibraryTrackRecord) =>
       compilation
         ? [...new Set([track.artistName, ...(track.metadata?.artistAliases || [])])].filter(
             (name): name is string => Boolean(name && !isVariousArtistsCredit(name)),
           )
-        : storedStringList(artist?.metadata?.aliases);
+        : track.artistName && !creditNames.has(track.artistName.trim().toLowerCase())
+          ? [
+              ...new Set([
+                track.artistName,
+                ...(track.metadata?.artistAliases || []),
+                ...storedStringList(artist?.metadata?.aliases),
+              ]),
+            ]
+          : storedStringList(artist?.metadata?.aliases);
     const missingTracks = albumTracks.filter(
       (track) =>
         track.available !== true &&
