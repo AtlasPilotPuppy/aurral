@@ -1375,7 +1375,7 @@ test("YouTube Music sync uses the shared import path without logging its externa
   }
 });
 
-test("a YouTube Music sync gives the video ids to tracks saved before and to their existing jobs", async () => {
+test("a YouTube Music sync gives the video ids to tracks saved before and searches again the jobs that failed without one", async () => {
   const originalStart = downloadWorker.start;
   downloadWorker.start = async () => {};
   vi.spyOn(youtubeMusicPlaylistClient, "getPlaylist").mockImplementation(async () => ({
@@ -1393,12 +1393,23 @@ test("a YouTube Music sync gives the video ids to tracks saved before and to the
         trackName: "New Song",
         youtubeId: "zzz999ZZZ99",
       }),
+      playlistTrack({ artistName: "music addicted", trackName: "Quiet Song" }),
     ],
-    stats: { sourceItems: 2, unavailable: 0, podcast: 0, incomplete: 0, duplicate: 0 },
+    stats: { sourceItems: 3, unavailable: 0, podcast: 0, incomplete: 0, duplicate: 0 },
     excluded: [],
   }));
   try {
-    const saved = linkTracks([{ artistName: "music addicted", trackName: "Old Song" }], "yt-sync");
+    const saved = linkTracks(
+      [
+        { artistName: "music addicted", trackName: "Old Song" },
+        { artistName: "music addicted", trackName: "Quiet Song" },
+      ],
+      "yt-sync",
+    );
+    const oldJobId = saved[0]!.canonicalJobId!;
+    const quietJobId = saved[1]!.canonicalJobId!;
+    for (const jobId of [oldJobId, quietJobId])
+      downloadTracker.setFailed(jobId, "No suitable search results");
     const playlist = flowPlaylistConfig.createStaticPlaylist({
       id: "yt-sync",
       name: "YouTube Mix",
@@ -1411,7 +1422,6 @@ test("a YouTube Music sync gives the video ids to tracks saved before and to the
         syncIntervalHours: 24,
       },
     });
-    const oldJobId = saved[0]!.canonicalJobId;
     assert.equal(downloadTracker.getJob(oldJobId)?.youtubeId, null);
 
     const result = await syncStaticPlaylistImport({
@@ -1427,11 +1437,15 @@ test("a YouTube Music sync gives the video ids to tracks saved before and to the
       [
         ["Old Song", "abc123DEF45"],
         ["New Song", "zzz999ZZZ99"],
+        ["Quiet Song", undefined],
       ],
     );
     assert.equal(tracks[0]?.canonicalJobId, oldJobId);
     assert.equal(downloadTracker.getJob(oldJobId)?.youtubeId, "abc123DEF45");
     assert.equal(downloadTracker.getJob(tracks[1]!.canonicalJobId!)?.youtubeId, "zzz999ZZZ99");
+    // The job that learned its video is searched again. One whose source gave no video is left as it was.
+    assert.equal(downloadTracker.getJob(oldJobId)?.status, "pending");
+    assert.equal(downloadTracker.getJob(quietJobId)?.status, "failed");
   } finally {
     downloadWorker.start = originalStart;
     downloadWorker.stop();
