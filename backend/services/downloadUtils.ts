@@ -35,6 +35,7 @@ export type DownloadTrackFields = {
   albumTrackCount?: number | null;
   albumTrackTitles?: string[] | null;
   artistAliases?: string[] | null;
+  youtubeId?: string | null;
   manualReplacementSearch?: boolean;
 };
 
@@ -256,6 +257,7 @@ export function buildResolvedJobTrack(
       Array.isArray(job.artistAliases) && job.artistAliases.length
         ? job.artistAliases
         : normalizeStringList(track.artistAliases),
+    youtubeId: job.youtubeId || track.youtubeId || null,
     manualReplacementSearch: job.manualReplacementSearch === true,
   };
 }

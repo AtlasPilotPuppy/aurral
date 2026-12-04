@@ -143,6 +143,30 @@ test("a script rendition keeps its numbers and never comes from a guest, a versi
   assert.equal(pick(dj, { title: "Song", artists: ["田中太郎"] }), "selectable");
 });
 
+test("a track imported from a YouTube video accepts that video under any title and channel, and nothing else", () => {
+  const imported = {
+    title: "Geet Govind - Mangal Geet",
+    artists: ["music addicted"],
+    durationMs: 289000,
+    youtubeId: "abc123DEF45",
+  };
+  const upload = { title: "Bhajan | Full Audio", artists: ["Some Channel"], durationMs: 289500 };
+  const verdict = (request: typeof imported, candidate: typeof upload & { youtubeId: string }) =>
+    decideRecording(request, [candidate]).candidates[0];
+  const same = verdict(imported, { ...upload, youtubeId: "abc123DEF45" });
+  assert.deepEqual(same?.contradictions, []);
+  assert.ok(same?.evidence.includes("youtube-id"));
+  assert.ok(verdict(imported, { ...upload, youtubeId: "zzz999ZZZ99" })?.contradictions.length);
+  assert.ok(
+    verdict({ ...imported, youtubeId: "" }, { ...upload, youtubeId: "abc123DEF45" })?.contradictions
+      .length,
+  );
+  assert.deepEqual(
+    verdict(imported, { ...upload, durationMs: 400000, youtubeId: "abc123DEF45" })?.contradictions,
+    ["duration"],
+  );
+});
+
 test("oversized provider titles are not scored or selected", () => {
   const title = "Song ".repeat(110);
   const result = decideRecording({ title, artists: ["The Band"], durationMs: 180000 }, [

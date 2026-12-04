@@ -27,6 +27,7 @@ type TrackContext = {
   recordingMbid?: unknown;
   trackMbid?: unknown;
   recordingMbidAliases?: unknown;
+  youtubeId?: unknown;
   albumTrackCount?: unknown;
   albumTrackTitles?: unknown;
   secondaryTypes?: unknown;
@@ -79,6 +80,7 @@ export function buildTrackRequest(context: TrackContext = {}) {
     releaseMbid: cleanText(context.releaseMbid),
     recordingMbid: cleanText(context.recordingMbid || context.trackMbid),
     recordingMbidAliases: cleanTextList(context.recordingMbidAliases),
+    youtubeId: cleanText(context.youtubeId),
     variants: extractVariants(trackName),
     albumTrackCount: cleanPositiveInt(context.albumTrackCount),
     albumTrackTitles: cleanTextList(context.albumTrackTitles),
@@ -102,6 +104,7 @@ export function recordingRequest(
     pressingDurationsMs: request.pressingDurationsMs,
     recordingMbid: request.recordingMbid,
     recordingMbidAliases: request.recordingMbidAliases,
+    youtubeId: request.youtubeId || null,
     albumName: request.albumName,
     trackNumber: request.trackNumber,
     discNumber: request.discNumber,

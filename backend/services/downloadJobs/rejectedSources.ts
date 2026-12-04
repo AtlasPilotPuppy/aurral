@@ -24,6 +24,10 @@ const insertRejectedStmt = db.prepare<[string, string, string, number]>(
    VALUES (?, ?, ?, ?)`,
 );
 const deleteAllRejectedStmt = db.prepare("DELETE FROM rejected_download_sources");
+const forgetRejectedStmt = db.prepare<[string, string, string]>(
+  `DELETE FROM rejected_download_sources
+   WHERE target_key IN (SELECT value FROM json_each(?)) AND source = ? AND candidate_key = ?`,
+);
 
 const normalize = (value: string | null | undefined) =>
   String(value || "")
@@ -80,6 +84,17 @@ export function recordRejectedSource(
   const targetKey = targetKeyForCandidate(target, safeKey);
   if (!targetKey) return false;
   return insertRejectedStmt.run(targetKey, safeSource, safeKey, Date.now()).changes > 0;
+}
+
+// A rejection recorded before the track's source was known no longer holds for that source.
+export function forgetRejectedSource(
+  target: RejectedSourceTarget,
+  source: string,
+  candidateKey: string,
+) {
+  const keys = [primaryTrackKey(target), trackNameKey(target)].filter(Boolean);
+  if (keys.length === 0) return false;
+  return forgetRejectedStmt.run(JSON.stringify(keys), source, candidateKey).changes > 0;
 }
 
 export function clearRejectedSources() {

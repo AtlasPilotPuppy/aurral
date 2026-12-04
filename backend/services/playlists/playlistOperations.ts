@@ -582,6 +582,9 @@ function mergePreservedPlaylistTrack(
       albumMbid: track.albumMbid || current.albumMbid,
       trackMbid: track.trackMbid || current.trackMbid,
       releaseYear: track.releaseYear || current.releaseYear,
+      ...((track.youtubeId || current.youtubeId) && {
+        youtubeId: track.youtubeId || current.youtubeId,
+      }),
     }),
   };
 }
@@ -684,6 +687,10 @@ async function updateStaticPlaylistLocked({
     const nextTracks = normalizedTracks.map((track, index) => {
       const current = assigned.get(index);
       if (!current) return linkedTracks.shift()!;
+      // A track saved before its source was known learns it from the next sync.
+      if (track.youtubeId && current.canonicalJobId) {
+        downloadTracker.setYoutubeId(current.canonicalJobId, track.youtubeId);
+      }
       return {
         ...mergePreservedPlaylistTrack(current, track),
         canonicalJobId: current.canonicalJobId,

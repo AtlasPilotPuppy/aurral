@@ -312,23 +312,42 @@ async function searchFor(
     { config, timeoutMs },
   );
   return readJsonLines(stdout).flatMap((entry) => {
-    const id = String(entry.id || entry.url || "").trim();
-    if (!id) return [];
-    return [
-      {
-        id,
-        title: String(entry.title || "").trim(),
-        url:
-          String(entry.webpage_url || entry.url || "").trim() ||
-          `https://www.youtube.com/watch?v=${id}`,
-        channel: String(entry.channel || entry.uploader || "").trim(),
-        durationSec: readDurationSec(entry.duration),
-        liveStatus: String(entry.live_status || "")
-          .trim()
-          .toLowerCase(),
-      },
-    ];
+    const video = videoFromEntry(entry);
+    return video ? [video] : [];
   });
+}
+
+function videoFromEntry(entry: Record<string, unknown>) {
+  const id = String(entry.id || entry.url || "").trim();
+  if (!id) return null;
+  return {
+    id,
+    title: String(entry.title || "").trim(),
+    url:
+      String(entry.webpage_url || entry.url || "").trim() ||
+      `https://www.youtube.com/watch?v=${id}`,
+    channel: String(entry.channel || entry.uploader || "").trim(),
+    durationSec: readDurationSec(entry.duration),
+    liveStatus: String(entry.live_status || "")
+      .trim()
+      .toLowerCase(),
+  };
+}
+
+// The video an imported track came from, by its id, with the fields a search result has.
+async function lookupVideo(
+  config: YtdlpSettings | null = null,
+  id: string,
+  { timeoutMs = 60000 }: { timeoutMs?: number } = {},
+) {
+  const videoId = String(id || "").trim();
+  if (!/^[A-Za-z0-9_-]{11}$/u.test(videoId)) return null;
+  const { stdout } = await runYtdlp(
+    ["--dump-json", "--no-download", "--no-warnings", `https://www.youtube.com/watch?v=${videoId}`],
+    { config, timeoutMs },
+  );
+  const [entry] = readJsonLines(stdout);
+  return entry ? videoFromEntry(entry) : null;
 }
 
 async function findDownloadedAudio(dir: string) {
@@ -426,6 +445,10 @@ export class YtdlpClient {
 
   search(query: string, options?: Parameters<typeof searchFor>[2]) {
     return searchFor(this._config, query, options);
+  }
+
+  lookup(id: string, options?: Parameters<typeof lookupVideo>[2]) {
+    return lookupVideo(this._config, id, options);
   }
 
   stagingRoot() {

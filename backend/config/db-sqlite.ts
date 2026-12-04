@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import path from "path";
 import fs from "fs";
 import { SCHEMA_VERSION, missingUpgradeSteps } from "./upgrade-gate.ts";
+import { ensureYoutubeIdColumns } from "./youtube-id-columns.ts";
 import { migrateToJobQueue } from "./job-queue-migration.ts";
 import { convertLidarrLibrary } from "./lidarr-conversion.ts";
 import { migrate } from "./migrations.ts";
@@ -99,6 +100,7 @@ function prepareDatabase() {
     process.exit(1);
   }
   migrate(db);
+  ensureYoutubeIdColumns(db);
   initializeLibraryGenreIndex(db);
   initializeLibrarySearchIndex(db);
   initializeLibraryRevision(db);

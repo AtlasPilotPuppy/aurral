@@ -54,6 +54,8 @@ Aurral loads every page of the playlist before it shows the preview or changes a
 
 The preview shows how many tracks Aurral can import and how many it skips. Aurral skips unavailable entries, podcasts, rows without an artist or title, and duplicates. For a music video, Aurral uses the first author of the video as the artist, and the track can have no album.
 
+Aurral remembers the video each track came from. When no better source has the track, Aurral downloads that video with yt-dlp and trusts it as the track, even when its channel and title differ from the artist and title in the playlist, as long as its length matches. A synced playlist adds the video to tracks that were imported before Aurral kept it.
+
 Aurral supports public playlists. An unlisted playlist can work when YouTube allows anonymous access. Aurral cannot import private playlists, **Liked Music**, your library, or personal account playlists, because they need a Google sign-in.
 
 This import supplies only the tracklist. Your download clients find and download the tracks.

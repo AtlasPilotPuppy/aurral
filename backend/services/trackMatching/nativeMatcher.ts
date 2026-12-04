@@ -76,6 +76,7 @@ type RecordingRequest = {
   recordingMbid?: unknown;
   recording_mbid?: unknown;
   recordingMbidAliases?: NameList;
+  youtubeId?: string | null;
 };
 
 type RecordingCandidate = {
@@ -91,6 +92,7 @@ type RecordingCandidate = {
   recordingMbid?: unknown;
   recording_mbid?: unknown;
   isrcRecordingMbid?: unknown;
+  youtubeId?: string | null;
   durationMs?: unknown;
   duration_ms?: unknown;
   sizeBytes?: unknown;
@@ -439,14 +441,20 @@ export function compareRecording(
   // The ISRC names the recording, so a different title or artist credit
   // cannot contradict it. Length still can, under the same window as a
   // recording ID.
-  const effectiveContradictions = sameIsrc
-    ? contradictions.filter(
-        (contradiction) => contradiction !== "title" && contradiction !== "artist",
-      )
-    : contradictions;
+  // A track imported from a YouTube video that is offered as that very video is the recording
+  // the playlist holds: the uploader and the title it was given can differ from the artist and
+  // title the track carries, and its length still must not.
+  const sameVideo = Boolean(request.youtubeId) && request.youtubeId === candidate.youtubeId;
+  const effectiveContradictions =
+    sameIsrc || sameVideo
+      ? contradictions.filter(
+          (contradiction) => contradiction !== "title" && contradiction !== "artist",
+        )
+      : contradictions;
   const evidence = [];
   if (sameRecording) evidence.push("recording-mbid");
   if (sameIsrc) evidence.push("isrc");
+  if (sameVideo) evidence.push("youtube-id");
   if (title >= policy.minTitleSimilarity) evidence.push("title");
   if (artist != null && artist >= policy.minArtistSimilarity) evidence.push("artist");
   if (gap != null && gap <= policy.maxDurationGapMs) evidence.push("duration");
@@ -455,7 +463,11 @@ export function compareRecording(
     title * 0.55 +
       (artist ?? 0) * 0.2 +
       (gap == null ? 0 : Math.max(0, 1 - gap / policy.maxDurationGapMs)) * 0.25 +
-      (evidence.includes("recording-mbid") || evidence.includes("isrc") ? 0.2 : 0),
+      (evidence.includes("recording-mbid") ||
+      evidence.includes("isrc") ||
+      evidence.includes("youtube-id")
+        ? 0.2
+        : 0),
   );
   return {
     contradictions: effectiveContradictions,
@@ -690,18 +702,20 @@ export function verifyDownloadedRecording(
   // compareRecording normalizes the request's recording IDs before recording
   // the ISRC evidence, so this check reuses that result.
   const sameIsrc = result.evidence.includes("isrc");
+  // The video a track was imported from names its recording as an ISRC does.
+  const identified = sameIsrc || result.evidence.includes("youtube-id");
   // A file placed at another track keeps its place unless its ISRC names this
   // recording; the resolver only stamps codes that are unambiguous.
   if (
     sameAlbum &&
-    !sameIsrc &&
+    !identified &&
     isSiblingTrackPosition(request, observed.trackNumber, observed.discNumber)
   ) {
     result.contradictions.push("sibling-track-index");
   }
   if (
     observed.fileNameTitle &&
-    !result.evidence.includes("isrc") &&
+    !identified &&
     (titleContradiction(request.title, observed.fileNameTitle) ||
       (result.titleSimilarity >= policy.minTitleSimilarity &&
         titleMatchText(observed.fileNameTitle) &&
@@ -714,7 +728,7 @@ export function verifyDownloadedRecording(
   // resolved ISRC is its recording ID.
   if (
     !result.evidence.includes("recording-mbid") &&
-    !result.evidence.includes("isrc") &&
+    !identified &&
     !result.evidence.includes("title") &&
     !result.contradictions.includes("title")
   ) {
@@ -722,8 +736,7 @@ export function verifyDownloadedRecording(
   }
   let decision = "ambiguous";
   if (result.contradictions.length) decision = "no_match";
-  else if (result.evidence.includes("recording-mbid") || result.evidence.includes("isrc"))
-    decision = "matched";
+  else if (result.evidence.includes("recording-mbid") || identified) decision = "matched";
   else if (
     result.evidence.includes("title") &&
     result.evidence.includes("artist") &&

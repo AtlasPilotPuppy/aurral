@@ -213,6 +213,7 @@ const normalizeRows = (rows: YTNodes.MusicResponsiveListItem[]) => {
       trackName,
       albumName: row.item_type === "song" ? getNamedValue(row.album) || null : null,
       durationMs: normalizeDuration(row.duration),
+      youtubeId: row.id,
     });
     positions.push(position);
   }
