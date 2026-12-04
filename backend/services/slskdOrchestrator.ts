@@ -995,6 +995,18 @@ async function advanceSlskdSearch(
       index += 1;
       continue;
     }
+    const startDelayMs = slskdClient.searchStartDelayMs();
+    if (startDelayMs > 0) {
+      return {
+        payload: {
+          ...payload,
+          searchQueryIndex: index,
+          searchIds,
+          activeSearch: null,
+          delaySeconds: Math.ceil(startDelayMs / 1000),
+        },
+      };
+    }
     let created;
     try {
       created = await slskdClient.createSearch(query, {

@@ -421,12 +421,15 @@ function waitSearchDelay(ms: number, signal?: AbortSignal) {
   });
 }
 
-async function waitForSearchStartSlot(signal: AbortSignal) {
+function searchStartDelayMs() {
   const lastStartedAt = dbOps.getJSONSetting(SEARCH_STARTED_AT_SETTING, v.number()) ?? 0;
-  const waitMs =
-    lastStartedAt > 0
-      ? Math.min(SEARCH_START_GAP_MS, lastStartedAt + SEARCH_START_GAP_MS - Date.now())
-      : 0;
+  return lastStartedAt > 0
+    ? Math.max(0, Math.min(SEARCH_START_GAP_MS, lastStartedAt + SEARCH_START_GAP_MS - Date.now()))
+    : 0;
+}
+
+async function waitForSearchStartSlot(signal: AbortSignal) {
+  const waitMs = searchStartDelayMs();
   if (waitMs > 0) await waitSearchDelay(waitMs, signal);
   if (signal.aborted) throw new Error("slskd search cancelled");
 }
@@ -801,6 +804,12 @@ export class SlskdClient {
     const status = await this.testConnection({ force });
     const downloadPath = String(status?.downloadPath || "").trim();
     return downloadPath || null;
+  }
+
+  // How long until slskd may be given another search to start. A pipeline step that finds this above zero
+  // reschedules itself instead of holding the single worker loop for the gap.
+  searchStartDelayMs() {
+    return searchStartDelayMs();
   }
 
   async createSearch(searchText: string, options: SlskdSearchOptions = {}) {

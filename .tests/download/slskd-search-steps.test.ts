@@ -121,6 +121,31 @@ test("a Soulseek search advances one poll per pipeline step", async (t) => {
   assert.ok(third.candidates.length > 0);
 });
 
+test("a Soulseek search start inside the gap since the last one is rescheduled instead of waited for", async (t) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  t.onTestFinished(() => dbOps.setJSONSetting("slskdSearchStartedAt", 0));
+  const { created } = mockSearch(t, []);
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: "Gap Band", trackName: "Song", durationMs: 200000 },
+    "library",
+  );
+  dbOps.setJSONSetting("slskdSearchStartedAt", Date.now() - 1000);
+
+  const waiting = await processPipelinePayload({ phase: "search", source: "slskd", jobId });
+  assert.ok(isStepFrom(waiting, "slskd"));
+  assert.equal(waiting.phase, "search");
+  assert.equal(created.mock.calls.length, 0);
+  assert.equal(waiting.activeSearch ?? null, null);
+  assert.equal(waiting.delaySeconds, 6);
+
+  vi.advanceTimersByTime(waiting.delaySeconds * 1000);
+  const started = await processPipelinePayload(waiting);
+  assert.ok(isStepFrom(started, "slskd"));
+  assert.equal(created.mock.calls.length, 1);
+  assert.equal(started.activeSearch!.id, "search-1");
+});
+
 test("a Soulseek search that slskd keeps queued past five minutes waits for it to run", async (t) => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
   const responses = folderResponses("Queued Band", "Queued Album", ["Song"]);
@@ -705,7 +730,7 @@ test("after a restart Aurral resumes downloads first, then deletes only its slsk
   const soulseek = await startSoulseek(t);
   soulseek.loggedIn = true;
   const { doneId: orphanSourceId, searching: dropped } = await startUpgradeSearch("Orphan Band");
-  vi.advanceTimersByTime(5000);
+  vi.advanceTimersByTime(7000);
   const liveId = createTrackedJob(
     downloadTracker,
     {
