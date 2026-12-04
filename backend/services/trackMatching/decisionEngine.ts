@@ -79,6 +79,9 @@ function requestArtistNames(request: SearchTrackRequest) {
   return [request.artistName, ...(request.artistAliases || [])].filter(Boolean);
 }
 
+const candidateYoutubeId = (candidate: NormalizedCandidate) =>
+  candidate.source === "ytdlp" ? String(candidate.raw?.id ?? "").trim() || null : null;
+
 function youtubeMatcherCandidate(candidate: NormalizedCandidate, request: SearchTrackRequest) {
   const names = requestArtistNames(request);
   const claim = parseYoutubeTitle(candidate.title, names, request.trackName);
@@ -90,6 +93,7 @@ function youtubeMatcherCandidate(candidate: NormalizedCandidate, request: Search
     artists: [claim.artist, upload.channelArtist].filter(Boolean),
     durationMs: candidate.durationMs,
     recordingMbid: candidate.recordingMbid,
+    youtubeId: candidateYoutubeId(candidate),
   };
 }
 
@@ -113,6 +117,7 @@ function matcherCandidate(
         : [],
     durationMs: candidate.durationMs,
     recordingMbid: candidate.recordingMbid,
+    youtubeId: candidateYoutubeId(candidate),
   };
 }
 
@@ -188,22 +193,27 @@ function evaluate<Raw extends RawSearchResult>(
         match.durationGapMs != null &&
         match.durationGapMs <= MATCH_POLICY.selectedDurationGapMs;
       const songOffAlbum = song && !songOnRequestedAlbum;
+      // The video the track was imported from is the recording, so nothing but its length or a
+      // locked source can turn it down; the title it was uploaded under need not be the track's.
+      const knownVideo = match.evidence.includes("youtube-id");
       const decision: Decision =
-        locked ||
-        contradiction ||
-        (songOffAlbum && !exactSong) ||
-        match.titleSimilarity < MATCH_POLICY.minTitleSimilarity
+        locked || contradiction
           ? "reject"
-          : exactSong && songOnRequestedAlbum
+          : knownVideo
             ? "accept"
-            : exactSong
-              ? "verify"
-              : assessed.selectedIndex === index && !evidence?.folder?.yearConflicting
+            : (songOffAlbum && !exactSong) ||
+                match.titleSimilarity < MATCH_POLICY.minTitleSimilarity
+              ? "reject"
+              : exactSong && songOnRequestedAlbum
                 ? "accept"
-                : (match.score >= MATCH_POLICY.selectableScore && match.evidence.length >= 2) ||
-                    strongFolder
+                : exactSong
                   ? "verify"
-                  : "review";
+                  : assessed.selectedIndex === index && !evidence?.folder?.yearConflicting
+                    ? "accept"
+                    : (match.score >= MATCH_POLICY.selectableScore && match.evidence.length >= 2) ||
+                        strongFolder
+                      ? "verify"
+                      : "review";
       return [
         {
           candidateIndex: index,

@@ -568,6 +568,7 @@ test("manual deemix search falls back to artist aliases and title-only queries w
     releaseMbid: null,
     trackMbid: null,
     recordingMbidAliases: [],
+    youtubeId: null,
     releaseYear: "2005",
     durationMs: 185000,
     trackNumber: null,

@@ -103,6 +103,19 @@ const toResults = (results: YtdlpResult[]) =>
 
 async function searchTrack(track: ResolvedTrack, denied: ReadonlySet<string>) {
   assertYoutubeReady();
+  // A track imported from a YouTube video is that video: it is looked up by its id, and only a
+  // video that is gone or was turned down since sends the search below.
+  if (track.youtubeId && !denied.has(track.youtubeId)) {
+    try {
+      const known = await ytdlpClient.lookup(track.youtubeId);
+      if (known && !isYtdlpLiveResult(known)) return toResults([known]);
+    } catch (error) {
+      if (error instanceof SourceBusyError) throw error;
+      logger.info("ytdlp", "Could not look up the video a track was imported from", {
+        error: asAppError(error)?.message || String(error),
+      });
+    }
+  }
   const { queries, fallbackQuery } = buildYtdlpSearchQueries(track);
   let lastError = "";
   const searchOnce = async <Result extends YtdlpResult>(

@@ -629,6 +629,41 @@ test("a YouTube file gets another edition's length only as the artist's own audi
   );
 });
 
+test("the YouTube video a track was imported from is verified whatever its channel and title, never another or a wrong length", async () => {
+  const validate = (request: Record<string, unknown>, videoId: string, seconds = 248) =>
+    validateDownloadedTrackFile({
+      request: { ...GET_LUCKY, ...request },
+      candidate: { provider: { id: videoId, uploader: "Fan Edits" } },
+      filePath: `/staging/${videoId}.m4a`,
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: "Full Audio Bhajan", artist: "Fan Edits" }, seconds, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+  const imported = { youtubeId: "abc123DEF45" };
+  assert.equal(
+    (await validate(imported, "abc123DEF45")).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.notEqual((await validate({}, "abc123DEF45")).decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+  assert.notEqual(
+    (await validate(imported, "zzz999ZZZ99")).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.notEqual(
+    (await validate(imported, "abc123DEF45", 275)).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+});
+
 test("a YouTube title with extra uploader words goes to review instead of importing", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: {

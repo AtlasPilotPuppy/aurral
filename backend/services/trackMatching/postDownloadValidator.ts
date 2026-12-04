@@ -416,6 +416,7 @@ export async function validateDownloadedTrackFile({
       durationMs: actualDurationMs,
       recordingMbid: actual.recordingMbid,
       isrcRecordingMbid,
+      youtubeId: source === "ytdlp" ? readTagText(actual.provider.id) || null : null,
       album: actual.album,
       path: actual.path,
       filename: hasYtdlpIdFilename ? null : actual.filename,
@@ -499,8 +500,12 @@ export async function validateDownloadedTrackFile({
     !verification.evidence.includes("recording-mbid") &&
     !verification.evidence.includes("isrc");
   // Uploaders add words such as "Concept" or "Reworked" that no version rule
-  // knows, so a YouTube title must match exactly.
-  const titleAgrees = source !== "ytdlp" || verification.titleSimilarity === 1;
+  // knows, so a YouTube title must match exactly, unless it is the very video the
+  // track was imported from.
+  const titleAgrees =
+    source !== "ytdlp" ||
+    verification.evidence.includes("youtube-id") ||
+    verification.titleSimilarity === 1;
   const matched =
     titleAgrees &&
     (verification.decision === "matched" ||

@@ -140,6 +140,7 @@ export interface DownloadJobsRow {
   retry_cycle: number;
   active_attempt_id: string | null;
   cancelled_at: number | null;
+  youtube_id: string | null;
 }
 
 export interface DownloadJobsRevisionRow {
@@ -575,6 +576,7 @@ export interface PlaylistTracksRow {
   artist_aliases_json: string;
   reason: string | null;
   added_by_user_id: number | null;
+  youtube_id: string | null;
 }
 
 export interface PlaylistsRow {

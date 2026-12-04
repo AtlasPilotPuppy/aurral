@@ -84,6 +84,7 @@ function synthesizeLibraryTrackJob(track: PlaylistTrack, media: HydratedMediaRow
     albumTrackCount: null,
     albumTrackTitles: [],
     artistAliases: track.artistAliases,
+    youtubeId: track.youtubeId ?? null,
     playlistId: "library",
     playlistType: "library",
     playlistGeneration: 0,

@@ -289,6 +289,7 @@ export async function linkTracksToLibrary(
         const existing = referenced ?? bestLibraryJob(index, track);
         if (existing) {
           keepFor(existing, startedByPlaylist);
+          if (track.youtubeId) downloadTracker.setYoutubeId(existing.id, track.youtubeId);
           if (download && existing !== referenced && canRequeue(existing)) queued.add(existing.id);
           reusedJobIds.push(existing.id);
           linked.push({ ...track, canonicalJobId: existing.id });
