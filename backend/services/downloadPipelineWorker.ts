@@ -55,13 +55,43 @@ async function processLockedPipelineJob(
   }
 }
 
-export function processPipelineJob(
+// Fork-only measurement: AURRAL_PIPELINE_TRACE=1 logs how long each pipeline step waited for
+// its download step lock and how long it ran, per source and phase. Off by default.
+const tracingPipeline = () => process.env.AURRAL_PIPELINE_TRACE === "1";
+
+export async function processPipelineJob(
   payload: PipelinePayload,
   dependencies: PipelineDependencies = {},
 ) {
-  return withDownloadPayloadMutation(payload, (current) =>
-    processLockedPipelineJob(current, dependencies),
-  );
+  if (!tracingPipeline()) {
+    return withDownloadPayloadMutation(payload, (current) =>
+      processLockedPipelineJob(current, dependencies),
+    );
+  }
+  const queuedAt = Date.now();
+  let startedAt = 0;
+  let outcome = "ok";
+  try {
+    return await withDownloadPayloadMutation(payload, (current) => {
+      startedAt = Date.now();
+      return processLockedPipelineJob(current, dependencies);
+    });
+  } catch (error) {
+    outcome = "error";
+    throw error;
+  } finally {
+    const finishedAt = Date.now();
+    logger.info("pipeline-trace", "step", {
+      jobId: payload?.jobId || null,
+      phase: payload?.phase || null,
+      source: payload?.source || null,
+      candidateIndex: payload?.candidateIndex ?? null,
+      albumGrab: payload?.albumGrab === true,
+      lockWaitMs: (startedAt || finishedAt) - queuedAt,
+      runMs: startedAt ? finishedAt - startedAt : 0,
+      outcome,
+    });
+  }
 }
 
 const {
