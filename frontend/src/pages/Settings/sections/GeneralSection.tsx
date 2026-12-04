@@ -3,6 +3,7 @@ import { authClient } from "../../../utils/api/clients/auth.ts";
 import { setDateTimeFormat } from "../../../utils/dateTime.ts";
 import { queryKeys } from "../../../queryClient.ts";
 import { Select } from "../../../components/Select";
+import PillToggle from "../../../components/PillToggle";
 import { useServerSettings } from "../SettingsProviders";
 import { SettingsGroup, SettingsPage, SettingsRow } from "../SettingsLayout";
 import { ApiKeyRow } from "../components/ApiKeyRow";
@@ -31,6 +32,31 @@ export function GeneralSection() {
               { value: "day-first", label: "14:30 09/08/2026" },
               { value: "year-first", label: "2026/08/09 14:30" },
             ]}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup title="Search">
+        <SettingsRow
+          label="Also search Deezer for songs"
+          htmlFor="search-deezer-songs"
+          help="Adds Deezer's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists."
+        >
+          <PillToggle
+            id="search-deezer-songs"
+            checked={settings.integrations.general?.searchDeezerSongs === true}
+            aria-label="Also search Deezer for songs"
+            onChange={(event) =>
+              updateSettings({
+                ...settings,
+                integrations: {
+                  ...settings.integrations,
+                  general: {
+                    ...settings.integrations.general,
+                    searchDeezerSongs: event.target.checked,
+                  },
+                },
+              })
+            }
           />
         </SettingsRow>
       </SettingsGroup>

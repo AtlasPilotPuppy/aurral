@@ -18,6 +18,8 @@ import { searchUnifiedCatalog } from "./providers/metadataProvider.ts";
 import { parsePositiveInt } from "./searchService.ts";
 import { withCoverUrls } from "./releaseGroupCoverService.ts";
 import { getDownloadClient } from "./download/downloadClientSettings.ts";
+import { searchDeezerTracks } from "./apiClients/deezer.ts";
+import { dbOps } from "../db/helpers/index.ts";
 import type { TidalSong } from "./tidarrClient.ts";
 import {
   MATCH,
@@ -199,6 +201,31 @@ function toTidalSong(song: TidalSong): TrackSearchResult {
   };
 }
 
+type DeezerSong = Awaited<ReturnType<typeof searchDeezerTracks>>[number];
+
+function toDeezerSong(track: DeezerSong): TrackSearchResult | null {
+  const artistName = track.artist?.name?.trim();
+  if (!artistName) return null;
+  return {
+    type: "track",
+    source: "deezer",
+    id: `deezer:${track.id}`,
+    key: `deezer:${track.id}`,
+    title: track.title.trim(),
+    artistName,
+    albumTitle: track.album?.title?.trim() || null,
+    albumMbid: null,
+    libraryAlbumId: null,
+    streamPath: null,
+    trackMbid: null,
+    artistMbid: null,
+    durationMs: track.duration ? track.duration * 1000 : null,
+    coverUrl: track.album?.cover_medium ?? null,
+    deezerAlbumId: null,
+    inLibrary: false,
+  };
+}
+
 const byRank = <T>(left: Ranked<T>, right: Ranked<T>) =>
   Number(right.quality >= MATCH.prefix) - Number(left.quality >= MATCH.prefix) ||
   Number(right.popularity > 0) - Number(left.popularity > 0) ||
@@ -259,26 +286,89 @@ function pickTop(
   return artist?.item ?? album?.item ?? firstSong?.item ?? null;
 }
 
-const songIdentity = (artistName: string, title: string, durationMs?: number | null) =>
-  `${searchKey(artistName)}|${searchKey(title)}|${Math.round((durationMs ?? 0) / 1000)}`;
+const EXTRA_SONG_LIMIT = 10;
+// The same song on two services differs by a second or two, never by more.
+const SAME_SONG_LENGTH_MS = 4000;
 
-// Never rejects and never waits on the catalogue: a Tidal failure only means fewer songs.
-async function searchTidalSongs(text: string, signal: AbortSignal | undefined) {
-  try {
-    return {
-      songs: await getDownloadClient("tidarr").searchSongs(text, { signal }),
-      failed: false,
-    };
-  } catch (error) {
-    logger.info("search", "Tidal song search failed", { reason: safeLogDiagnostic(error) });
-    return { songs: [], failed: true };
-  }
+type ExtraSong = { item: TrackSearchResult; popularity: number };
+
+// A service that can name songs the catalogue lacks. Each one is off until its own setting
+// is on, and one failing never changes what the others or the catalogue return.
+const extraSongSources: {
+  key: string;
+  label: string;
+  enabled: () => boolean;
+  search: (text: string, signal: AbortSignal | undefined) => Promise<ExtraSong[]>;
+}[] = [
+  {
+    key: "tidal",
+    label: "Tidal",
+    enabled: () => getDownloadClient("tidarr").songSearchEnabled(),
+    search: async (text, signal) =>
+      (await getDownloadClient("tidarr").searchSongs(text, { signal })).map((song) => ({
+        item: toTidalSong(song),
+        popularity: song.popularity,
+      })),
+  },
+  {
+    key: "deezer",
+    label: "Deezer",
+    enabled: () => dbOps.getSettings()?.integrations?.general?.searchDeezerSongs === true,
+    search: async (text, signal) =>
+      (await searchDeezerTracks(text, { limit: EXTRA_SONG_LIMIT, signal })).flatMap((track) => {
+        const item = toDeezerSong(track);
+        return item ? [{ item, popularity: 0 }] : [];
+      }),
+  },
+];
+
+// Never rejects and never waits on the catalogue: a failure only means fewer songs.
+async function searchExtraSongs(
+  sources: typeof extraSongSources,
+  text: string,
+  signal: AbortSignal | undefined,
+) {
+  const answers = await Promise.all(
+    sources.map(async (source) => {
+      try {
+        return { songs: await source.search(text, signal), failed: false };
+      } catch (error) {
+        logger.info("search", `${source.label} song search failed`, {
+          reason: safeLogDiagnostic(error),
+        });
+        return { songs: [], failed: true };
+      }
+    }),
+  );
+  return {
+    songs: answers.flatMap((answer) => answer.songs),
+    failed: answers.some((answer) => answer.failed),
+  };
 }
 
-async function searchCatalog(text: string, signal: AbortSignal | undefined, withTidal: boolean) {
+const songKey = (song: TrackSearchResult) =>
+  `${searchKey(song.artistName)}|${searchKey(song.title)}`;
+
+function isNewSong(known: Map<string, (number | null | undefined)[]>, song: TrackSearchResult) {
+  const key = songKey(song);
+  const lengths = known.get(key) ?? [];
+  known.set(key, [...lengths, song.durationMs]);
+  return !lengths.some(
+    (length) =>
+      length == null ||
+      song.durationMs == null ||
+      Math.abs(length - song.durationMs) <= SAME_SONG_LENGTH_MS,
+  );
+}
+
+async function searchCatalog(
+  text: string,
+  signal: AbortSignal | undefined,
+  sources: typeof extraSongSources,
+) {
   const query = parseSearchQuery(text);
   if (!query) return null;
-  const tidal = withTidal ? searchTidalSongs(text, signal) : null;
+  const extra = sources.length ? searchExtraSongs(sources, text, signal) : null;
   let result: CatalogSearchResult | null = null;
   try {
     result = await searchUnifiedCatalog(text, { limit: CATALOG_WINDOW, signal });
@@ -301,20 +391,12 @@ async function searchCatalog(text: string, signal: AbortSignal | undefined, with
       popularity: track.listeners,
     };
   });
-  const found = tidal ? await tidal : { songs: [], failed: false };
-  const known = new Set(
-    songs.map(({ item }) => songIdentity(item.artistName, item.title, item.durationMs)),
-  );
-  for (const song of found.songs) {
-    const identity = songIdentity(song.artistName, song.title, song.durationMs);
-    if (known.has(identity)) continue;
-    known.add(identity);
-    const item = toTidalSong(song);
-    songs.push({
-      item,
-      quality: bestMatch(query, ...albumSearchTexts(item)),
-      popularity: song.popularity,
-    });
+  const found = extra ? await extra : { songs: [], failed: false };
+  const known = new Map<string, (number | null | undefined)[]>();
+  for (const { item } of songs) isNewSong(known, item);
+  for (const { item, popularity } of found.songs) {
+    if (!isNewSong(known, item)) continue;
+    songs.push({ item, quality: bestMatch(query, ...albumSearchTexts(item)), popularity });
   }
   const top = pickTop(artists, albums, songs);
   const [lead] = artists;
@@ -386,11 +468,13 @@ export async function searchUnified(
     status,
     ...withLibraryState(catalog, perBucket),
   });
-  const withTidal = Boolean(query) && getDownloadClient("tidarr").songSearchEnabled();
-  const cacheKey = withTidal ? `tidal:${query}` : query;
+  const sources = query ? extraSongSources.filter((source) => source.enabled()) : [];
+  const cacheKey = sources.length
+    ? `${sources.map((source) => source.key).join("+")}:${query}`
+    : query;
   const cached = catalogCache.get(cacheKey);
   if (cached) return respond(cached);
-  const result = query ? await searchCatalog(query, signal, withTidal) : null;
+  const result = query ? await searchCatalog(query, signal, sources) : null;
   if (!result) return respond({ top: null, artists: [], albums: [], tracks: [] });
   if (result.complete) catalogCache.set(cacheKey, result.catalog);
   return respond(result.catalog, result.available ? "ok" : "unavailable");

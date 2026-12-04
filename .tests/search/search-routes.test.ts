@@ -4,6 +4,7 @@ import { listeningAddress } from "../helpers/backendTestHarness.ts";
 import assert from "node:assert/strict";
 import { test, beforeAll, beforeEach, afterAll, vi } from "vite-plus/test";
 import { listen, signedInAs } from "../helpers/honoApp.ts";
+import { json, stubFetch } from "../helpers/stubFetch.ts";
 import {
   buildTrackPlaylistPayload,
   type SearchSuggestionTrack,
@@ -615,6 +616,87 @@ test("unified search adds Tidal songs only when the setting is on, and a Tidal f
     const before = tidalRequests.length;
     assert.equal((await unifiedSearch("chamba kitni")).tracks.length, 1);
     assert.equal(tidalRequests.length, before);
+  } finally {
+    dbOps.updateSettings(settings);
+    await tidal.close();
+  }
+});
+
+test("unified search adds Deezer songs only when its setting is on, drops a song another service already listed, and keeps the rest when one service fails", async (t) => {
+  const deezerQueries: string[] = [];
+  let deezerStatus = 200;
+  const deezerSongs = [
+    {
+      id: 1,
+      title: "Chamba Kitni Door",
+      duration: 266,
+      artist: { name: "Anshu Sharma" },
+      album: { id: 9, title: "Chamba Kitni Door", cover_medium: "https://cdn.test/deezer.jpg" },
+    },
+    { id: 2, title: "Chamba Kitni Door", duration: 261, artist: { name: "D Chandrakala" } },
+    { id: 3, title: "No artist", duration: 100 },
+  ];
+  const fetchBefore = globalThis.fetch;
+  stubFetch(t, (url, init) => {
+    if (url.hostname !== "api.deezer.com") return fetchBefore(url, init);
+    deezerQueries.push(url.searchParams.get("q") ?? "");
+    return json({ data: deezerSongs }, deezerStatus);
+  });
+  const tidal = await createMockHttpServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(
+      JSON.stringify({
+        tracks: {
+          items: [
+            {
+              id: 5,
+              title: "Chamba Kitni Door",
+              duration: 266,
+              artists: [{ name: "Anshu Sharma", type: "MAIN" }],
+            },
+          ],
+        },
+      }),
+    );
+  });
+  const settings = dbOps.getSettings();
+  const configure = (tidalOn: boolean, deezerOn: boolean) =>
+    dbOps.updateSettings({
+      ...settings,
+      integrations: {
+        ...settings.integrations,
+        tidarr: { enabled: true, url: tidal.url, apiKey: "tidarr-key", searchSongs: tidalOn },
+        general: { ...settings.integrations.general, searchDeezerSongs: deezerOn },
+      },
+    });
+  const names = (body: { tracks: SearchItem[] }) =>
+    body.tracks.map((track) => [track.source, track.artistName, track.durationMs]);
+  try {
+    serveCatalogSearch({});
+    configure(false, false);
+    assert.deepEqual(names(await unifiedSearch("chamba kitni one")), []);
+    assert.deepEqual(deezerQueries, []);
+
+    configure(false, true);
+    assert.deepEqual(names(await unifiedSearch("chamba kitni two")), [
+      ["deezer", "Anshu Sharma", 266000],
+      ["deezer", "D Chandrakala", 261000],
+    ]);
+    assert.deepEqual(deezerQueries, ["chamba kitni two"]);
+
+    configure(true, true);
+    const both = await unifiedSearch("chamba kitni three");
+    assert.deepEqual(names(both), [
+      ["tidal", "Anshu Sharma", 266000],
+      ["deezer", "D Chandrakala", 261000],
+    ]);
+
+    deezerStatus = 500;
+    const failed = await unifiedSearch("chamba kitni four");
+    assert.equal(failed.status, "ok");
+    assert.deepEqual(names(failed), [["tidal", "Anshu Sharma", 266000]]);
+    deezerStatus = 200;
+    assert.equal((await unifiedSearch("chamba kitni four")).tracks.length, 2);
   } finally {
     dbOps.updateSettings(settings);
     await tidal.close();

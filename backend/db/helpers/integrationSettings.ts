@@ -110,7 +110,7 @@ export const integrationSettingsSchema = v.looseObject({
     groups: lenient(recordOf(v.boolean())),
   }),
   metadata: service({ baseUrl: text }),
-  general: service({ apiKey: text }),
+  general: service({ apiKey: text, searchDeezerSongs: flag }),
   google: service({ enabled: flag, clientId: text, clientSecret: text, redirectUri: text }),
 });
 
