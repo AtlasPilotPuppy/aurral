@@ -684,12 +684,15 @@ async function updateStaticPlaylistLocked({
     );
     createdJobIds = linked.createdJobIds;
     const linkedTracks = [...linked.tracks];
+    const healedJobIds: string[] = [];
     const nextTracks = normalizedTracks.map((track, index) => {
       const current = assigned.get(index);
       if (!current) return linkedTracks.shift()!;
-      // A track saved before its source was known learns it from the next sync.
-      if (track.youtubeId && current.canonicalJobId) {
-        downloadTracker.setYoutubeId(current.canonicalJobId, track.youtubeId);
+      // A track saved before its source was known learns it from the next sync. A job that
+      // failed without knowing it is searched again, now that yt-dlp can look the video up.
+      const job = track.youtubeId ? downloadTracker.getJob(current.canonicalJobId) : null;
+      if (job && !job.youtubeId && downloadTracker.setYoutubeId(job.id, track.youtubeId!)) {
+        if (job.status === "failed") healedJobIds.push(job.id);
       }
       return {
         ...mergePreservedPlaylistTrack(current, track),
@@ -705,6 +708,7 @@ async function updateStaticPlaylistLocked({
         }),
       ),
       linked,
+      healedJobIds,
       tracksReused: assigned.size + linked.reusedCount,
       removedJobIds: unusedJobIds.filter((jobId) => !keptJobIds.has(jobId)),
       dropFiles: Boolean(mergeImportSource && lockedImportSource?.keepRemovedTracks === false),
@@ -714,9 +718,24 @@ async function updateStaticPlaylistLocked({
     throw error;
   });
   if (!result?.playlist) return { missing: true };
-  const { playlist, linked, tracksReused = 0, removedJobIds = [], dropFiles } = result;
+  const {
+    playlist,
+    linked,
+    healedJobIds = [],
+    tracksReused = 0,
+    removedJobIds = [],
+    dropFiles,
+  } = result;
   await releaseLibraryJobs(safePlaylistId, removedJobIds, { dropFiles });
-  const tracksQueued = linked?.queuedJobIds.length ?? 0;
+  let healed = 0;
+  for (const jobId of healedJobIds) {
+    if (downloadTracker.getJob(jobId)?.status !== "failed") continue;
+    const reason = "Its YouTube video is known now";
+    if (!downloadTracker.setPending(jobId, reason, { asRetryCycle: true })) continue;
+    recordTrackJobSearching(downloadTracker.getJob(jobId));
+    healed += 1;
+  }
+  const tracksQueued = (linked?.queuedJobIds.length ?? 0) + healed;
   playlistManager.requestPlaylistSync([safePlaylistId]);
   if (linked?.reusedJobIds.length) playlistManager.scheduleScanLibrary();
   if (tracksQueued > 0) recordPlaylistHistory(safePlaylistId, { tracksQueued });
