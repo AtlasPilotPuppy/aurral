@@ -2,7 +2,8 @@ import * as v from "valibot";
 import type { XMLParser } from "fast-xml-parser";
 import { http } from "../../lib/http.ts";
 import { SabnzbdClient } from "./sabnzbdClient.ts";
-import { readMany, readOne } from "./integrationData.ts";
+import { dbOps } from "../db/helpers/index.ts";
+import { lenient, lenientText, readMany, readOne } from "./integrationData.ts";
 
 export const tidarrSettings = Object.freeze({
   key: "tidarr",
@@ -27,6 +28,12 @@ export const tidarrSettings = Object.freeze({
       required: true,
       secret: true,
       section: "Connection",
+    }),
+    Object.freeze({
+      key: "searchSongs",
+      label: "Also search Tidal for songs",
+      type: "toggle",
+      hint: "Adds Tidal's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists. Each search asks Tidal once more, through Tidarr.",
     }),
     Object.freeze({
       key: "priority",
@@ -58,6 +65,10 @@ export const tidarrSettings = Object.freeze({
 
 const RELEASE_GUID = /^(\d+)-(hires_lossless|lossless|high|low)$/;
 const SEARCH_PATH = "/api/lidarr";
+const SONG_SEARCH_PATH = "/proxy/tidal/v1/search";
+// Song search sits on the search path of every user, so it gets a short deadline of its own.
+const SONG_SEARCH_TIMEOUT_MS = 6000;
+const SONG_SEARCH_LIMIT = 30;
 
 // Tidarr lists an album once per quality, and every listing downloads as the same item.
 export function releaseIdentity(guid: string | null | undefined) {
@@ -101,6 +112,43 @@ const itemSchema = v.looseObject({
 
 const settingsSchema = v.looseObject({ noToken: v.optional(v.boolean()) });
 
+const songSchema = v.looseObject({
+  id: v.number(),
+  title: v.string(),
+  duration: lenient(v.number()),
+  popularity: lenient(v.number()),
+  version: lenient(v.nullable(v.string())),
+  artists: v.fallback(v.array(v.looseObject({ name: v.string(), type: lenientText })), []),
+  album: lenient(
+    v.nullable(
+      v.looseObject({
+        title: lenientText,
+        cover: lenient(v.nullable(v.string())),
+        releaseDate: lenientText,
+      }),
+    ),
+  ),
+});
+
+const songSearchSchema = v.looseObject({
+  tracks: v.looseObject({ items: v.array(v.unknown()) }),
+});
+
+export type TidalSong = {
+  id: string;
+  title: string;
+  artistName: string;
+  albumTitle: string | null;
+  coverUrl: string | null;
+  releaseYear: string | null;
+  durationMs: number | null;
+  popularity: number;
+};
+
+type TidarrConfig = NonNullable<ConstructorParameters<typeof SabnzbdClient>[0]> & {
+  searchSongs?: boolean;
+};
+
 export class TidarrClient extends SabnzbdClient {
   constructor(config: ConstructorParameters<typeof SabnzbdClient>[0] = null) {
     super(config, "tidarr");
@@ -112,6 +160,48 @@ export class TidarrClient extends SabnzbdClient {
       query: { ...query, apikey: apiKey },
       timeoutMs: 45000,
       responseType,
+    });
+  }
+
+  // Off unless the admin turned it on: no other search makes a call to Tidal.
+  songSearchEnabled() {
+    const config: TidarrConfig | null =
+      this._config ?? dbOps.getSettings()?.integrations?.tidarr ?? null;
+    return this.isConfigured() && config?.searchSongs === true;
+  }
+
+  async searchSongs(query: string, { signal }: { signal?: AbortSignal } = {}) {
+    const { url, apiKey } = this._getSettings();
+    const response = await http.get(`${url}${SONG_SEARCH_PATH}`, {
+      query: {
+        query,
+        types: "TRACKS",
+        limit: String(SONG_SEARCH_LIMIT),
+        countryCode: "US",
+        apikey: apiKey,
+      },
+      timeoutMs: SONG_SEARCH_TIMEOUT_MS,
+      signal,
+    });
+    const source = { service: "Tidarr", endpoint: SONG_SEARCH_PATH };
+    const { tracks } = readOne(songSearchSchema, response.data, source);
+    return readMany(songSchema, tracks.items, source).map((song): TidalSong => {
+      const main = song.artists.filter((artist) => artist.type === "MAIN");
+      const credited = (main.length ? main : song.artists).map((artist) => artist.name.trim());
+      const version = song.version?.trim();
+      const cover = song.album?.cover?.trim();
+      return {
+        id: String(song.id),
+        title: version ? `${song.title.trim()} (${version})` : song.title.trim(),
+        artistName: credited.join(", "),
+        albumTitle: song.album?.title?.trim() || null,
+        coverUrl: cover
+          ? `https://resources.tidal.com/images/${cover.replaceAll("-", "/")}/320x320.jpg`
+          : null,
+        releaseYear: song.album?.releaseDate?.slice(0, 4) || null,
+        durationMs: song.duration ? Math.round(song.duration * 1000) : null,
+        popularity: song.popularity ?? 0,
+      };
     });
   }
 

@@ -15,6 +15,10 @@ description: Download albums from Tidal through Tidarr.
 
 If you added Tidarr to Prowlarr as an indexer before, Aurral leaves that indexer out. You can remove it.
 
+## Search Tidal for songs
+
+Turn on **Also search Tidal for songs** in the Tidarr settings to find songs the music catalogue does not list. This helps with songs written in another script and with covers by artists the catalogue lacks. Tidal's songs appear after the catalogue's in search results, and downloading one works like any other song. It is off by default, and Aurral asks Tidal only while it is on.
+
 ## Path mapping
 
 Tidarr saves each album under `/shared/nzb_downloads` and reports it to Aurral under `/downloads`. To mount the folder elsewhere, add a mapping in **Settings > Downloads > Remote path mappings** from `/downloads`, with **Applies to** set to **Tidarr**.

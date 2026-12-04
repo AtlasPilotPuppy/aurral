@@ -30,6 +30,18 @@ afterAll(async () => {
   await cleanupIsolatedState(isolatedState);
 });
 
+test("the Tidal song search setting is off unless it is saved on", async () => {
+  const { postSettings } = captureSettingsRoutes();
+  await postSettings({
+    integrations: { tidarr: { enabled: true, url: "http://tidarr.local:8484", apiKey: "key" } },
+  });
+  assert.equal(dbOps.getSettings()!.integrations.tidarr?.searchSongs, undefined);
+  await postSettings({ integrations: { tidarr: { searchSongs: true } } });
+  assert.equal(dbOps.getSettings()!.integrations.tidarr?.searchSongs, true);
+  await postSettings({ integrations: { tidarr: { searchSongs: false } } });
+  assert.equal(dbOps.getSettings()!.integrations.tidarr?.searchSongs, false);
+});
+
 test("Tidarr and an indexer's known download client survive a save", async () => {
   const { postSettings } = captureSettingsRoutes();
   const saved = await postSettings({

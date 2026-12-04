@@ -513,6 +513,114 @@ test("unified search drops near-miss artists once a famous artist is the clear m
   );
 });
 
+test("unified search adds Tidal songs only when the setting is on, and a Tidal failure never touches the catalog", async () => {
+  const tidalRequests: string[] = [];
+  let tidalStatus = 200;
+  const tidalSong = {
+    id: 517723620,
+    title: "Chamba Kitni Door",
+    duration: 266,
+    popularity: 6,
+    artists: [
+      { name: "Anshu Sharma", type: "MAIN" },
+      { name: "Guest Singer", type: "FEATURED" },
+    ],
+    album: {
+      title: "Chamba Kitni Door",
+      cover: "f6f22d18-8a24-4ef0-ac04-3e7dfd32f83c",
+      releaseDate: "2026-02-17",
+    },
+    version: "Live",
+  };
+  const tidal = await createMockHttpServer((request, response) => {
+    tidalRequests.push(request.url ?? "");
+    response.setHeader("content-type", "application/json");
+    response.writeHead(tidalStatus);
+    response.end(
+      JSON.stringify({
+        tracks: {
+          items: [
+            tidalSong,
+            { id: 2, title: "Same Song", duration: 200, artists: [{ name: "Known Artist" }] },
+          ],
+        },
+      }),
+    );
+  });
+  const settings = dbOps.getSettings();
+  const setTidarr = (searchSongs: boolean) =>
+    dbOps.updateSettings({
+      ...settings,
+      integrations: {
+        ...settings.integrations,
+        tidarr: { enabled: true, url: tidal.url, apiKey: "tidarr-key", searchSongs },
+      },
+    });
+  const catalog = {
+    tracks: [
+      {
+        recordingId: "rec-known",
+        title: "Same Song",
+        artistName: "Known Artist",
+        albumId: "known-album",
+        albumTitle: "Known Album",
+        durationMs: 200000,
+        listeners: 10,
+      },
+    ],
+  };
+  try {
+    setTidarr(false);
+    serveCatalogSearch(catalog);
+    const off = await unifiedSearch("chamba kitni");
+    assert.deepEqual(
+      off.tracks.map((track) => track.title),
+      ["Same Song"],
+    );
+    assert.deepEqual(tidalRequests, []);
+
+    setTidarr(true);
+    const on = await unifiedSearch("chamba kitni");
+    assert.deepEqual(
+      on.tracks.map((track) => [track.source, track.title, track.artistName, track.durationMs]),
+      [
+        ["metadata", "Same Song", "Known Artist", 200000],
+        ["tidal", "Chamba Kitni Door (Live)", "Anshu Sharma", 266000],
+      ],
+    );
+    assert.equal(on.tracks[1]?.trackMbid, null);
+    assert.equal(
+      on.tracks[1]?.coverUrl,
+      "https://resources.tidal.com/images/f6f22d18/8a24/4ef0/ac04/3e7dfd32f83c/320x320.jpg",
+    );
+    const asked = new URL(tidalRequests[0] ?? "", tidal.url).searchParams;
+    assert.deepEqual(
+      [asked.get("query"), asked.get("types"), asked.get("apikey")],
+      ["chamba kitni", "TRACKS", "tidarr-key"],
+    );
+
+    tidalStatus = 500;
+    serveCatalogSearch(catalog);
+    const failed = await unifiedSearch("chamba kitni door");
+    assert.equal(failed.status, "ok");
+    assert.deepEqual(
+      failed.tracks.map((track) => track.title),
+      ["Same Song"],
+    );
+    tidalStatus = 200;
+    const recovered = await unifiedSearch("chamba kitni door");
+    assert.equal(recovered.tracks.length, 2);
+
+    setTidarr(false);
+    const before = tidalRequests.length;
+    assert.equal((await unifiedSearch("chamba kitni")).tracks.length, 1);
+    assert.equal(tidalRequests.length, before);
+  } finally {
+    dbOps.updateSettings(settings);
+    await tidal.close();
+  }
+});
+
 test("unified search reports an unreachable catalog, does not cache it, and lists one artist per name", async () => {
   metadataHandler = (_request, response) => {
     response.writeHead(400);

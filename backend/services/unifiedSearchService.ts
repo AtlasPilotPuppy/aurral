@@ -17,6 +17,8 @@ import { logger, safeLogDiagnostic } from "./logger.ts";
 import { searchUnifiedCatalog } from "./providers/metadataProvider.ts";
 import { parsePositiveInt } from "./searchService.ts";
 import { withCoverUrls } from "./releaseGroupCoverService.ts";
+import { getDownloadClient } from "./download/downloadClientSettings.ts";
+import type { TidalSong } from "./tidarrClient.ts";
 import {
   MATCH,
   albumSearchTexts,
@@ -75,7 +77,7 @@ export type AlbumSearchResult = {
 
 export type TrackSearchResult = {
   type: "track";
-  source: "library" | "metadata" | "deezer" | "mix" | "discovery";
+  source: "library" | "metadata" | "tidal" | "deezer" | "mix" | "discovery";
   id: string;
   key: string;
   title: string;
@@ -175,6 +177,28 @@ function toSong(track: ProviderTrack): TrackSearchResult {
   };
 }
 
+function toTidalSong(song: TidalSong): TrackSearchResult {
+  return {
+    type: "track",
+    source: "tidal",
+    id: `tidal:${song.id}`,
+    key: `tidal:${song.id}`,
+    title: song.title,
+    artistName: song.artistName,
+    albumTitle: song.albumTitle,
+    albumMbid: null,
+    libraryAlbumId: null,
+    streamPath: null,
+    trackMbid: null,
+    artistMbid: null,
+    releaseYear: song.releaseYear,
+    durationMs: song.durationMs,
+    coverUrl: song.coverUrl,
+    deezerAlbumId: null,
+    inLibrary: false,
+  };
+}
+
 const byRank = <T>(left: Ranked<T>, right: Ranked<T>) =>
   Number(right.quality >= MATCH.prefix) - Number(left.quality >= MATCH.prefix) ||
   Number(right.popularity > 0) - Number(left.popularity > 0) ||
@@ -235,9 +259,26 @@ function pickTop(
   return artist?.item ?? album?.item ?? firstSong?.item ?? null;
 }
 
-async function searchCatalog(text: string, signal: AbortSignal | undefined) {
+const songIdentity = (artistName: string, title: string, durationMs?: number | null) =>
+  `${searchKey(artistName)}|${searchKey(title)}|${Math.round((durationMs ?? 0) / 1000)}`;
+
+// Never rejects and never waits on the catalogue: a Tidal failure only means fewer songs.
+async function searchTidalSongs(text: string, signal: AbortSignal | undefined) {
+  try {
+    return {
+      songs: await getDownloadClient("tidarr").searchSongs(text, { signal }),
+      failed: false,
+    };
+  } catch (error) {
+    logger.info("search", "Tidal song search failed", { reason: safeLogDiagnostic(error) });
+    return { songs: [], failed: true };
+  }
+}
+
+async function searchCatalog(text: string, signal: AbortSignal | undefined, withTidal: boolean) {
   const query = parseSearchQuery(text);
   if (!query) return null;
+  const tidal = withTidal ? searchTidalSongs(text, signal) : null;
   let result: CatalogSearchResult | null = null;
   try {
     result = await searchUnifiedCatalog(text, { limit: CATALOG_WINDOW, signal });
@@ -260,6 +301,21 @@ async function searchCatalog(text: string, signal: AbortSignal | undefined) {
       popularity: track.listeners,
     };
   });
+  const found = tidal ? await tidal : { songs: [], failed: false };
+  const known = new Set(
+    songs.map(({ item }) => songIdentity(item.artistName, item.title, item.durationMs)),
+  );
+  for (const song of found.songs) {
+    const identity = songIdentity(song.artistName, song.title, song.durationMs);
+    if (known.has(identity)) continue;
+    known.add(identity);
+    const item = toTidalSong(song);
+    songs.push({
+      item,
+      quality: bestMatch(query, ...albumSearchTexts(item)),
+      popularity: song.popularity,
+    });
+  }
   const top = pickTop(artists, albums, songs);
   const [lead] = artists;
   const clearArtist = top === lead?.item && lead.quality === MATCH.exact && lead.popularity > 0;
@@ -273,7 +329,7 @@ async function searchCatalog(text: string, signal: AbortSignal | undefined) {
   };
   return {
     catalog,
-    complete: true,
+    complete: !found.failed,
     available: true,
   };
 }
@@ -330,11 +386,13 @@ export async function searchUnified(
     status,
     ...withLibraryState(catalog, perBucket),
   });
-  const cached = catalogCache.get(query);
+  const withTidal = Boolean(query) && getDownloadClient("tidarr").songSearchEnabled();
+  const cacheKey = withTidal ? `tidal:${query}` : query;
+  const cached = catalogCache.get(cacheKey);
   if (cached) return respond(cached);
-  const result = query ? await searchCatalog(query, signal) : null;
+  const result = query ? await searchCatalog(query, signal, withTidal) : null;
   if (!result) return respond({ top: null, artists: [], albums: [], tracks: [] });
-  if (result.complete) catalogCache.set(query, result.catalog);
+  if (result.complete) catalogCache.set(cacheKey, result.catalog);
   return respond(result.catalog, result.available ? "ok" : "unavailable");
 }
 

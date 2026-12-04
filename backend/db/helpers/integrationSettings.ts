@@ -77,6 +77,7 @@ export const integrationSettingsSchema = v.looseObject({
     enabled: flag,
     url: text,
     apiKey: text,
+    searchSongs: flag,
     priority: count,
     albumPriority: count,
   }),
