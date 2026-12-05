@@ -34,6 +34,7 @@ import { isAtmosListing, releaseIdentity, tidalAlbumId } from "./tidarrClient.ts
 import type { ReleaseManifest } from "./releaseManifest.ts";
 import { withoutHonorifics } from "./trackMatching/artistHonorifics.ts";
 import { decideRecording, normalizeMatchText } from "./trackMatching/nativeMatcher.ts";
+import { resolveListingFileIsrcs } from "./trackMatching/isrcRecording.ts";
 import { judgeRelease } from "./trackMatching/releaseJudge.ts";
 import { coreAlbumTitle, normalizeAlbumKey } from "./trackMatching/titleText.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
@@ -88,28 +89,36 @@ function artistSpellings(artistName: string | null | undefined, manifest: Releas
 
 // Whether the check after the download would keep this album's files, judged on the tracklist Tidal lists for it: every track pairs, or
 // Tidal's finished edition pairs at least two and the rest go to the next source (albumReleaseAssignment.ts). Tidarr writes a track's version
-// into its title, so the title is read with it. An album whose tracklist cannot be read is kept. A refused album answers why.
+// into its title, so the title is read with it. A track whose title or place reads differently still pairs by its ISRC, which is looked up
+// only for an album that would otherwise be refused, as the check after the download looks it up. An album whose tracklist cannot be read is
+// kept. A refused album answers why.
 async function tidalAlbumMisfit(albumId: string, release: ReleaseManifest) {
   const tracks = await getDownloadClient("tidarr").albumTracks(albumId);
   if (!tracks) return null;
-  const verdict = judgeRelease(release, {
-    files: tracks.map((entry) => ({
-      title: entry.title,
-      artists: entry.artists,
-      album: entry.album,
-      durationMs: entry.durationMs,
-      trackNumber: entry.trackNumber,
-      discNumber: entry.discNumber,
-    })),
-  });
+  const files = tracks.map((entry) => ({
+    title: entry.title,
+    artists: entry.artists,
+    album: entry.album,
+    durationMs: entry.durationMs,
+    trackNumber: entry.trackNumber,
+    discNumber: entry.discNumber,
+    isrc: entry.isrc,
+  }));
+  const kept = (verdict: ReturnType<typeof judgeRelease>) =>
+    verdict.kind === "exact" ||
+    (verdict.reason === "missing-tracks" &&
+      verdict.assignment.pairs.length >= Math.min(2, release.tracks.length));
+  let verdict = judgeRelease(release, { files });
+  if (kept(verdict)) return null;
+  if (files.some((file) => file.isrc)) {
+    verdict = judgeRelease(release, { files: await resolveListingFileIsrcs(files, release) });
+    if (kept(verdict)) return null;
+  }
   if (verdict.kind === "exact") return null;
-  const paired = verdict.assignment.pairs.length;
-  if (verdict.reason === "missing-tracks" && paired >= Math.min(2, release.tracks.length))
-    return null;
   return {
     albumId,
     reason: verdict.reason,
-    paired,
+    paired: verdict.assignment.pairs.length,
     tidalTracks: tracks.length,
     releaseTracks: release.tracks.length,
     unpaired: verdict.missing.map((index) => release.tracks[index]?.title ?? null),
