@@ -310,6 +310,22 @@ test("manual selection overrides the automatic quality floor but still requires 
   });
   const parsed = { format: { container: "MPEG", lossless: false, bitrate: 128000 } };
   assert.equal(qualityService.validateParsedQuality(parsed, "track.mp3").valid, false);
+  // The reason says which of the unclassifiable cases it was.
+  const unknownReason = (format: Record<string, unknown>, file: string) =>
+    qualityService.validateParsedQuality({ format }, file).reason;
+  assert.equal(
+    unknownReason({ container: "MPEG", codec: "MPEG 1 Layer 3", bitrate: 96_000 }, "a.mp3"),
+    "quality-unknown: 96 kbps is below the lowest tier (128 kbps)",
+  );
+  assert.equal(
+    unknownReason({ container: "MPEG", codec: "MPEG 1 Layer 3" }, "a.mp3"),
+    "quality-unknown: could not read the bitrate",
+  );
+  assert.equal(
+    unknownReason({ container: "FLAC", lossless: true }, "a.flac"),
+    "quality-unknown: could not read the sample rate or bit depth",
+  );
+  assert.equal(unknownReason({}, "a.bin"), "quality-unknown: unsupported audio format");
   assert.equal(
     qualityService.validateParsedQuality(parsed, "track.mp3", { manualSelection: true }).valid,
     true,

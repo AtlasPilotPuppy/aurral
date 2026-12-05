@@ -122,6 +122,15 @@ export function classifyLibraryFileQuality(
   );
 }
 
+// A file with no tier is one the profile cannot place, so the reason says which kind, instead of one sentence for every case.
+function unclassifiedReason(quality: ReturnType<typeof classifyAudioQuality>) {
+  if (!quality.format) return "quality-unknown: unsupported audio format";
+  if (quality.format === "flac")
+    return "quality-unknown: could not read the sample rate or bit depth";
+  if (quality.bitrateKbps === null) return "quality-unknown: could not read the bitrate";
+  return `quality-unknown: ${quality.bitrateKbps} kbps is below the lowest tier (128 kbps)`;
+}
+
 export function validateParsedQuality(
   parsed: Parameters<typeof classifyAudioQuality>[0],
   filePath: string,
@@ -142,9 +151,7 @@ export function validateParsedQuality(
     return {
       valid: false,
       quality,
-      reason: quality.tier
-        ? `quality-below-floor: ${quality.tier}`
-        : "quality-unknown: could not classify final file",
+      reason: quality.tier ? `quality-below-floor: ${quality.tier}` : unclassifiedReason(quality),
     };
   }
   if (upgradeForJobId && !manualReplacementSearch) {

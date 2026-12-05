@@ -105,6 +105,7 @@ const recentPeerRowsStmt = db.prepare<
         status = 'validation_failed'
         AND (
           LOWER(COALESCE(reason, '')) LIKE 'quality-below-floor%'
+          OR LOWER(COALESCE(reason, '')) LIKE 'quality-unknown%'
           OR LOWER(COALESCE(reason, '')) LIKE 'quality-not-an-upgrade%'
           OR LOWER(COALESCE(reason, '')) LIKE 'edition-mismatch%'
         )
@@ -113,6 +114,7 @@ const recentPeerRowsStmt = db.prepare<
     SUM(CASE
       WHEN status = 'validation_failed'
         AND LOWER(COALESCE(reason, '')) NOT LIKE 'quality-below-floor%'
+        AND LOWER(COALESCE(reason, '')) NOT LIKE 'quality-unknown%'
         AND LOWER(COALESCE(reason, '')) NOT LIKE 'quality-not-an-upgrade%'
         AND LOWER(COALESCE(reason, '')) NOT LIKE 'edition-mismatch%'
       THEN 1 ELSE 0 END) AS validation_failures,

@@ -99,11 +99,20 @@ test("quality-profile rejections never blacklist a peer or penalize its queue po
     );
   }
 
+  for (let index = 0; index < 4; index += 1) {
+    recordOutcome(
+      "lowBitratePeer",
+      "validation_failed",
+      "quality-unknown: 96 kbps is below the lowest tier (128 kbps)",
+    );
+  }
+
   const options = buildSlskdRankingHistoryOptions();
 
   assert.equal(options.isUserBlacklisted("hiresOnlyPeer"), false);
   assert.equal(options.isUserBlacklisted("noUpgradePeer"), false);
   assert.equal(options.isUserBlacklisted("siblingEditionPeer"), false);
+  assert.equal(options.isUserBlacklisted("lowBitratePeer"), false);
   assert.equal(options.getUserQueuePenalty("hiresOnlyPeer"), 0);
   assert.equal(options.getUserQueuePenalty("noUpgradePeer"), 0);
   assert.equal(options.getUserQueuePenalty("siblingEditionPeer"), 0);
