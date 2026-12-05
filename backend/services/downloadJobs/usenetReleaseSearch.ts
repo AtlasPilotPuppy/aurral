@@ -43,6 +43,7 @@ export interface UsenetRelease {
   categories?: number[];
   tracks?: number | null;
   artist?: string | null;
+  album?: string | null;
 }
 
 export interface UsenetSearchContext {

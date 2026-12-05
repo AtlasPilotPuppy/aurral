@@ -30,7 +30,9 @@ import { prowlarrClient } from "./prowlarrClient.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { isAtmosListing, releaseIdentity, tidalAlbumId } from "./tidarrClient.ts";
+import type { ReleaseManifest } from "./releaseManifest.ts";
 import { decideRecording } from "./trackMatching/nativeMatcher.ts";
+import { judgeRelease } from "./trackMatching/releaseJudge.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
@@ -63,6 +65,37 @@ async function tidalAlbumHoldsTrack(albumId: string, track: ResolvedTrack) {
   return candidates.some(
     (entry) => entry.contradictions.length === 0 && entry.evidence.includes("title"),
   );
+}
+
+// Whether the check after the download would keep this album's files, judged on the tracklist Tidal lists for it: every track pairs, or
+// Tidal's finished edition pairs at least two and the rest go to the next source (albumReleaseAssignment.ts). Tidarr writes a track's version
+// into its title, so the title is read with it. An album whose tracklist cannot be read is kept. A refused album answers why.
+async function tidalAlbumMisfit(albumId: string, release: ReleaseManifest) {
+  const tracks = await getDownloadClient("tidarr").albumTracks(albumId);
+  if (!tracks) return null;
+  const verdict = judgeRelease(release, {
+    files: tracks.map((entry) => ({
+      title: entry.title,
+      artists: entry.artists,
+      album: entry.album,
+      durationMs: entry.durationMs,
+      trackNumber: entry.trackNumber,
+      discNumber: entry.discNumber,
+    })),
+  });
+  if (verdict.kind === "exact") return null;
+  const paired = verdict.assignment.pairs.length;
+  if (verdict.reason === "missing-tracks" && paired >= Math.min(2, release.tracks.length))
+    return null;
+  return {
+    albumId,
+    reason: verdict.reason,
+    paired,
+    tidalTracks: tracks.length,
+    releaseTracks: release.tracks.length,
+    unpaired: verdict.missing.map((index) => release.tracks[index]?.title ?? null),
+    unrequested: verdict.extras.map((index) => tracks[index]?.title ?? null),
+  };
 }
 
 const releaseData = v.object({
@@ -173,7 +206,13 @@ function nzbSource(id: NzbSourceId) {
       upgrade,
       track,
       denied,
-    }: { upgrade: Upgrade; track: ResolvedTrack | null; denied: ReadonlySet<string> },
+      release: manifest,
+    }: {
+      upgrade: Upgrade;
+      track: ResolvedTrack | null;
+      denied: ReadonlySet<string>;
+      release: ReleaseManifest | null;
+    },
   ) {
     const albumGrab = !track;
     const context: UsenetSearchContext = track ?? {
@@ -206,12 +245,19 @@ function nzbSource(id: NzbSourceId) {
     // Tidarr lists Tidal's own artist and track count for each album. A deluxe or shortened
     // edition is still the album, a studio album is not the release of a live set, and a cover
     // or tribute that only names the artist is not the artist's.
-    const allowed = (release: UsenetRelease) =>
-      !denied.has(releaseIdentity(release.guid)) &&
-      (tidarr
-        ? (!release.artist || releaseNamesArtist(context, release.artist)) &&
-          countGap(release) <= Math.max(2, Math.ceil(trackCount / 2))
-        : !trackCount || release.tracks == null || release.tracks === trackCount);
+    const refusal = (release: UsenetRelease) => {
+      if (denied.has(releaseIdentity(release.guid))) return "denied";
+      if (tidarr && release.artist && !releaseNamesArtist(context, release.artist)) return "artist";
+      const tooMany = tidarr
+        ? countGap(release) > Math.max(2, Math.ceil(trackCount / 2))
+        : trackCount && release.tracks != null && release.tracks !== trackCount;
+      return tooMany ? "trackCount" : null;
+    };
+    const allowed = (release: UsenetRelease) => refusal(release) === null;
+    // What each step took from the albums the search listed, for the log when none is left.
+    const listed = new Map<string, UsenetRelease>();
+    const dropped = { denied: 0, artist: 0, trackCount: 0, title: 0, lossy: 0, trackList: 0 };
+    const queries: string[] = [];
     const found: UsenetRelease[] = [];
     const seen = new Set<string>();
     let lastError = "";
@@ -256,9 +302,23 @@ function nzbSource(id: NzbSourceId) {
             return [];
           },
         ));
+      queries.push(query);
+      for (const release of releases) {
+        const identity = releaseIdentity(release.guid) || release.guid || release.title || "";
+        if (listed.has(identity)) continue;
+        listed.set(identity, release);
+        const why = refusal(release);
+        if (why) dropped[why] += 1;
+      }
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
     }
     let candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    dropped.title = Math.max(
+      0,
+      new Set(found.map(({ guid }) => releaseIdentity(guid) || guid)).size -
+        new Set(ordered().map(({ raw }) => releaseIdentity(raw.release.guid) || raw.release.guid))
+          .size,
+    );
     // Tidarr offers every album in four qualities whatever Tidal has, so an album Tidal serves
     // only as 96 kbps AAC would download, fail to rate and take the next source's turn.
     if (tidarr && candidates.length > 0) {
@@ -269,9 +329,33 @@ function nzbSource(id: NzbSourceId) {
         logger.info("usenet", "Tidarr albums skipped: Tidal serves them only as lossy AAC", {
           albums: [...lossy],
         });
+        dropped.lossy = lossy.size;
         candidates = candidates.filter(
           ({ raw }) => !lossy.has(tidalAlbumId(raw.release.guid) ?? ""),
         );
+      }
+    }
+    // An album is asked of the albums whose Tidal tracklist the release's pairs with. One that does not would download whole, fail the
+    // check against the release afterwards, be denied for good, and take Tidarr's single download queue before the next source's turn.
+    if (tidarr && albumGrab && manifest && candidates.length > 0) {
+      const misfits = await Promise.all(
+        candidates.map(({ raw }) => {
+          const albumId = tidalAlbumId(raw.release.guid);
+          return albumId ? tidalAlbumMisfit(albumId, manifest) : null;
+        }),
+      );
+      const unfit = misfits.flatMap((misfit) => (misfit ? [misfit] : []));
+      if (unfit.length > 0) {
+        dropped.trackList = unfit.length;
+        logger.info(
+          "usenet",
+          "Tidarr albums skipped: Tidal's track list does not fit the release",
+          {
+            albumName: album.title,
+            albums: unfit,
+          },
+        );
+        candidates = candidates.filter((_, index) => !misfits[index]);
       }
     }
     // A track is asked of an album that Tidal lists it on. Live albums are requested by their own tracks, and a
@@ -286,6 +370,7 @@ function nzbSource(id: NzbSourceId) {
       );
       const without = candidates.filter((_, index) => !holds[index]);
       if (without.length > 0) {
+        dropped.trackList = without.length;
         logger.info("usenet", "Tidarr albums skipped: Tidal does not list the track on them", {
           trackName: track.trackName,
           albums: [...new Set(without.map(({ raw }) => tidalAlbumId(raw.release.guid)))],
@@ -295,6 +380,23 @@ function nzbSource(id: NzbSourceId) {
     }
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
+    if (candidates.length === 0) {
+      const [closest] = listed.values();
+      logger.info(tidarr ? "tidarr" : "usenet", `No ${label} download candidates after search`, {
+        artistName: context.artistName,
+        albumName: context.albumName,
+        queries,
+        listed: listed.size,
+        dropped,
+        closest: closest
+          ? {
+              artist: closest.artist ?? null,
+              album: closest.album ?? closest.title ?? null,
+              tracks: closest.tracks ?? null,
+            }
+          : null,
+      });
+    }
     return candidates.map(({ raw, score, resolvedAlbumName }) =>
       albumResult(raw.release, resolvedAlbumName, album.artist || context.artistName, score),
     );
