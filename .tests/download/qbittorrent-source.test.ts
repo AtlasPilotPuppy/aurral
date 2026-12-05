@@ -21,7 +21,7 @@ const [
   { dbOps },
   { qbittorrentSource, removeSeededTorrents },
   { qbittorrentClient },
-  { DownloadSourceError },
+  { DownloadFailedError, DownloadSourceError },
   { processSourcePipelinePayload },
   { downloadTracker },
 ] = await setupIsolatedBackend(
@@ -44,6 +44,8 @@ type Torrent = {
   tags: string;
   save_path: string;
   private?: boolean;
+  added_on?: number;
+  last_activity?: number;
   files: { name: string; size: number; priority: number }[];
 };
 
@@ -394,6 +396,36 @@ test("status waits for the torrent, signs in again when its session ends, then l
     },
   });
   assert.equal((await qbittorrentClient.testConnection()).connected, false);
+});
+
+test("status fails a torrent that has gone half an hour without a chunk, and waits on one that is queued, recent or unreported", async () => {
+  const directory = path.join(folder, "staging");
+  await mkdir(directory);
+  const now = Math.floor(Date.now() / 1000);
+  const base = { hash: "h1", name: "", save_path: "", files: [], progress: 0.2, tags: "aurral-1" };
+  const read = (changes: Partial<Torrent>) => {
+    fake.torrents = [
+      { ...base, state: "stalledDL", added_on: now - 7200, last_activity: now - 60, ...changes },
+    ];
+    return qbittorrentSource.status({ id: "aurral-1", directory });
+  };
+
+  assert.deepEqual(await read({}), { done: false });
+  assert.deepEqual(await read({ last_activity: now - 25 * 60 }), { done: false });
+  await assert.rejects(
+    read({ last_activity: now - 31 * 60 }),
+    (error) => error instanceof DownloadFailedError && /30 minutes/.test(error.message),
+  );
+  await assert.rejects(
+    read({ state: "metaDL", progress: 0, last_activity: 0, added_on: now - 40 * 60 }),
+    DownloadFailedError,
+  );
+  assert.deepEqual(await read({ state: "metaDL", progress: 0, last_activity: 0, added_on: now - 10 * 60 }), {
+    done: false,
+  });
+  assert.deepEqual(await read({ state: "queuedDL", last_activity: now - 3 * 3600 }), { done: false });
+  assert.deepEqual(await read({ state: "pausedDL", last_activity: now - 3 * 3600 }), { done: false });
+  assert.deepEqual(await read({ added_on: undefined, last_activity: undefined }), { done: false });
 });
 
 test("discard removes an unfinished torrent and leaves a finished one seeding, marked as rejected", async () => {
