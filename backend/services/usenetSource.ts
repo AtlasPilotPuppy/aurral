@@ -30,6 +30,7 @@ import { prowlarrClient } from "./prowlarrClient.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { isAtmosListing, releaseIdentity, tidalAlbumId } from "./tidarrClient.ts";
+import { decideRecording } from "./trackMatching/nativeMatcher.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
@@ -38,6 +39,31 @@ const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
 const searchResults = createSearchResultCache<UsenetRelease>();
+
+// Whether Tidal lists the track on this album: a title that is not another version, at the length the request has. An album that
+// cannot be read is kept. The artist is the album's: a guest or a differently spelled credit on one track does not unseat it.
+async function tidalAlbumHoldsTrack(albumId: string, track: ResolvedTrack) {
+  const tracks = await getDownloadClient("tidarr").albumTracks(albumId);
+  if (!tracks) return true;
+  const artists = [track.artistName ?? ""];
+  const { candidates } = decideRecording(
+    {
+      title: track.trackName,
+      albumName: track.albumName,
+      artists,
+      durationMs: track.durationMs,
+    },
+    tracks.map((entry) => ({
+      title: entry.title,
+      album: entry.album,
+      artists,
+      durationMs: entry.durationMs,
+    })),
+  );
+  return candidates.some(
+    (entry) => entry.contradictions.length === 0 && entry.evidence.includes("title"),
+  );
+}
 
 const releaseData = v.object({
   guid: v.nullish(v.string()),
@@ -246,6 +272,25 @@ function nzbSource(id: NzbSourceId) {
         candidates = candidates.filter(
           ({ raw }) => !lossy.has(tidalAlbumId(raw.release.guid) ?? ""),
         );
+      }
+    }
+    // A track is asked of an album that Tidal lists it on. Live albums are requested by their own tracks, and a
+    // studio album of the same name downloads whole, lacks the track or holds it at another length, and takes Tidarr's
+    // single download queue before the next source gets its turn.
+    if (tidarr && track && candidates.length > 0) {
+      const holds = await Promise.all(
+        candidates.map(({ raw }) => {
+          const albumId = tidalAlbumId(raw.release.guid);
+          return albumId ? tidalAlbumHoldsTrack(albumId, track) : true;
+        }),
+      );
+      const without = candidates.filter((_, index) => !holds[index]);
+      if (without.length > 0) {
+        logger.info("usenet", "Tidarr albums skipped: Tidal does not list the track on them", {
+          trackName: track.trackName,
+          albums: [...new Set(without.map(({ raw }) => tidalAlbumId(raw.release.guid)))],
+        });
+        candidates = candidates.filter((_, index) => holds[index]);
       }
     }
     if (candidates.length === 0 && lastError && found.length === 0)

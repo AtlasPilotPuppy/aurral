@@ -647,9 +647,19 @@ async function fakeTidarr(
     noToken = false,
     dropSearches = 0,
     albumQualities = {},
-  }: { noToken?: boolean; dropSearches?: number; albumQualities?: Record<string, string> } = {},
+    albumTracks = {},
+    trackAlbumTitle = "Studio Set",
+  }: {
+    noToken?: boolean;
+    dropSearches?: number;
+    albumQualities?: Record<string, string>;
+    // Tidal's track list per album id. An album without an entry cannot be read (404).
+    albumTracks?: Record<string, { title: string; duration: number }[]>;
+    trackAlbumTitle?: string;
+  } = {},
 ) {
   const searches: (string | null)[] = [];
+  const trackLists: string[] = [];
   const server = await createMockHttpServer((req, res) => {
     const url = new URL(req.url || "/", "http://mock");
     const chunks: Buffer[] = [];
@@ -657,6 +667,23 @@ async function fakeTidarr(
     req.on("end", () => {
       if (url.searchParams.get("apikey") !== "tidarr-key") return sendJson(res, 403, {});
       if (url.pathname === "/api/settings") return sendJson(res, 200, { noToken });
+      const listed = /^\/proxy\/tidal\/v1\/albums\/(\d+)\/tracks$/.exec(url.pathname)?.[1];
+      if (listed) {
+        trackLists.push(listed);
+        const tracks = albumTracks[listed];
+        if (!tracks) return sendJson(res, 404, {});
+        return sendJson(res, 200, {
+          items: tracks.map((track, index) => ({
+            id: Number(listed) * 100 + index,
+            title: track.title,
+            duration: track.duration,
+            trackNumber: index + 1,
+            volumeNumber: 1,
+            album: { id: Number(listed), title: trackAlbumTitle },
+            artists: [{ name: "Tidal Band", type: "MAIN" }],
+          })),
+        });
+      }
       const tidalAlbum = /^\/proxy\/tidal\/v1\/albums\/(\d+)$/.exec(url.pathname)?.[1];
       if (tidalAlbum && albumQualities[tidalAlbum])
         return sendJson(res, 200, {
@@ -694,7 +721,7 @@ async function fakeTidarr(
       sendJson(res, 400, { error: "Invalid mode" });
     });
   });
-  return { ...server, searches };
+  return { ...server, searches, trackLists };
 }
 
 const useTidarr = (url: string) =>
@@ -1004,6 +1031,79 @@ test("Tidarr skips an album Tidal serves only as lossy AAC, unless lossy is acce
       const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
       assert.deepEqual(guids(result).sort(), expected);
     }
+  } finally {
+    await server.close();
+  }
+});
+
+// 43 album downloads on one day held no such track, or held it at another length (live albums asked for from studio ones).
+test("a Tidarr track search skips an album whose track list lacks the track or has it at another length", async () => {
+  const albumName = "Studio Set";
+  const lists = {
+    "711": [
+      { title: "First", duration: 181 },
+      { title: "Second", duration: 200 },
+    ],
+    "722": [
+      { title: "Other One", duration: 180 },
+      { title: "Another", duration: 200 },
+    ],
+    "733": [
+      { title: "First", duration: 300 },
+      { title: "Second", duration: 200 },
+    ],
+    "755": [{ title: "First (Live)", duration: 180 }],
+  };
+  const server = await fakeTidarr(
+    ["711", "722", "733", "744", "755"].map((id) => ({
+      id,
+      artist: "Tidal Band",
+      title: albumName,
+      tracks: 2,
+    })),
+    // 444 cannot be read at all, so it is still tried.
+    { albumTracks: lists },
+  );
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-track-list",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result).sort(), ["711-hires_lossless", "744-hires_lossless"]);
+    assert.deepEqual([...new Set(server.trackLists)].sort(), ["711", "722", "733", "744", "755"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a Tidarr track search keeps a live album's own tracks, which Tidal titles with (Live)", async () => {
+  const albumName = "Live Set";
+  const server = await fakeTidarr(
+    [{ id: "766", artist: "Tidal Band", title: albumName, tracks: 2 }],
+    {
+      albumTracks: {
+        "766": [
+          { title: "First (Live)", duration: 181 },
+          { title: "Second (Live)", duration: 200 },
+        ],
+      },
+      trackAlbumTitle: albumName,
+    },
+  );
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-live-track-list",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), ["766-hires_lossless"]);
   } finally {
     await server.close();
   }
