@@ -29,7 +29,7 @@ import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
-import { isAtmosListing, releaseIdentity } from "./tidarrClient.ts";
+import { isAtmosListing, releaseIdentity, tidalAlbumId } from "./tidarrClient.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
@@ -232,7 +232,22 @@ function nzbSource(id: NzbSourceId) {
         ));
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
     }
-    const candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    let candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    // Tidarr offers every album in four qualities whatever Tidal has, so an album Tidal serves
+    // only as 96 kbps AAC would download, fail to rate and take the next source's turn.
+    if (tidarr && candidates.length > 0) {
+      const lossy = await getDownloadClient("tidarr").lossyAlbums(
+        candidates.flatMap(({ raw }) => tidalAlbumId(raw.release.guid) ?? []),
+      );
+      if (lossy.size > 0) {
+        logger.info("usenet", "Tidarr albums skipped: Tidal serves them only as lossy AAC", {
+          albums: [...lossy],
+        });
+        candidates = candidates.filter(
+          ({ raw }) => !lossy.has(tidalAlbumId(raw.release.guid) ?? ""),
+        );
+      }
+    }
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
     return candidates.map(({ raw, score, resolvedAlbumName }) =>

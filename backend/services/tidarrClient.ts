@@ -36,6 +36,12 @@ export const tidarrSettings = Object.freeze({
       hint: "Adds Tidal's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists. Each search asks Tidal once more, through Tidarr.",
     }),
     Object.freeze({
+      key: "acceptLossy",
+      label: "Accept lossy Tidal albums",
+      type: "toggle",
+      hint: "Tidal serves some albums, such as old Indian classical series, only as 96 kbps AAC that Aurral cannot rate. Off skips them before anything downloads.",
+    }),
+    Object.freeze({
       key: "priority",
       label: "Track priority",
       type: "number",
@@ -71,6 +77,23 @@ const SONG_SEARCH_TIMEOUT_MS = 6000;
 const SONG_SEARCH_LIMIT = 30;
 
 const SEARCH_RETRIES = 2;
+
+const ALBUM_PATH = "/proxy/tidal/v1/albums";
+// A lossy Tidal listing is cheap to check, so a slow answer is not worth waiting for.
+const ALBUM_QUALITY_TIMEOUT_MS = 6000;
+const ALBUM_QUALITY_TTL_MS = 60 * 60 * 1000;
+// Tidal's own label for a stream that is AAC at 96 to 320 kbps. Tidarr's tiddl saves it as 96 kbps HE-AAC.
+const LOSSY_TIDAL_QUALITIES = new Set(["HIGH", "LOW"]);
+
+export const isLossyTidalQuality = (quality: string | null | undefined) =>
+  LOSSY_TIDAL_QUALITIES.has(String(quality || "").toUpperCase());
+
+export const tidalAlbumId = (guid: string | null | undefined) =>
+  RELEASE_GUID.exec(
+    String(guid || "")
+      .trim()
+      .toLowerCase(),
+  )?.[1] ?? null;
 
 // Tidal lists a Dolby Atmos album beside its stereo one under the same name.
 // Tidarr's own filter skips every Atmos track by default, so that listing
@@ -138,6 +161,8 @@ const songSchema = v.looseObject({
   ),
 });
 
+const albumSchema = v.looseObject({ audioQuality: lenientText });
+
 const songSearchSchema = v.looseObject({
   tracks: v.looseObject({ items: v.array(v.unknown()) }),
 });
@@ -155,7 +180,10 @@ export type TidalSong = {
 
 type TidarrConfig = NonNullable<ConstructorParameters<typeof SabnzbdClient>[0]> & {
   searchSongs?: boolean;
+  acceptLossy?: boolean;
 };
+
+const albumQualityCache = new Map<string, { quality: string | null; until: number }>();
 
 export class TidarrClient extends SabnzbdClient {
   constructor(config: ConstructorParameters<typeof SabnzbdClient>[0] = null) {
@@ -176,6 +204,43 @@ export class TidarrClient extends SabnzbdClient {
     const config: TidarrConfig | null =
       this._config ?? dbOps.getSettings()?.integrations?.tidarr ?? null;
     return this.isConfigured() && config?.searchSongs === true;
+  }
+
+  acceptsLossy() {
+    const config: TidarrConfig | null =
+      this._config ?? dbOps.getSettings()?.integrations?.tidarr ?? null;
+    return config?.acceptLossy === true;
+  }
+
+  // Tidarr's own album search lists made-up qualities for every album, so only Tidal knows.
+  // A failed lookup answers null: an album that cannot be checked is still tried.
+  async albumAudioQuality(albumId: string, { signal }: { signal?: AbortSignal } = {}) {
+    const cached = albumQualityCache.get(albumId);
+    if (cached && cached.until > Date.now()) return cached.quality;
+    try {
+      const { url, apiKey } = this._getSettings();
+      const response = await http.get(`${url}${ALBUM_PATH}/${encodeURIComponent(albumId)}`, {
+        query: { countryCode: "US", apikey: apiKey },
+        timeoutMs: ALBUM_QUALITY_TIMEOUT_MS,
+        signal,
+      });
+      const quality =
+        readOne(albumSchema, response.data, { service: "Tidarr", endpoint: ALBUM_PATH })
+          .audioQuality?.trim()
+          .toUpperCase() || null;
+      albumQualityCache.set(albumId, { quality, until: Date.now() + ALBUM_QUALITY_TTL_MS });
+      return quality;
+    } catch {
+      return null;
+    }
+  }
+
+  // The albums among these that Tidal serves only as lossy AAC. Empty when lossy is accepted.
+  async lossyAlbums(albumIds: string[]) {
+    if (this.acceptsLossy()) return new Set<string>();
+    const unique = [...new Set(albumIds)];
+    const qualities = await Promise.all(unique.map((id) => this.albumAudioQuality(id)));
+    return new Set(unique.filter((_, index) => isLossyTidalQuality(qualities[index])));
   }
 
   async searchSongs(query: string, { signal }: { signal?: AbortSignal } = {}) {

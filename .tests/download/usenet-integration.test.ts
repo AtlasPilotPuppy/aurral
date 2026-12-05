@@ -643,7 +643,11 @@ ${items.join("\n")}
 
 async function fakeTidarr(
   albums: Parameters<typeof tidarrFeed>[0],
-  { noToken = false, dropSearches = 0 }: { noToken?: boolean; dropSearches?: number } = {},
+  {
+    noToken = false,
+    dropSearches = 0,
+    albumQualities = {},
+  }: { noToken?: boolean; dropSearches?: number; albumQualities?: Record<string, string> } = {},
 ) {
   const searches: (string | null)[] = [];
   const server = await createMockHttpServer((req, res) => {
@@ -653,6 +657,12 @@ async function fakeTidarr(
     req.on("end", () => {
       if (url.searchParams.get("apikey") !== "tidarr-key") return sendJson(res, 403, {});
       if (url.pathname === "/api/settings") return sendJson(res, 200, { noToken });
+      const tidalAlbum = /^\/proxy\/tidal\/v1\/albums\/(\d+)$/.exec(url.pathname)?.[1];
+      if (tidalAlbum && albumQualities[tidalAlbum])
+        return sendJson(res, 200, {
+          id: Number(tidalAlbum),
+          audioQuality: albumQualities[tidalAlbum],
+        });
       if (url.pathname === "/api/lidarr") {
         searches.push(url.searchParams.get("q"));
         if (searches.length <= dropSearches) return req.socket.destroy();
@@ -959,6 +969,41 @@ test("Tidarr tries each album once, at its best allowed quality", async () => {
       assert.deepEqual(guids(result).sort(), expected);
     }
     assert.equal(server.searches[0], "Tidal Band I'm Still Here");
+  } finally {
+    await server.close();
+  }
+});
+
+test("Tidarr skips an album Tidal serves only as lossy AAC, unless lossy is accepted", async () => {
+  const albumName = "Maestro's Choice";
+  const server = await fakeTidarr(
+    [
+      { id: "111", artist: "Tidal Band", title: albumName, tracks: 4 },
+      { id: "222", artist: "Tidal Band", title: albumName, tracks: 4 },
+      { id: "333", artist: "Tidal Band", title: albumName, tracks: 4 },
+    ],
+    // 333 cannot be checked at all, so it is still tried.
+    { albumQualities: { "111": "HIGH", "222": "LOSSLESS" } },
+  );
+  try {
+    for (const [acceptLossy, expected] of [
+      [false, ["222-hires_lossless", "333-hires_lossless"]],
+      [true, ["111-hires_lossless", "222-hires_lossless", "333-hires_lossless"]],
+    ] as const) {
+      dbOps.updateSettings({
+        integrations: {
+          tidarr: { enabled: true, url: server.url, apiKey: "tidarr-key", acceptLossy },
+        },
+      });
+      const jobId = createTrackedJob(
+        downloadTracker,
+        { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+        `tidarr-lossy-${acceptLossy}`,
+      );
+      assert.ok(jobId != null);
+      const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+      assert.deepEqual(guids(result).sort(), expected);
+    }
   } finally {
     await server.close();
   }
