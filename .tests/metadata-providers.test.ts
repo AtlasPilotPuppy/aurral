@@ -1105,3 +1105,14 @@ test("a failed ID batch keeps the IDs from completed batches", async (t) => {
   assert.equal(partial.get("deezer-album:2")?.albumMbid, "linked-album");
   assert.deepEqual(asked, [100, 1]);
 });
+
+test("an artist named with or without an honorific is the same artist", () => {
+  const jasraj = { id: "2206a2e3", name: "Pandit Jasraj", aliases: [] };
+  assert.equal(metadataProvider.hasArtistName("Pt Jasraj", jasraj), true);
+  assert.equal(metadataProvider.hasArtistName("Pt. Jasraj", jasraj), true);
+  assert.equal(metadataProvider.hasArtistName("Jasraj", jasraj), true);
+  assert.equal(metadataProvider.hasArtistName("Pandit Ravi Shankar", jasraj), false);
+  const shankar = { id: "697f8b9f", name: "Ravi Shankar", aliases: ["Pandit Ravi Shankar"] };
+  assert.equal(metadataProvider.hasArtistName("Pt. Ravi Shankar", shankar), true);
+  assert.equal(metadataProvider.hasArtistName("Anoushka Shankar", shankar), false);
+});

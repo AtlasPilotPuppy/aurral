@@ -1,4 +1,5 @@
 import { distance } from "fastest-levenshtein";
+import { withoutHonorifics } from "./artistHonorifics.ts";
 import {
   checkVariantCompatibility,
   compareVariantProfiles,
@@ -227,7 +228,9 @@ function creditedArtists(credit: string | null | undefined) {
 type ArtistCredit = ReturnType<typeof creditedArtists>;
 
 function artistKey(name: string | null | undefined) {
-  return normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, "");
+  return withoutHonorifics(
+    normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, ""),
+  );
 }
 
 function artistKeys(name: string | null | undefined) {

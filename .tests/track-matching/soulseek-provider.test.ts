@@ -590,6 +590,25 @@ test("filename artist parsing: exact, shared-word, and numeric artists", async (
   );
   assert.deepEqual(usableFileNames(otherArtist), []);
 
+  // A file named with the honorific is the same artist as the request without it.
+  const honorific = await evaluate(
+    [
+      result({
+        user: "compilationUser",
+        file: "Various\\Indian Classical\\03. Pandit Bhimsen Joshi - Raga Marwa.mp3",
+        bitrate: 320,
+      }),
+    ],
+    {
+      artistName: "Bhimsen Joshi",
+      trackName: "Raga Marwa",
+      albumName: "Album Name",
+      releaseYear: "2004",
+      artistAliases: [],
+    },
+  );
+  assert.equal(usableFileNames(honorific).length, 1);
+
   const sharedWord = await evaluate(
     [
       result({

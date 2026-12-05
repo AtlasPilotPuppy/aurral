@@ -14,6 +14,7 @@ import {
   type RawCandidate,
 } from "../candidateNormalizer.ts";
 import type { SearchTrackRequest } from "../trackIdentity.ts";
+import { withoutHonorifics } from "../artistHonorifics.ts";
 import { getNormalizedText } from "../../providers/metadataRanking.ts";
 import { groupSoulseekSearchResults } from "../../downloadJobs/trackSearchQueries.ts";
 import { isVariousArtistsCredit } from "../../../../lib/artistCredit.ts";
@@ -225,13 +226,14 @@ function parseFilenameArtistTitle(
   request: SearchTrackRequest,
 ) {
   const known = artistNames(request);
-  const normalizedKnown = known.map((name) => getNormalizedText(name));
+  const artistText = (name: string) => withoutHonorifics(getNormalizedText(name));
+  const normalizedKnown = known.map(artistText);
   const isNumericName = (name: string | null | undefined) =>
     /^\d{1,3}$/.test(String(name || "").trim());
   const isKnownArtist = (name: string) =>
     normalizedKnown.length === 0
       ? !isNumericName(name)
-      : normalizedKnown.includes(getNormalizedText(name));
+      : normalizedKnown.includes(artistText(name));
   const raw = String(baseName || "").trim();
   const leading = /^(\d{1,3})(?:\s*[-._)\]]|\s+-\s+)\s*/.exec(raw);
   const leadingTrackNumber = leading ? Number(leading[1]) : null;

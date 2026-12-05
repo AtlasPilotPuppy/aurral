@@ -2,6 +2,7 @@ import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import {
   MATCH_POLICY,
+  bestArtistSimilarity,
   parseListingTitle,
   decideRecording,
   verifyDownloadedRecording,
@@ -511,4 +512,37 @@ test("a Various Artists credit on the request neither conflicts with nor confirm
     decideRecording({ ...wanted, artistAliases: ["Blue Swede"] }, [file]).decision,
     "selectable",
   );
+});
+
+test("an honorific before an artist's name does not make another artist", () => {
+  const song = { title: "Raga Yamani Bilawal", durationMs: 568000 };
+  for (const [wanted, offered] of [
+    ["Ravi Shankar", "Pt. Ravi Shankar"],
+    ["Ravi Shankar", "Pandit Ravi Shankar"],
+    ["Pt. Ravi Shankar", "Ravi Shankar"],
+    ["Bhimsen Joshi", "Pandit Bhimsen Joshi"],
+    ["Ustad Vilayat Khan", "Vilayat Khan"],
+    ["Pandit Jasraj", "Pt Jasraj"],
+  ]) {
+    assert.ok(
+      (bestArtistSimilarity([wanted], [offered]) ?? 0) >= MATCH_POLICY.minArtistSimilarity,
+      `${wanted} / ${offered}`,
+    );
+    const verified = verifyDownloadedRecording(
+      { ...song, artists: [wanted] },
+      { ...song, artists: [offered] },
+    );
+    assert.equal(verified.decision, "matched", `${wanted} / ${offered}`);
+  }
+  // The title is dropped, never the name: a different person is still another artist.
+  for (const [wanted, offered] of [
+    ["Ravi Shankar", "Anoushka Shankar"],
+    ["Pandit Jasraj", "Pandit Ravi Shankar"],
+    ["Pt. Ravi Shankar", "Pt. Bhimsen Joshi"],
+  ]) {
+    assert.ok(
+      (bestArtistSimilarity([wanted], [offered]) ?? 0) < MATCH_POLICY.minArtistSimilarity,
+      `${wanted} / ${offered}`,
+    );
+  }
 });
