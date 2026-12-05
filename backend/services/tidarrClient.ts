@@ -175,6 +175,7 @@ const albumTrackSchema = v.looseObject({
   duration: lenient(v.number()),
   trackNumber: lenient(v.number()),
   volumeNumber: lenient(v.number()),
+  isrc: lenient(v.nullable(v.string())),
   artists: v.fallback(v.array(v.looseObject({ name: v.string() })), []),
   album: lenient(v.nullable(v.looseObject({ title: lenientText }))),
 });
@@ -187,6 +188,7 @@ export type TidalAlbumTrack = {
   trackNumber: number | null;
   discNumber: number | null;
   artists: string[];
+  isrc: string | null;
 };
 
 const songSearchSchema = v.looseObject({
@@ -295,6 +297,7 @@ export class TidarrClient extends SabnzbdClient {
               durationMs: track.duration ? Math.round(track.duration * 1000) : null,
               trackNumber: track.trackNumber || null,
               discNumber: track.volumeNumber || null,
+              isrc: track.isrc?.trim() || null,
               artists: track.artists.map((artist) => artist.name.trim()).filter(Boolean),
             };
           })

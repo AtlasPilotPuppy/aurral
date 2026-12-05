@@ -14,6 +14,13 @@ import { brainzmashGroup, releaseManifest, serveGroups } from "../helpers/releas
 import { OTHER_VERSION_LABELS, SAME_VERSION_LABELS } from "../track-matching/version-labels.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
 
+vi.mock("../../backend/services/providers/metadataProvider.ts", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../backend/services/providers/metadataProvider.ts")
+  >()),
+  lookupIds: vi.fn(),
+}));
+
 const [
   isolatedState,
   { prowlarrClient },
@@ -29,6 +36,7 @@ const [
   { db },
   { logger },
   { toReleaseManifest },
+  { lookupIds },
 ] = await setupIsolatedBackend(
   "usenet-integration",
   () => import("../../backend/services/prowlarrClient.ts"),
@@ -44,6 +52,7 @@ const [
   () => import("../../backend/config/db-sqlite.ts"),
   () => import("../../backend/services/logger.ts"),
   () => import("../../backend/services/releaseManifest.ts"),
+  () => import("../../backend/services/providers/metadataProvider.ts"),
 );
 
 beforeEach(() => {
@@ -660,7 +669,10 @@ async function fakeTidarr(
     dropSearches?: number;
     albumQualities?: Record<string, string>;
     // Tidal's track list per album id. An album without an entry cannot be read (404).
-    albumTracks?: Record<string, { title: string; duration: number; version?: string }[]>;
+    albumTracks?: Record<
+      string,
+      { title: string; duration: number; version?: string; isrc?: string }[]
+    >;
     trackAlbumTitle?: string;
   } = {},
 ) {
@@ -683,6 +695,7 @@ async function fakeTidarr(
             id: Number(listed) * 100 + index,
             title: track.title,
             version: track.version ?? null,
+            isrc: track.isrc ?? null,
             duration: track.duration,
             trackNumber: index + 1,
             volumeNumber: 1,
@@ -1128,6 +1141,88 @@ test("a Tidarr album search skips an album whose Tidal tracklist the download ch
       release: null,
     });
     assert.equal(unchecked.length, 5);
+  } finally {
+    await server.close();
+  }
+});
+
+// Hail to the Thief, 14 tracks, Tidarr delivered whole: MusicBrainz names "2 + 2 = 5 (The Lukewarm.)" where Tidal says "2 + 2 = 5", and no title pairs. The files
+// carry ISRCs, and the check after the download pairs by them.
+test("a Tidarr album whose Tidal titles read differently still fits when its ISRCs name the release's recordings", async () => {
+  const albumName = "Isrc Fit";
+  const recordings = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+  ];
+  const isrcs = ["XXABC2600001", "XXABC2600002", "XXABC2600003"];
+  const lengths = [181, 200, 240];
+  const server = await fakeTidarr(
+    [{ id: "871", artist: "Tidal Band", title: albumName, tracks: 3 }],
+    {
+      albumTracks: {
+        "871": ["Sunrise", "Noon", "Dusk"].map((title, index) => ({
+          title,
+          duration: lengths[index]!,
+          isrc: isrcs[index],
+        })),
+      },
+      trackAlbumTitle: albumName,
+    },
+  );
+  try {
+    useTidarr(server.url);
+    const manifest = toReleaseManifest(
+      {
+        id: "isrc-fit-group",
+        title: albumName,
+        artistId: "tidal-band",
+        artists: [{ id: "tidal-band", name: "Tidal Band" }],
+      },
+      {
+        id: "isrc-fit-release",
+        tracks: ["Alpha Song", "Bravo Song", "Charlie Song"].map((title, index) => ({
+          title,
+          recordingId: recordings[index],
+          trackPosition: index + 1,
+          durationMs: lengths[index]! * 1000,
+        })),
+      },
+    );
+    assert.ok(manifest);
+    const search = () =>
+      tidarrSource.albums!.search(
+        {
+          artist: "Tidal Band",
+          title: albumName,
+          releaseMbid: manifest.releaseMbid,
+          releaseGroupMbid: null,
+          tracks: manifest.tracks.map(({ title, trackNumber, discNumber, durationMs }) => ({
+            title,
+            trackNumber,
+            discNumber,
+            durationMs,
+          })),
+        },
+        { upgrade: null, track: null, denied: new Set(), release: manifest },
+      );
+    vi.mocked(lookupIds).mockResolvedValue(
+      new Map(
+        isrcs.map((isrc, index) => [
+          `isrc:${isrc}`,
+          { trackMbid: recordings[index]!, albumMbid: null, artistMbid: null },
+        ]),
+      ),
+    );
+    assert.deepEqual(
+      (await search()).map(({ id }) => id),
+      ["tidarr:871"],
+    );
+    assert.equal(vi.mocked(lookupIds).mock.calls.length, 1);
+
+    // The catalogue does not know the ISRCs, so no track pairs and the download check would refuse the album.
+    vi.mocked(lookupIds).mockResolvedValue(new Map());
+    assert.deepEqual(await search(), []);
   } finally {
     await server.close();
   }
