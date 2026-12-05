@@ -79,6 +79,7 @@ const SONG_SEARCH_LIMIT = 30;
 const SEARCH_RETRIES = 2;
 
 const ALBUM_PATH = "/proxy/tidal/v1/albums";
+const ALBUM_TRACKS_LIMIT = 100;
 // A lossy Tidal listing is cheap to check, so a slow answer is not worth waiting for.
 const ALBUM_QUALITY_TIMEOUT_MS = 6000;
 const ALBUM_QUALITY_TTL_MS = 60 * 60 * 1000;
@@ -163,6 +164,20 @@ const songSchema = v.looseObject({
 
 const albumSchema = v.looseObject({ audioQuality: lenientText });
 
+const albumTracksSchema = v.looseObject({
+  items: v.array(v.unknown()),
+  totalNumberOfItems: lenient(v.number()),
+});
+
+const albumTrackSchema = v.looseObject({
+  title: v.string(),
+  version: lenient(v.nullable(v.string())),
+  duration: lenient(v.number()),
+  album: lenient(v.nullable(v.looseObject({ title: lenientText }))),
+});
+
+export type TidalAlbumTrack = { title: string; album: string | null; durationMs: number | null };
+
 const songSearchSchema = v.looseObject({
   tracks: v.looseObject({ items: v.array(v.unknown()) }),
 });
@@ -184,6 +199,7 @@ type TidarrConfig = NonNullable<ConstructorParameters<typeof SabnzbdClient>[0]> 
 };
 
 const albumQualityCache = new Map<string, { quality: string | null; until: number }>();
+const albumTracksCache = new Map<string, { tracks: TidalAlbumTrack[] | null; until: number }>();
 
 export class TidarrClient extends SabnzbdClient {
   constructor(config: ConstructorParameters<typeof SabnzbdClient>[0] = null) {
@@ -241,6 +257,39 @@ export class TidarrClient extends SabnzbdClient {
     const unique = [...new Set(albumIds)];
     const qualities = await Promise.all(unique.map((id) => this.albumAudioQuality(id)));
     return new Set(unique.filter((_, index) => isLossyTidalQuality(qualities[index])));
+  }
+
+  // The tracks Tidal lists on an album. A lookup that fails, or that does not return the whole list, answers null:
+  // an album that cannot be checked is still tried.
+  async albumTracks(albumId: string, { signal }: { signal?: AbortSignal } = {}) {
+    const cached = albumTracksCache.get(albumId);
+    if (cached && cached.until > Date.now()) return cached.tracks;
+    try {
+      const { url, apiKey } = this._getSettings();
+      const response = await http.get(`${url}${ALBUM_PATH}/${encodeURIComponent(albumId)}/tracks`, {
+        query: { countryCode: "US", limit: String(ALBUM_TRACKS_LIMIT), apikey: apiKey },
+        timeoutMs: ALBUM_QUALITY_TIMEOUT_MS,
+        signal,
+      });
+      const source = { service: "Tidarr", endpoint: `${ALBUM_PATH}/tracks` };
+      const list = readOne(albumTracksSchema, response.data, source);
+      const complete =
+        list.totalNumberOfItems == null || list.totalNumberOfItems <= list.items.length;
+      const tracks = complete
+        ? readMany(albumTrackSchema, list.items, source).map((track) => {
+            const version = track.version?.trim();
+            return {
+              title: version ? `${track.title.trim()} (${version})` : track.title.trim(),
+              album: track.album?.title?.trim() || null,
+              durationMs: track.duration ? Math.round(track.duration * 1000) : null,
+            };
+          })
+        : null;
+      albumTracksCache.set(albumId, { tracks, until: Date.now() + ALBUM_QUALITY_TTL_MS });
+      return tracks;
+    } catch {
+      return null;
+    }
   }
 
   async searchSongs(query: string, { signal }: { signal?: AbortSignal } = {}) {
