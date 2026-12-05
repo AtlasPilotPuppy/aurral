@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { withoutHonorifics } from "../trackMatching/artistHonorifics.ts";
 import { isOwnKey } from "../../../lib/ownKey.ts";
 import { isRecord } from "../../../lib/isRecord.ts";
 import { UUID_REGEX } from "../../../lib/uuid.ts";
@@ -1555,7 +1556,10 @@ function artistNameForms(name: unknown) {
   const variants =
     parts.length === 2 && parts.every(Boolean) ? [value, `${parts[1]} ${parts[0]}`] : [value];
   return variants
-    .map((variant) => getNormalizedText(variant).replace(/^the /, "") || variant.toLowerCase())
+    .map(
+      (variant) =>
+        withoutHonorifics(getNormalizedText(variant).replace(/^the /, "")) || variant.toLowerCase(),
+    )
     .filter(Boolean);
 }
 
