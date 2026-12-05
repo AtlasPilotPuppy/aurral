@@ -285,6 +285,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
       jobId: payload.jobId,
       album,
       rejected: assigned.rejected,
+      detail: assigned.detail,
     });
   }
   const reasons = new Map(

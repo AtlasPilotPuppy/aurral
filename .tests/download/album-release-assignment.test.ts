@@ -89,7 +89,10 @@ test("an unverified album must contain the pinned complete edition before import
       bonus.accepted.map(({ jobId, filePath }) => [jobId, filePath]),
       [["wanted-second", paths[1]]],
     );
-    assert.deepEqual([...(await assign([requireFixture(paths[1])])).accepted], []);
+    const alone = await assign([requireFixture(paths[1])]);
+    assert.deepEqual([...alone.accepted], []);
+    assert.deepEqual(alone.rejected, [{ jobId: "wanted-second", reason: "missing-tracks" }]);
+    assert.deepEqual(alone.detail, { missing: ["First (200s)"], unplaced: [] });
     const complete = await assign(paths.slice(0, 2));
     assert.deepEqual(
       complete.accepted.map(({ jobId, filePath }) => [jobId, filePath]),
@@ -155,6 +158,61 @@ function pinned(
     })),
   };
 }
+
+test("a Tidarr album imports the tracks that matched when another wanted track has no file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aurral-album-partial-"));
+  try {
+    const paths = ["01 First.flac", "02 Second.flac", "03 Mystery.flac"].map((name) =>
+      join(root, name),
+    );
+    for (const filePath of paths) await audioFixture(filePath);
+    const parsed = new Map([
+      [paths[0], fileTags("First", 1, 200)],
+      [paths[1], fileTags("Second", 2, 201)],
+      [paths[2], fileTags("Mystery", 3, 150)],
+    ]);
+    const manifest = pinned(
+      "edition",
+      ["First", "Second", "Third"].map((title, index) => ({
+        title,
+        trackNumber: index + 1,
+        durationMs: 200000 + index * 1000,
+      })),
+    );
+    const jobs = ["First", "Second", "Third"].map((trackName: string, index) => ({
+      id: trackName.toLowerCase(),
+      trackName,
+      artistName: "The Band",
+      albumName: "Album",
+      durationMs: 200000 + index * 1000,
+      trackNumber: index + 1,
+    }));
+    const assign = (filePaths: string[], source = "tidarr") =>
+      assignDownloadedAlbumFiles({
+        jobs,
+        filePaths,
+        source,
+        manifest,
+        parseAudio: async (filePath) => {
+          const tags = parsed.get(filePath);
+          assert.ok(tags);
+          return tags;
+        },
+      });
+    const partial = await assign(paths);
+    assert.deepEqual(
+      partial.accepted.map(({ jobId }) => jobId),
+      ["first", "second"],
+    );
+    assert.deepEqual(partial.rejected, [{ jobId: "third", reason: "missing-tracks" }]);
+    assert.deepEqual(partial.detail, { missing: ["Third (202s)"], unplaced: ["Mystery (150s)"] });
+    const single = await assign([requireFixture(paths[0]), requireFixture(paths[2])]);
+    assert.deepEqual([...single.accepted], []);
+    assert.deepEqual([...(await assign(paths, "usenet")).accepted], []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("album assignment fills only verified sibling jobs and never reuses a file", async () => {
   const root = await mkdtemp(join(tmpdir(), "aurral-album-assignment-"));

@@ -46,10 +46,14 @@ export async function assignDownloadedAlbumFiles({
     }
   }
   const unreadableCount = (filePaths || []).length - readable.length;
-  const failedRelease = (reason: string) => ({
+  const failedRelease = (
+    reason: string,
+    detail: { missing: string[]; unplaced: string[] } | null = null,
+  ) => ({
     accepted: [],
     rejected: jobs.map((job) => ({ jobId: job.id, reason })),
     unreadableCount,
+    detail,
   });
   const files = await resolveListingFileIsrcs(
     readable.map((entry) => entry.evidence),
@@ -57,9 +61,13 @@ export async function assignDownloadedAlbumFiles({
   );
   const verdict = judgeRelease(manifest, { files });
   const { wanted } = mapRequest(manifest, jobs);
-  const allWantedMatched =
-    wanted.size > 0 &&
-    [...wanted.keys()].every((trackIndex) => verdict.fileForTrack[trackIndex] != null);
+  const matchedWanted = [...wanted.keys()].filter(
+    (trackIndex) => verdict.fileForTrack[trackIndex] != null,
+  ).length;
+  const allWantedMatched = wanted.size > 0 && matchedWanted === wanted.size;
+  // Tidarr hands over Tidal's finished edition, so a track the two catalogues
+  // disagree on is not a cut-short download: the tracks that matched are kept.
+  const wholeEdition = source === "tidarr" && matchedWanted > 0;
   const albumConfirmed =
     verdict.assignment.pairs.length >= Math.min(2, manifest.tracks.length) ||
     [...wanted.keys()].every((trackIndex) => {
@@ -75,16 +83,36 @@ export async function assignDownloadedAlbumFiles({
         (file?.isrcRecordingMbid && expectedIds.has(file.isrcRecordingMbid)),
       );
     });
+  const named = (title: string | undefined, durationMs: number | null | undefined) =>
+    `${title || "untitled"} (${durationMs ? Math.round(durationMs / 1000) : "?"}s)`;
+  const describeMisses = () =>
+    verdict.kind === "rejected"
+      ? {
+          missing: verdict.missing.map((index) =>
+            named(manifest.tracks[index]?.title, manifest.tracks[index]?.durationMs),
+          ),
+          unplaced: verdict.assignment.unassignedFileIndexes.map((index) =>
+            named(files[index]?.title, files[index]?.durationMs),
+          ),
+        }
+      : null;
   if (!verified && unreadableCount) return failedRelease("The album contains unreadable audio");
   if (
     !verified &&
     verdict.kind !== "exact" &&
-    !(verdict.reason === "missing-tracks" && allWantedMatched && albumConfirmed)
+    !(verdict.reason === "missing-tracks" && (allWantedMatched || wholeEdition) && albumConfirmed)
   ) {
-    return failedRelease(verdict.reason);
+    return failedRelease(verdict.reason, describeMisses());
   }
   const accepted = [];
   const rejected = [];
+  // A track this download has no file for goes on to the next source.
+  if (!verified && verdict.kind !== "exact") {
+    for (const [trackIndex, jobId] of wanted) {
+      if (verdict.fileForTrack[trackIndex] == null)
+        rejected.push({ jobId, reason: verdict.reason });
+    }
+  }
   for (const pair of verdict.assignment.pairs) {
     const job = jobs.find((entry) => entry.id === wanted.get(pair.trackIndex));
     if (!job) continue;
@@ -118,5 +146,10 @@ export async function assignDownloadedAlbumFiles({
       rejected.push({ jobId: job.id, reason: validation.reason || "no match" });
     }
   }
-  return { accepted, rejected, unreadableCount };
+  return {
+    accepted,
+    rejected,
+    unreadableCount,
+    detail: rejected.length > 0 && !verified ? describeMisses() : null,
+  };
 }
