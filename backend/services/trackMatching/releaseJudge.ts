@@ -83,6 +83,12 @@ type ReleaseListing = {
 
 type JudgedListing = Omit<ReleaseListing, "files"> & { files: ReleaseListingFile[] };
 
+// A catalogue edition (Tidal's) lists the release's own tracks at their places, with lengths that agree within a few seconds of mastering, so a
+// track whose title reads differently ("Raga Marwa (Alap, Jod & Jhala)" for "Raga Marwa (Alap, Jod & Jhala - Santoor)") is still that track.
+export const CATALOGUE_DURATION_GAP_MS = 6000;
+
+export type JudgeOptions = { catalogue?: boolean };
+
 type Policy = typeof MATCH_POLICY;
 type Position = ReturnType<typeof comparePosition>;
 type VariantPrep = ReturnType<typeof prepareVariantRequest>;
@@ -103,6 +109,8 @@ type PairEdge = {
   evidence?: string[];
   durationGapMs?: number | null;
   titleSimilarity?: number;
+  // Paired by its place and length alone, the title reading differently.
+  structural?: boolean;
 };
 
 type JudgeContext = {
@@ -111,6 +119,7 @@ type JudgeContext = {
   labelArtists: NameList;
   artistVouched: boolean;
   ordered: boolean;
+  catalogue: boolean;
   fileTitles: TitleFacts[];
   labels: Map<string, string[][] | null>;
 };
@@ -342,9 +351,10 @@ function judgePair(
   const sameIsrc = Boolean(isrcRecordingId) && entry.recordingIds.includes(isrcRecordingId);
   const similarTitle =
     titled && keySimilarity(entry.title.key, fileTitle.key) >= policy.minTitleSimilarity;
-  if (titled && !similarTitle && !sameRecording && !sameIsrc)
-    return blocked(["title"], false, null);
   const position = comparePosition(track, file, ordered ? trackIndex + 1 : null);
+  const placedInCatalogue = context.catalogue && position === "same";
+  if (titled && !similarTitle && !sameRecording && !sameIsrc && !placedInCatalogue)
+    return blocked(["title"], false, null);
   if (position === "different" && !sameIsrc)
     return blocked(["position"], similarTitle || sameRecording, position);
   const candidate = fileCandidate(listing, file, labelArtists);
@@ -355,8 +365,9 @@ function judgePair(
     entry.prepared,
     labels,
   );
+  const titleDiffers = titled && !similarTitle && !sameRecording && !sameIsrc;
   const blockers = comparison.contradictions.filter(
-    (variant) => !RELEASE_MIX_VARIANTS.has(variant),
+    (variant) => !RELEASE_MIX_VARIANTS.has(variant) && !(titleDiffers && variant === "title"),
   );
   const gap = comparison.durationGapMs;
   // The ISRC names the recording, but length still has to fit the selected
@@ -367,9 +378,11 @@ function judgePair(
   const titleEvidence = comparison.evidence.includes("title");
   const exactTitle = comparison.titleSimilarity === 1;
   const placed = position === "same";
+  const structural = titleDiffers && placedInCatalogue && gap != null;
   const identity =
     recording ||
     sameIsrc ||
+    structural ||
     (titleEvidence && gap != null) ||
     (exactTitle && placed) ||
     (!titled && placed && gap != null && (artistVouched || comparison.evidence.includes("artist")));
@@ -387,6 +400,7 @@ function judgePair(
     evidence: [...comparison.evidence, ...(placed ? ["position"] : [])],
     durationGapMs: gap,
     titleSimilarity: comparison.titleSimilarity,
+    structural,
   };
 }
 
@@ -445,8 +459,18 @@ function labelRejection(
 export function judgeRelease(
   manifest: ReleaseManifest,
   listing: ReleaseListing,
-  policy: Policy = MATCH_POLICY,
+  basePolicy: Policy = MATCH_POLICY,
+  { catalogue = false }: JudgeOptions = {},
 ) {
+  const policy: Policy = catalogue
+    ? {
+        ...basePolicy,
+        selectedDurationGapMs: Math.max(
+          basePolicy.selectedDurationGapMs,
+          CATALOGUE_DURATION_GAP_MS,
+        ),
+      }
+    : basePolicy;
   const files = listing.files || [];
   const performers = performerNames(manifest);
   const artistVouched =
@@ -460,6 +484,7 @@ export function judgeRelease(
     labelArtists: artistVouched ? [listing.artistLabel] : [],
     artistVouched,
     ordered: manifest.tracks.every((track) => Number(track.trackNumber) > 0),
+    catalogue,
     fileTitles: files.map((file) => titleFacts(file.title)),
     labels: new Map(),
   };
@@ -474,6 +499,11 @@ export function judgeRelease(
   const assignment = pairTracksWithFiles(edges, files.length);
   const fileForTrack: (number | null)[] = manifest.tracks.map(() => null);
   for (const pair of assignment.pairs) fileForTrack[pair.trackIndex] = pair.fileIndex;
+  const structural = new Set(
+    assignment.pairs
+      .filter((pair) => judged[pair.trackIndex]?.[pair.fileIndex]?.structural === true)
+      .map((pair) => pair.trackIndex),
+  );
 
   const copiesForTrack: number[][] = fileForTrack.map((fileIndex) =>
     fileIndex == null ? [] : [fileIndex],
@@ -516,6 +546,7 @@ export function judgeRelease(
   if (!label && !implausible && missing.length === 0) {
     return {
       kind: "exact" as const,
+      structural,
       fileForTrack,
       copiesForTrack,
       fit,
@@ -529,6 +560,7 @@ export function judgeRelease(
     (markers.length ? "unrequested-variant" : "missing-tracks");
   return {
     kind: "rejected" as const,
+    structural,
     reason,
     missing,
     extras,

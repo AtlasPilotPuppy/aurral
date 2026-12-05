@@ -819,3 +819,43 @@ test("an unambiguous ISRC is not vetoed by a credited artist that names another 
   assert.equal(verdict.kind, "exact");
   assert.deepEqual(verdict.fileForTrack, [0, 1]);
 });
+
+test("a catalogue listing pairs a track whose title reads differently by its place and length, and still refuses what does not fit", () => {
+  const raga = release(["Sunrise Over The Valley", "Evening Prayer To The Goddess", "Third Song"], {
+    artist: "Pandit Sharma",
+  });
+  const named = (index: number, title: string, extra = 0, overrides: Partial<ListingFile> = {}) =>
+    fileFor(raga, index, {
+      title,
+      durationMs: requireFixture(raga.tracks[index]).durationMs + extra,
+      ...overrides,
+    });
+  const files = [
+    named(0, "Raga Marwa", 1000),
+    named(1, "Raga Bhairavi", 4000),
+    named(2, "Third Song"),
+  ];
+
+  const plain = judgeRelease(raga, listing(raga, files));
+  assert.equal(plain.kind, "rejected");
+  assert.equal(plain.reason, "missing-tracks");
+  assert.deepEqual([...plain.structural], []);
+
+  const catalogue = judgeRelease(raga, listing(raga, files), undefined, { catalogue: true });
+  assert.equal(catalogue.kind, "exact");
+  assert.deepEqual([...catalogue.structural].sort(), [0, 1]);
+  assert.deepEqual(catalogue.fileForTrack, [0, 1, 2]);
+
+  // A length outside the catalogue window, another place, or a named version is still another track.
+  for (const [label, changed] of [
+    ["length", named(1, "Raga Bhairavi", 9000)],
+    ["place", named(1, "Raga Bhairavi", 0, { trackNumber: 7 })],
+    ["version", named(1, "Raga Bhairavi (Live)", 0)],
+  ] as const) {
+    const verdict = judgeRelease(raga, listing(raga, [files[0]!, changed, files[2]!]), undefined, {
+      catalogue: true,
+    });
+    assert.equal(verdict.kind, "rejected", label);
+    assert.deepEqual(verdict.missing, [1], label);
+  }
+});

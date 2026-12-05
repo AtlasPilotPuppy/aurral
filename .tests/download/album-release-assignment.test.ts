@@ -825,3 +825,58 @@ test("a partial-album download accepts matched wanted tracks when an unrequested
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Tidal titles "Raga Marwa" what MusicBrainz calls "Sunrise Over The Valley", at the same place and within a few seconds of the same length.
+test("a Tidarr album imports a track whose title reads differently when its place and length agree, and another source does not", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aurral-album-catalogue-"));
+  try {
+    const paths = ["01 Raga Marwa.flac", "02 Raga Bhairavi.flac", "03 Third Song.flac"].map(
+      (name) => join(root, name),
+    );
+    for (const filePath of paths) await audioFixture(filePath);
+    const parsed = new Map([
+      [paths[0], fileTags("Raga Marwa", 1, 203)],
+      [paths[1], fileTags("Raga Bhairavi", 2, 204)],
+      [paths[2], fileTags("Third Song", 3, 202)],
+    ]);
+    const titles = ["Sunrise Over The Valley", "Evening Prayer To The Goddess", "Third Song"];
+    const manifest = pinned(
+      "edition",
+      titles.map((title, index) => ({
+        title,
+        trackNumber: index + 1,
+        durationMs: 200000 + index * 1000,
+      })),
+    );
+    const jobs = titles.map((trackName, index) => ({
+      id: `track-${index + 1}`,
+      trackName,
+      artistName: "The Band",
+      albumName: "Album",
+      durationMs: 200000 + index * 1000,
+      trackNumber: index + 1,
+    }));
+    const assign = (source: string) =>
+      assignDownloadedAlbumFiles({
+        jobs,
+        filePaths: paths,
+        source,
+        manifest,
+        parseAudio: async (filePath) => {
+          const tags = parsed.get(filePath);
+          assert.ok(tags);
+          return tags;
+        },
+      });
+    const tidarr = await assign("tidarr");
+    assert.deepEqual(
+      tidarr.accepted.map(({ jobId }) => jobId),
+      ["track-1", "track-2", "track-3"],
+    );
+    assert.deepEqual([...tidarr.rejected], []);
+    const other = await assign("usenet");
+    assert.deepEqual([...other.accepted], []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

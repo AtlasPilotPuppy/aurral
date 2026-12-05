@@ -59,7 +59,9 @@ export async function assignDownloadedAlbumFiles({
     readable.map((entry) => entry.evidence),
     manifest,
   );
-  const verdict = judgeRelease(manifest, { files });
+  // Tidarr hands over Tidal's finished edition, which lists the release's own tracks at their places and lengths whatever it titles them.
+  const catalogue = source === "tidarr";
+  const verdict = judgeRelease(manifest, { files }, undefined, { catalogue });
   const { wanted } = mapRequest(manifest, jobs);
   const matchedWanted = [...wanted.keys()].filter(
     (trackIndex) => verdict.fileForTrack[trackIndex] != null,
@@ -119,9 +121,13 @@ export async function assignDownloadedAlbumFiles({
     const entry = readable[pair.fileIndex];
     const track = manifest.tracks[pair.trackIndex];
     if (!entry || !track) continue;
+    // A file the judge placed by its place and length alone is judged on the title it carries: its identity was settled by the place.
+    const carried = verdict.structural.has(pair.trackIndex) ? files[pair.fileIndex]?.title : null;
+    const request = trackRequestFor(job, manifest, pair.trackIndex);
     const validation = await validateDownloadedTrackFile({
       request: {
-        ...trackRequestFor(job, manifest, pair.trackIndex),
+        ...request,
+        ...(carried && { trackName: carried }),
         upgradeForJobId: job.upgradeForJobId,
       },
       filePath: entry.filePath,
@@ -131,6 +137,7 @@ export async function assignDownloadedAlbumFiles({
         strict: true,
         release: manifest,
         albumImport: true,
+        catalogue,
         isrcRecordingMbid: files[pair.fileIndex]?.isrcRecordingMbid ?? null,
       },
     });

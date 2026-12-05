@@ -31,7 +31,7 @@ const [
   { SabnzbdClient, sabnzbdClient },
   { TidarrClient },
   { getEnabledDownloadSources },
-  { newznabQueryText, rankUsenetReleases, selectRankedUsenetCandidates },
+  { newznabQueryText, rankUsenetReleases, releaseNamesArtist, selectRankedUsenetCandidates },
   { dbOps },
   { db },
   { logger },
@@ -1070,11 +1070,12 @@ test("a Tidarr album search skips an album whose Tidal tracklist the download ch
   ];
   const server = await fakeTidarr(
     [
-      { id: "811", artist: "Tidal Band", title: albumName, tracks: 3 },
-      { id: "822", artist: "Tidal Band", title: albumName, tracks: 3 },
-      { id: "833", artist: "Tidal Band", title: albumName, tracks: 3 },
-      { id: "844", artist: "Tidal Band", title: albumName, tracks: 3 },
       { id: "855", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "833", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "822", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "866", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "811", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "844", artist: "Tidal Band", title: albumName, tracks: 3 },
     ],
     {
       albumTracks: {
@@ -1090,6 +1091,11 @@ test("a Tidarr album search skips an album whose Tidal tracklist the download ch
         "844": own.map((track) => ({ ...track, version: "Live" })),
         // Two of three pair: Tidal's edition is kept and the third track goes to the next source.
         "855": [own[0]!, own[1]!, { title: "Bonus Mix", duration: 300 }],
+        // Tidal names every track another way, at the same places and lengths (a few seconds apart): the same album.
+        "866": own.map((track, index) => ({
+          title: ["Raga Marwa", "Raga Bhairavi", "Raga Todi"][index]!,
+          duration: track.duration + 3,
+        })),
       },
       trackAlbumTitle: albumName,
     },
@@ -1130,7 +1136,11 @@ test("a Tidarr album search skips an album whose Tidal tracklist the download ch
       denied: new Set(),
       release: manifest,
     });
-    assert.deepEqual(found.map(({ id }) => id).sort(), ["tidarr:811", "tidarr:833", "tidarr:855"]);
+    // The albums whose tracks all pair come first, then the one that cannot be read, then the one that pairs two of three.
+    assert.deepEqual(
+      found.map(({ id }) => id),
+      ["tidarr:866", "tidarr:811", "tidarr:833", "tidarr:855"],
+    );
     assert.ok(server.trackLists.includes("822"));
 
     // Without the release there is nothing to pair with, so every album is tried.
@@ -1161,8 +1171,9 @@ test("a Tidarr album whose Tidal titles read differently still fits when its ISR
     [{ id: "871", artist: "Tidal Band", title: albumName, tracks: 3 }],
     {
       albumTracks: {
-        "871": ["Sunrise", "Noon", "Dusk"].map((title, index) => ({
-          title,
+        // Tidal lists the tracks in another order, so no place and length pairs them; only the ISRCs name them.
+        "871": [1, 2, 0].map((index) => ({
+          title: ["Sunrise", "Noon", "Dusk"][index]!,
           duration: lengths[index]!,
           isrc: isrcs[index],
         })),
@@ -1226,6 +1237,21 @@ test("a Tidarr album whose Tidal titles read differently still fits when its ISR
   } finally {
     await server.close();
   }
+});
+
+test("an artist is named by a credit that runs the same words together or apart, on whole words only", () => {
+  const context = { artistName: "Shivkumar Sharma" };
+  for (const [credit, named] of [
+    ["Shivkumar Sharma", true],
+    ["Shiv Kumar Sharma", true],
+    ["Pandit Shiv Kumar Sharma, Zakir Hussain", true],
+    ["Shiv Kumar", false],
+    ["Shivkumar Sharmas", false],
+    ["Kishori Amonkar", false],
+  ] as const)
+    assert.equal(releaseNamesArtist(context, credit), named, credit);
+  // A short name never matches by its letters alone.
+  assert.equal(releaseNamesArtist({ artistName: "Rem" }, "R E M"), false);
 });
 
 test("a Tidarr album search that finds nothing says what it listed and what took each album out", async () => {
