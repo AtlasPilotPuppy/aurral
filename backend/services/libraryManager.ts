@@ -343,6 +343,28 @@ const _albumAddInflight = new Map<string, Promise<AlbumAddResult>>();
 const ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR =
   "Album identity already belongs to a different artist";
 
+// The artist a provider credits an album to: its lead credit, else the first artist it lists.
+function creditedArtistOf(
+  metadata: { artistId?: unknown } | null | undefined,
+  artists: { id?: unknown; name?: unknown }[],
+) {
+  const leadId = String(metadata?.artistId || "")
+    .trim()
+    .toLowerCase();
+  const lead =
+    artists.find(
+      (entry) =>
+        String(entry?.id || "")
+          .trim()
+          .toLowerCase() === leadId,
+    ) ||
+    artists[0] ||
+    null;
+  const id = String(lead?.id || leadId).trim();
+  const name = String(lead?.name || "").trim();
+  return id && name ? { id, name } : null;
+}
+
 const albumConflict = (error: string) => ({
   error,
   statusCode: 409,
@@ -1477,11 +1499,18 @@ export class LibraryManager {
           },
         );
         if (album?.error) {
-          logger.warn("library", "Aurral monitoring could not acquire an album", {
-            artistMbid,
-            releaseGroupId: release.id,
-            message: album.error,
-          });
+          // An album the provider credits to another artist, or the Library files under one, is not for this artist to acquire: expected.
+          const expected =
+            album.code === "ambiguous_identity" || album.code === "album_owner_conflict";
+          logger[expected ? "info" : "warn"](
+            "library",
+            "Aurral monitoring could not acquire an album",
+            {
+              artistMbid,
+              releaseGroupId: release.id,
+              message: album.error,
+            },
+          );
         }
         results.push({
           releaseGroupId: release.id,
@@ -2111,6 +2140,31 @@ export class LibraryManager {
     return { success: true, remains };
   }
 
+  async _addUnderCreditedArtist(
+    credited: { id: string; name: string },
+    releaseGroupMbid: string,
+    albumName: string,
+    options: AlbumAddOptions,
+  ): Promise<AlbumAddResult | AlbumConflict | Failure> {
+    let owner = this.getArtist(credited.id);
+    if (!owner) {
+      if (!hasPermission(options.user, "addArtist")) {
+        return {
+          error: "Permission required: addArtist to create the album artist",
+          statusCode: 403,
+        };
+      }
+      const created: MethodResult<"addArtist"> = await this.addArtist(credited.id, credited.name, {
+        user: options.user,
+        albumOnly: true,
+      });
+      if (failed(created)) return created;
+      owner = created;
+    }
+    if (!owner?.id) return { error: "Failed to resolve artist in the library", statusCode: 503 };
+    return this._addAlbum(owner.id, releaseGroupMbid, albumName, options);
+  }
+
   async _addAlbum(
     artistId: string | number | undefined,
     releaseGroupMbid: string,
@@ -2136,11 +2190,15 @@ export class LibraryManager {
       return { status: "skipped" };
     }
 
+    const userRequest = !options.monitoringToken;
     const existing = libraryAlbumForReference(normalizedAlbumMbid);
     if (existing && String(existing.artistId) !== String(artist.id)) {
-      return albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
+      // Asked for from an artist page that lists it beside its own artist's, an album already in the Library is asked for under the artist it is
+      // filed under. Monitoring never moves an album from one artist to another.
+      return userRequest
+        ? this._addAlbum(existing.artistId, normalizedAlbumMbid, albumName, options)
+        : albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
     }
-    const userRequest = !options.monitoringToken;
     if (userRequest) clearAlbumMonitoringExclusion(normalizedAlbumMbid);
     const wasMonitored = existing !== null && isMonitoredAlbum(existing.id);
     const existingAlbum = existing ? libraryForAlbum(existing.id).albums[0] : null;
@@ -2220,6 +2278,11 @@ export class LibraryManager {
       .trim()
       .toLowerCase();
     if (artistMbid && providerArtistIds.length > 0 && !providerArtistIds.includes(artistMbid)) {
+      // A user who asks for an album an artist page lists beside a collaborator's own gets it under the artist it is credited to. The artist
+      // is added only to hold the album, unmonitored, as a request from search adds one.
+      const credited = userRequest ? creditedArtistOf(metadata, providerArtists) : null;
+      if (credited)
+        return this._addUnderCreditedArtist(credited, normalizedAlbumMbid, albumName, options);
       return finishExistingOr({
         error: "Album metadata does not unambiguously identify the requested artist",
         statusCode: 422,
@@ -2477,7 +2540,11 @@ export class LibraryManager {
     const existingRequest = _albumAddInflight.get(albumKey);
     if (existingRequest) {
       const result = await existingRequest;
-      if (result?.artistId != null && String(result.artistId) !== String(artistId)) {
+      if (
+        options.monitoringToken &&
+        result?.artistId != null &&
+        String(result.artistId) !== String(artistId)
+      ) {
         return albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
       }
       return result;
