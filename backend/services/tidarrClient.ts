@@ -173,10 +173,21 @@ const albumTrackSchema = v.looseObject({
   title: v.string(),
   version: lenient(v.nullable(v.string())),
   duration: lenient(v.number()),
+  trackNumber: lenient(v.number()),
+  volumeNumber: lenient(v.number()),
+  artists: v.fallback(v.array(v.looseObject({ name: v.string() })), []),
   album: lenient(v.nullable(v.looseObject({ title: lenientText }))),
 });
 
-export type TidalAlbumTrack = { title: string; album: string | null; durationMs: number | null };
+// `title` is how Tidarr writes it into the file, with the version in brackets.
+export type TidalAlbumTrack = {
+  title: string;
+  album: string | null;
+  durationMs: number | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  artists: string[];
+};
 
 const songSearchSchema = v.looseObject({
   tracks: v.looseObject({ items: v.array(v.unknown()) }),
@@ -282,6 +293,9 @@ export class TidarrClient extends SabnzbdClient {
               title: version ? `${track.title.trim()} (${version})` : track.title.trim(),
               album: track.album?.title?.trim() || null,
               durationMs: track.duration ? Math.round(track.duration * 1000) : null,
+              trackNumber: track.trackNumber || null,
+              discNumber: track.volumeNumber || null,
+              artists: track.artists.map((artist) => artist.name.trim()).filter(Boolean),
             };
           })
         : null;
@@ -362,6 +376,7 @@ export class TidarrClient extends SabnzbdClient {
           categories: [Number(attrs.get("category"))].filter(Number.isFinite),
           tracks: Number(attrs.get("tracks")) || null,
           artist: attrs.get("artist")?.trim() || null,
+          album: attrs.get("album")?.trim() || null,
         },
       ];
     });
