@@ -247,6 +247,7 @@ export class TidarrClient extends SabnzbdClient {
           protocol: "usenet",
           categories: [Number(attrs.get("category"))].filter(Number.isFinite),
           tracks: Number(attrs.get("tracks")) || null,
+          artist: attrs.get("artist")?.trim() || null,
         },
       ];
     });

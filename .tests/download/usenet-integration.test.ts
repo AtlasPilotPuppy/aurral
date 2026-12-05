@@ -1033,9 +1033,11 @@ test("a Tidarr search that loses its connection is asked again before the album 
   }
 });
 
-test("a Tidarr album grab skips albums whose track count differs from the release", async (t) => {
+test("a Tidarr album grab tries the release's own track count first, then the artist's other editions, and never another artist's album", async (t) => {
   const server = await fakeTidarr([
     { id: "123", artist: "Tidal Duo", title: "Album", tracks: 3 },
+    { id: "789", artist: "Cover Duo", title: "Tidal Duo's Album Recycled", tracks: 2 },
+    { id: "321", artist: "Tidal Duo", title: "Album", tracks: 9 },
     { id: "456", artist: "Tidal Duo", title: "Album", tracks: 2 },
   ]);
   try {
@@ -1075,7 +1077,7 @@ test("a Tidarr album grab skips albums whose track count differs from the releas
       albumGrab: true,
       releaseMbid: "tidarr-album-release",
     });
-    assert.deepEqual(guids(result), ["456-hires_lossless"]);
+    assert.deepEqual(guids(result), ["456-hires_lossless", "123-hires_lossless"]);
   } finally {
     await server.close();
   }

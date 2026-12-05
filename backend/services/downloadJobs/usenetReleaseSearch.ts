@@ -42,6 +42,7 @@ export interface UsenetRelease {
   protocol?: string;
   categories?: number[];
   tracks?: number | null;
+  artist?: string | null;
 }
 
 export interface UsenetSearchContext {
@@ -246,6 +247,16 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
     trackName,
     tracks: [trackName, withoutCredits(trackName)].filter(Boolean),
   };
+}
+
+// Whether a release's own artist field names the requested artist, for a source
+// that lists it. A title that merely mentions the artist, like a tribute or a
+// cover album, does not.
+export function releaseNamesArtist(context: UsenetSearchContext, artist: string) {
+  const request = readReleaseRequest(context);
+  if (request.compilation) return true;
+  const words = titleWords(artist);
+  return request.artists.some((name) => containsPhrase(words, name));
 }
 
 function matchReleaseTitle(title: string, request: ReturnType<typeof readReleaseRequest>) {

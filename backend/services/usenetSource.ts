@@ -18,6 +18,7 @@ import {
   isAudioFile,
   isProwlarrMusicQuery,
   rankUsenetReleases,
+  releaseNamesArtist,
   selectRankedUsenetCandidates,
   type UsenetRelease,
   type UsenetSearchContext,
@@ -174,9 +175,17 @@ function nzbSource(id: NzbSourceId) {
     };
     // A release is the exact tracklist, so an album with another track count cannot fill it.
     const trackCount = albumGrab ? album.tracks.length : 0;
+    const countGap = (release: UsenetRelease) =>
+      trackCount && release.tracks != null ? Math.abs(release.tracks - trackCount) : 0;
+    // Tidarr lists Tidal's own artist and track count for each album. A deluxe or shortened
+    // edition is still the album, a studio album is not the release of a live set, and a cover
+    // or tribute that only names the artist is not the artist's.
     const allowed = (release: UsenetRelease) =>
       !denied.has(releaseIdentity(release.guid)) &&
-      (!trackCount || release.tracks == null || release.tracks === trackCount);
+      (tidarr
+        ? (!release.artist || releaseNamesArtist(context, release.artist)) &&
+          countGap(release) <= Math.max(2, Math.ceil(trackCount / 2))
+        : !trackCount || release.tracks == null || release.tracks === trackCount);
     const found: UsenetRelease[] = [];
     const seen = new Set<string>();
     let lastError = "";
@@ -195,9 +204,12 @@ function nzbSource(id: NzbSourceId) {
         return true;
       });
       if (!tidarr) return candidates;
-      const stereo = (entry: (typeof candidates)[number]) =>
-        !isAtmosListing(entry.raw.release.title);
-      return [...candidates.filter(stereo), ...candidates.filter((entry) => !stereo(entry))];
+      return candidates.toSorted(
+        (left, right) =>
+          Number(isAtmosListing(left.raw.release.title)) -
+            Number(isAtmosListing(right.raw.release.title)) ||
+          countGap(left.raw.release) - countGap(right.raw.release),
+      );
     };
     for (const query of buildUsenetSearchQueries(context, {
       musicSearch: indexers.length > 0,
