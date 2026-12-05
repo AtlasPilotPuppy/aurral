@@ -83,6 +83,9 @@ const torrentSchema = v.looseObject({
   name: v.optional(v.string(), ""),
   state: v.optional(v.string(), ""),
   progress: v.optional(v.number(), 0),
+  // Unix seconds. A qBittorrent that doesn't report them is never judged stalled.
+  added_on: v.nullish(v.number()),
+  last_activity: v.nullish(v.number()),
   tags: v.optional(v.string(), ""),
   save_path: v.optional(v.string(), ""),
   // qBittorrent 4.6 and older don't report this.

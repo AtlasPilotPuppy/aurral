@@ -32,11 +32,31 @@ const releaseData = v.object({
 
 const BUSY_STATES = new Set(["checkingUP", "checkingDL", "checkingResumeData", "moving", "metaDL"]);
 const FAILED_STATES = new Set(["error", "missingFiles"]);
+// Where a torrent waits for something other than peers, so it has no chunks to show.
+const PARKED_STATES = new Set([
+  "queuedDL",
+  "pausedDL",
+  "stoppedDL",
+  "allocating",
+  "checkingUP",
+  "checkingDL",
+  "checkingResumeData",
+  "moving",
+]);
+const STALL_SECONDS = 30 * 60;
 const STOPPED_STATES = new Set(["stoppedUP", "pausedUP"]);
 const IMPORTED_TAG = "aurral-imported";
 const REJECTED_TAG = "aurral-rejected";
 
 const failure = (error: unknown) => asAppError(error)?.message || String(error);
+
+// A swarm that has sent nothing for half an hour is dead, whatever seeders the indexer listed. Left alone, the pipeline polls it for a day
+// and every track of the album waits behind it.
+function stalledSeconds(torrent: Awaited<ReturnType<typeof taggedTorrent>>) {
+  if (PARKED_STATES.has(torrent.state)) return 0;
+  const since = Math.max(torrent.last_activity ?? 0, torrent.added_on ?? 0);
+  return since > 0 ? Math.floor(Date.now() / 1000) - since : 0;
+}
 
 async function searchReleases(album: AlbumQuery, upgrade: Upgrade) {
   const indexers = await prowlarrClient.getEnabledTorrentIndexers();
@@ -241,6 +261,8 @@ export const qbittorrentSource = {
     const torrent = await taggedTorrent(id);
     if (FAILED_STATES.has(torrent.state))
       throw new DownloadSourceError(`qBittorrent stopped the torrent: ${torrent.state}`);
+    if (torrent.progress < 1 && stalledSeconds(torrent) >= STALL_SECONDS)
+      throw new DownloadFailedError("qBittorrent got no data for 30 minutes");
     if (torrent.progress < 1 || BUSY_STATES.has(torrent.state)) return { done: false };
     const linked = new Set<string>();
     let linkedAny = false;
