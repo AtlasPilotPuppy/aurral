@@ -643,7 +643,7 @@ ${items.join("\n")}
 
 async function fakeTidarr(
   albums: Parameters<typeof tidarrFeed>[0],
-  { noToken = false }: { noToken?: boolean } = {},
+  { noToken = false, dropSearches = 0 }: { noToken?: boolean; dropSearches?: number } = {},
 ) {
   const searches: (string | null)[] = [];
   const server = await createMockHttpServer((req, res) => {
@@ -655,6 +655,7 @@ async function fakeTidarr(
       if (url.pathname === "/api/settings") return sendJson(res, 200, { noToken });
       if (url.pathname === "/api/lidarr") {
         searches.push(url.searchParams.get("q"));
+        if (searches.length <= dropSearches) return req.socket.destroy();
         res.writeHead(200, { "Content-Type": "application/xml" });
         return res.end(tidarrFeed(albums));
       }
@@ -959,6 +960,75 @@ test("Tidarr tries each album once, at its best allowed quality", async () => {
     }
     assert.equal(server.searches[0], "Tidal Band I'm Still Here");
   } finally {
+    await server.close();
+  }
+});
+
+test("Tidarr tries a Dolby Atmos listing of an album after its stereo ones", async () => {
+  const albumName = "Remain in Light";
+  const server = await fakeTidarr([
+    { id: "900", artist: "Tidal Band", title: `${albumName} (Atmos Mix)`, tracks: 8 },
+    { id: "123", artist: "Tidal Band", title: `${albumName} [Remastered]`, tracks: 8 },
+    { id: "456", artist: "Tidal Band", title: `${albumName} [Remastered]`, tracks: 8 },
+  ]);
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-atmos",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), [
+      "123-hires_lossless",
+      "456-hires_lossless",
+      "900-hires_lossless",
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a Tidarr search that loses its connection is asked again before the album goes to another source", async () => {
+  const server = await fakeTidarr(
+    [{ id: "123", artist: "Tidal Band", title: "Album", tracks: 10 }],
+    {
+      dropSearches: 2,
+    },
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    const client = new TidarrClient({ enabled: true, url: server.url, apiKey: "tidarr-key" });
+    let settled = false;
+    const search = client.search("Tidal Band Album").finally(() => (settled = true));
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    assert.equal((await search)[0]?.guid, "123-hires_lossless");
+    assert.equal(server.searches.length, 3);
+
+    const refused = new TidarrClient({
+      enabled: true,
+      url: "http://127.0.0.1:9",
+      apiKey: "tidarr-key",
+    });
+    settled = false;
+    const failing = refused
+      .search("Tidal Band Album")
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+      .finally(() => (settled = true));
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    assert.ok(await failing, "a Tidarr that stays down still fails the search");
+  } finally {
+    vi.useRealTimers();
     await server.close();
   }
 });

@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import type { XMLParser } from "fast-xml-parser";
-import { http } from "../../lib/http.ts";
+import { http, isServiceUnavailable, waitBeforeRetry } from "../../lib/http.ts";
 import { SabnzbdClient } from "./sabnzbdClient.ts";
 import { dbOps } from "../db/helpers/index.ts";
 import { lenient, lenientText, readMany, readOne } from "./integrationData.ts";
@@ -69,6 +69,14 @@ const SONG_SEARCH_PATH = "/proxy/tidal/v1/search";
 // Song search sits on the search path of every user, so it gets a short deadline of its own.
 const SONG_SEARCH_TIMEOUT_MS = 6000;
 const SONG_SEARCH_LIMIT = 30;
+
+const SEARCH_RETRIES = 2;
+
+// Tidal lists a Dolby Atmos album beside its stereo one under the same name.
+// Tidarr's own filter skips every Atmos track by default, so that listing
+// downloads nothing and is only worth a try after the stereo ones.
+export const isAtmosListing = (title: string | null | undefined) =>
+  /\batmos\b/iu.test(String(title || ""));
 
 // Tidarr lists an album once per quality, and every listing downloads as the same item.
 export function releaseIdentity(guid: string | null | undefined) {
@@ -205,9 +213,21 @@ export class TidarrClient extends SabnzbdClient {
     });
   }
 
+  // Tidarr restarting or dropping a connection should not send an album to the next source.
+  async _searchWithRetry(query: string) {
+    for (let retryCount = 0; ; retryCount += 1) {
+      try {
+        return await this._get(SEARCH_PATH, { t: "search", q: query });
+      } catch (error) {
+        if (retryCount >= SEARCH_RETRIES || !isServiceUnavailable(error)) throw error;
+        await waitBeforeRetry(retryCount + 1);
+      }
+    }
+  }
+
   async search(query: string) {
     const { url } = this._getSettings();
-    const response = await this._get(SEARCH_PATH, { t: "search", q: query });
+    const response = await this._searchWithRetry(query);
     const source = { service: "Tidarr", endpoint: SEARCH_PATH };
     const feedParser = await getFeedParser();
     const feed = readOne(feedSchema, feedParser.parse(String(response.data ?? "")), source);

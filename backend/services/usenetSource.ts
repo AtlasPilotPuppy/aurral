@@ -28,7 +28,7 @@ import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
-import { releaseIdentity } from "./tidarrClient.ts";
+import { isAtmosListing, releaseIdentity } from "./tidarrClient.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
@@ -183,7 +183,7 @@ function nzbSource(id: NzbSourceId) {
     // Tidarr lists an album once per quality, and every listing downloads as the same item.
     const ordered = () => {
       const identities = new Set<string>();
-      return orderAdvertisedQualityCandidates(
+      const candidates = orderAdvertisedQualityCandidates(
         rankUsenetReleases(found, context).filter(
           (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
         ),
@@ -194,6 +194,10 @@ function nzbSource(id: NzbSourceId) {
         if (identity) identities.add(identity);
         return true;
       });
+      if (!tidarr) return candidates;
+      const stereo = (entry: (typeof candidates)[number]) =>
+        !isAtmosListing(entry.raw.release.title);
+      return [...candidates.filter(stereo), ...candidates.filter((entry) => !stereo(entry))];
     };
     for (const query of buildUsenetSearchQueries(context, {
       musicSearch: indexers.length > 0,
