@@ -38,7 +38,7 @@ import {
   titleSimilarity,
   verifyDownloadedRecording,
 } from "./nativeMatcher.ts";
-import { judgeRelease } from "./releaseJudge.ts";
+import { CATALOGUE_DURATION_GAP_MS, judgeRelease } from "./releaseJudge.ts";
 import { resolveListingFileIsrcs } from "./isrcRecording.ts";
 import { manifestIndexFor, type ReleaseManifest } from "../releaseManifest.ts";
 import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
@@ -63,6 +63,8 @@ type ValidationOptions = {
   strict?: boolean;
   manualSelection?: boolean;
   albumImport?: boolean;
+  // The file comes from a catalogue edition (Tidal's), whose lengths agree with the release's within a few seconds of mastering.
+  catalogue?: boolean;
   release?: ReleaseManifest | null;
   isrcRecordingMbid?: string | null;
 };
@@ -424,7 +426,12 @@ export async function validateDownloadedTrackFile({
       discNumber: actual.discNumber,
     },
     options.release
-      ? { ...MATCH_POLICY, maxDurationGapMs: MATCH_POLICY.selectedDurationGapMs }
+      ? {
+          ...MATCH_POLICY,
+          maxDurationGapMs: options.catalogue
+            ? CATALOGUE_DURATION_GAP_MS
+            : MATCH_POLICY.selectedDurationGapMs,
+        }
       : MATCH_POLICY,
   );
   const hasOriginalIdentityTags = Boolean(
@@ -488,7 +495,9 @@ export async function validateDownloadedTrackFile({
       isRequestedYoutubeAlbum(trackRequest, actual.album || rawString(actual.raw?.album));
   const exactIdentity = tagsConfirmIdentity && verification.titleSimilarity === 1 && releaseAudio;
   const maxDurationGapMs = options.release
-    ? MATCH_POLICY.selectedDurationGapMs
+    ? options.catalogue
+      ? CATALOGUE_DURATION_GAP_MS
+      : MATCH_POLICY.selectedDurationGapMs
     : exactIdentity
       ? MATCH_POLICY.maxDurationGapMs
       : strict && !tagsConfirmIdentity

@@ -87,14 +87,15 @@ function artistSpellings(artistName: string | null | undefined, manifest: Releas
   return spellings.slice(0, MAX_SPELLING_QUERIES);
 }
 
-// Whether the check after the download would keep this album's files, judged on the tracklist Tidal lists for it: every track pairs, or
-// Tidal's finished edition pairs at least two and the rest go to the next source (albumReleaseAssignment.ts). Tidarr writes a track's version
-// into its title, so the title is read with it. A track whose title or place reads differently still pairs by its ISRC, which is looked up
-// only for an album that would otherwise be refused, as the check after the download looks it up. An album whose tracklist cannot be read is
-// kept. A refused album answers why.
-async function tidalAlbumMisfit(albumId: string, release: ReleaseManifest) {
+// How well Tidal's tracklist for an album fits the release, judged as the check after the download will judge the files: every track pairs
+// ("exact"), or Tidal's finished edition pairs at least two and the rest go to the next source ("partial", the albumReleaseAssignment.ts rule).
+// Tidarr writes a track's version into its title, so the title is read with it; a track whose title reads differently still pairs by its
+// place and length (the catalogue pairing), or by its ISRC, which is looked up only for an album that would otherwise be refused, as the check
+// after the download looks it up. An album whose tracklist cannot be read is "unread" and still tried. A refused album answers why.
+async function judgeTidalAlbum(albumId: string, release: ReleaseManifest) {
+  const unread = { fit: "unread" as const, paired: 0, misfit: null };
   const tracks = await getDownloadClient("tidarr").albumTracks(albumId);
-  if (!tracks) return null;
+  if (!tracks) return unread;
   const files = tracks.map((entry) => ({
     title: entry.title,
     artists: entry.artists,
@@ -104,25 +105,36 @@ async function tidalAlbumMisfit(albumId: string, release: ReleaseManifest) {
     discNumber: entry.discNumber,
     isrc: entry.isrc,
   }));
-  const kept = (verdict: ReturnType<typeof judgeRelease>) =>
-    verdict.kind === "exact" ||
-    (verdict.reason === "missing-tracks" &&
-      verdict.assignment.pairs.length >= Math.min(2, release.tracks.length));
-  let verdict = judgeRelease(release, { files });
-  if (kept(verdict)) return null;
+  const judge = (listed: typeof files) =>
+    judgeRelease(release, { files: listed }, undefined, { catalogue: true });
+  const fitOf = (verdict: ReturnType<typeof judge>) => {
+    const paired = verdict.assignment.pairs.length;
+    if (verdict.kind === "exact") return { fit: "exact" as const, paired, misfit: null };
+    if (verdict.reason === "missing-tracks" && paired >= Math.min(2, release.tracks.length))
+      return { fit: "partial" as const, paired, misfit: null };
+    return null;
+  };
+  let verdict = judge(files);
+  const kept = fitOf(verdict);
+  if (kept) return kept;
   if (files.some((file) => file.isrc)) {
-    verdict = judgeRelease(release, { files: await resolveListingFileIsrcs(files, release) });
-    if (kept(verdict)) return null;
+    verdict = judge(await resolveListingFileIsrcs(files, release));
+    const resolved = fitOf(verdict);
+    if (resolved) return resolved;
   }
-  if (verdict.kind === "exact") return null;
+  if (verdict.kind === "exact") return unread;
   return {
-    albumId,
-    reason: verdict.reason,
+    fit: "refused" as const,
     paired: verdict.assignment.pairs.length,
-    tidalTracks: tracks.length,
-    releaseTracks: release.tracks.length,
-    unpaired: verdict.missing.map((index) => release.tracks[index]?.title ?? null),
-    unrequested: verdict.extras.map((index) => tracks[index]?.title ?? null),
+    misfit: {
+      albumId,
+      reason: verdict.reason,
+      paired: verdict.assignment.pairs.length,
+      tidalTracks: tracks.length,
+      releaseTracks: release.tracks.length,
+      unpaired: verdict.missing.map((index) => release.tracks[index]?.title ?? null),
+      unrequested: verdict.extras.map((index) => tracks[index]?.title ?? null),
+    },
   };
 }
 
@@ -403,13 +415,18 @@ function nzbSource(id: NzbSourceId) {
     // An album is asked of the albums whose Tidal tracklist the release's pairs with. One that does not would download whole, fail the
     // check against the release afterwards, be denied for good, and take Tidarr's single download queue before the next source's turn.
     if (tidarr && albumGrab && manifest && candidates.length > 0) {
-      const misfits = await Promise.all(
-        candidates.map(({ raw }) => {
-          const albumId = tidalAlbumId(raw.release.guid);
-          return albumId ? tidalAlbumMisfit(albumId, manifest) : null;
+      const judged = await Promise.all(
+        candidates.map(async (candidate) => {
+          const albumId = tidalAlbumId(candidate.raw.release.guid);
+          return {
+            candidate,
+            judgment: albumId
+              ? await judgeTidalAlbum(albumId, manifest)
+              : { fit: "unread" as const, paired: 0, misfit: null },
+          };
         }),
       );
-      const unfit = misfits.flatMap((misfit) => (misfit ? [misfit] : []));
+      const unfit = judged.flatMap(({ judgment }) => (judgment.misfit ? [judgment.misfit] : []));
       if (unfit.length > 0) {
         dropped.trackList = unfit.length;
         logger.info(
@@ -420,8 +437,17 @@ function nzbSource(id: NzbSourceId) {
             albums: unfit,
           },
         );
-        candidates = candidates.filter((_, index) => !misfits[index]);
       }
+      // The album whose tracks all pair goes first, then one that cannot be read, then the one that pairs most of them.
+      const rank = { exact: 0, unread: 1, partial: 2, refused: 3 };
+      candidates = judged
+        .filter(({ judgment }) => !judgment.misfit)
+        .toSorted(
+          (left, right) =>
+            rank[left.judgment.fit] - rank[right.judgment.fit] ||
+            right.judgment.paired - left.judgment.paired,
+        )
+        .map(({ candidate }) => candidate);
     }
     // A track is asked of an album that Tidal lists it on. Live albums are requested by their own tracks, and a
     // studio album of the same name downloads whole, lacks the track or holds it at another length, and takes Tidarr's

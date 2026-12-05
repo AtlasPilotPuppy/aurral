@@ -202,6 +202,24 @@ function containsPhrase(words: string[], phrase: string) {
   return phraseSpans(words, phrase).length > 0;
 }
 
+// A name written with its words run together or apart is one name: "Shivkumar Sharma" is "Shiv Kumar Sharma". The words of the title,
+// whole and in a row, spell the same letters as the name.
+function spellsName(words: string[], name: string) {
+  const target = titleWords(name).join("");
+  if (target.length < 6) return false;
+  for (let start = 0; start < words.length; start += 1) {
+    let letters = "";
+    for (let end = start; end < words.length && letters.length < target.length; end += 1) {
+      letters += words[end];
+      if (letters === target) return true;
+    }
+  }
+  return false;
+}
+
+const namesIn = (words: string[], name: string) =>
+  containsPhrase(words, name) || spellsName(words, name);
+
 // A self-titled album only counts when its title appears apart from the
 // artist's name: "A New Found Glory - From The Screen To Your Stereo" names
 // the artist once and is a different album. "Queen II" still names both.
@@ -257,7 +275,7 @@ export function releaseNamesArtist(context: UsenetSearchContext, artist: string)
   const request = readReleaseRequest(context);
   if (request.compilation) return true;
   const words = titleWords(artist);
-  return request.artists.some((name) => containsPhrase(words, name));
+  return request.artists.some((name) => namesIn(words, name));
 }
 
 function matchReleaseTitle(title: string, request: ReturnType<typeof readReleaseRequest>) {
@@ -269,8 +287,7 @@ function matchReleaseTitle(title: string, request: ReturnType<typeof readRelease
     containsAlbumApartFromArtist(words, album, request.compilation ? [] : request.artists),
   );
   const hasArtist =
-    (request.compilation && hasAlbum) ||
-    request.artists.some((name) => containsPhrase(words, name));
+    (request.compilation && hasAlbum) || request.artists.some((name) => namesIn(words, name));
   const hasTrack = request.tracks.some((track) => containsPhrase(words, track));
   // A release must be the requested version: a remix or radio edit of the
   // track is not downloaded for the original, nor an acoustic album for the
