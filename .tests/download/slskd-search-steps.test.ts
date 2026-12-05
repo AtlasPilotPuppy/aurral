@@ -904,4 +904,33 @@ test("Soulseek reports closest found length vs expected length when results are 
     formatNoSuitableResultsReason("No suitable search results", ytEval, 240_000),
     "No suitable search results (closest length 03:09, expected 04:00)",
   );
+
+  // A search that finds results and still has nothing to try says why each was turned down.
+  const { summarizeRejections } = await import("../../backend/services/trackMatching/index.ts");
+  const byLength = summarizeRejections(ytEval);
+  assert.deepEqual(byLength.rejections, { duration: 1 });
+  assert.equal(byLength.closest?.reason, "duration");
+  assert.equal(byLength.closest?.durationGapMs, 51_000);
+  const creditEval = await evaluateTrackCandidates({
+    source: "ytdlp",
+    context: {
+      artistName: "K.L. Saigal",
+      trackName: 'Pyari Pyari Suraton (From "Dushman")',
+      albumName: "Hits of K. L. Saigal",
+      durationMs: 190_000,
+    },
+    candidates: [
+      {
+        id: "yt-2",
+        title: "K.L. Saigal - Pyari Pyari Suraton",
+        uploader: "K.L. Saigal",
+        durationSec: 190,
+      },
+    ],
+  });
+  const byTitle = summarizeRejections(creditEval);
+  assert.deepEqual(byTitle.rejections, { "title-similarity": 1 });
+  assert.equal(byTitle.closest?.reason, "title-similarity");
+  assert.ok((byTitle.closest?.titleSimilarity ?? 1) < 0.7);
+  assert.deepEqual(summarizeRejections(null), { rejections: {}, closest: null });
 });

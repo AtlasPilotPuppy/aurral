@@ -370,6 +370,42 @@ export function formatNoSuitableResultsReason<Raw extends RawSearchResult>(
   return `${baseReason} (closest length ${formatLength(closestDurationMs)}, expected ${formatLength(expected)})`;
 }
 
+// The first reason a candidate was turned down. Version and artist contradictions come from the matcher; a title below the matching
+// threshold carries none, so it is named here.
+function primaryRejection<Raw extends RawSearchResult>(entry: CandidateEvaluation<Raw>) {
+  if (entry.reason === "locked") return "locked";
+  const [contradiction] = entry.contradictions;
+  if (contradiction) return contradiction;
+  if (entry.reason) return entry.reason;
+  return entry.titleSimilarity < MATCH_POLICY.minTitleSimilarity ? "title-similarity" : "other";
+}
+
+// Why a search that found results still had nothing to try: how many candidates each reason turned down, and the one that came closest
+// (a "title-similarity" of 0.59 on a title that differs by a film credit reads very differently from a live version).
+export function summarizeRejections<Raw extends RawSearchResult>(
+  evaluation: TrackEvaluation<Raw> | null | undefined,
+) {
+  const rejections: Record<string, number> = {};
+  let closest: { entry: CandidateEvaluation<Raw>; reason: string } | null = null;
+  for (const entry of evaluation?.evaluations ?? []) {
+    if (entry.decision !== "reject") continue;
+    const reason = primaryRejection(entry);
+    rejections[reason] = (rejections[reason] ?? 0) + 1;
+    if (reason !== "locked" && (!closest || entry.distance < closest.entry.distance)) {
+      closest = { entry, reason };
+    }
+  }
+  return {
+    rejections,
+    closest: closest && {
+      title: String(closest.entry.candidate.title ?? "").slice(0, 80),
+      titleSimilarity: Math.round(closest.entry.titleSimilarity * 100) / 100,
+      reason: closest.reason,
+      durationGapMs: closest.entry.aurralEvidence?.duration?.diffMs ?? null,
+    },
+  };
+}
+
 export async function evaluateTrackCandidates<Raw extends RawSearchResult = RawSearchResult>({
   request,
   context,

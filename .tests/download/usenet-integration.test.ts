@@ -245,7 +245,7 @@ type UsenetPayload = Parameters<typeof processSourcePipelinePayload>[0];
 type UsenetResult = UsenetPayload & {
   error?: string;
   message?: string;
-  details?: Record<string, number>;
+  details?: Record<string, unknown>;
 };
 type ProwlarrRelease = Awaited<ReturnType<typeof prowlarrClient.search>>[number];
 

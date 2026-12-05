@@ -24,6 +24,7 @@ export { MATCH_POLICY } from "./nativeMatcher.ts";
 export {
   evaluateTrackCandidates,
   formatNoSuitableResultsReason,
+  summarizeRejections,
   prefilterCandidates,
 } from "./decisionEngine.ts";
 export {

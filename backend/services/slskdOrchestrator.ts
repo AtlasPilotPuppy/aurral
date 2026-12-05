@@ -20,6 +20,7 @@ import {
   buildSourceCandidates,
   buildSoulseekCandidates,
   formatNoSuitableResultsReason,
+  summarizeRejections,
   prefilterCandidates,
   toPipelineCandidate,
   usableEvaluationEntries,
@@ -1178,6 +1179,7 @@ async function handleSearch(payload: SlskdPayload, helpers: SlskdHelpers) {
     MAX_DOWNLOAD_CANDIDATES,
   );
   if (candidates.length === 0) {
+    const why = summarizeRejections(evaluation);
     logger.info("slskd", "No slskd download candidates after search", {
       jobId: job.id,
       artistName: job.artistName,
@@ -1186,6 +1188,7 @@ async function handleSearch(payload: SlskdPayload, helpers: SlskdHelpers) {
       rawResultCount: aggregated.length,
       rankedCount: evaluation.evaluations.length,
       eligibleCount: ordered.length,
+      ...why,
     });
     return helpers.failOrTryNextSource(
       payload,
@@ -1204,6 +1207,7 @@ async function handleSearch(payload: SlskdPayload, helpers: SlskdHelpers) {
         rawResultCount: aggregated.length,
         rankedCount: evaluation.evaluations.length,
         eligibleCount: ordered.length,
+        ...why,
       },
     );
   }
