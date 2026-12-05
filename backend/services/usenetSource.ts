@@ -17,6 +17,7 @@ import {
   buildUsenetSearchQueries,
   isAudioFile,
   isProwlarrMusicQuery,
+  newznabQueryText,
   rankUsenetReleases,
   releaseNamesArtist,
   selectRankedUsenetCandidates,
@@ -31,10 +32,13 @@ import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { isAtmosListing, releaseIdentity, tidalAlbumId } from "./tidarrClient.ts";
 import type { ReleaseManifest } from "./releaseManifest.ts";
-import { decideRecording } from "./trackMatching/nativeMatcher.ts";
+import { withoutHonorifics } from "./trackMatching/artistHonorifics.ts";
+import { decideRecording, normalizeMatchText } from "./trackMatching/nativeMatcher.ts";
 import { judgeRelease } from "./trackMatching/releaseJudge.ts";
+import { coreAlbumTitle, normalizeAlbumKey } from "./trackMatching/titleText.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
+const MAX_SPELLING_QUERIES = 2;
 const MIN_CANDIDATES = 2;
 const MAX_CANDIDATES = 5;
 const MANUAL_RESULTS = 100;
@@ -65,6 +69,21 @@ async function tidalAlbumHoldsTrack(albumId: string, track: ResolvedTrack) {
   return candidates.some(
     (entry) => entry.contradictions.length === 0 && entry.evidence.includes("title"),
   );
+}
+
+// Tidal credits a name its own way ("Shiv Kumar Sharma" for "Shivkumar Sharma"), and Tidarr's text search finds only the spelling it is
+// given. These are the other Latin spellings the release's artists are known by, without a leading title.
+function artistSpellings(artistName: string | null | undefined, manifest: ReleaseManifest | null) {
+  const spelled = (name: string) => withoutHonorifics(normalizeMatchText(name));
+  const known = new Set([spelled(artistName ?? "")]);
+  const spellings: string[] = [];
+  for (const alias of new Set(manifest?.tracks.flatMap((track) => track.artistAliases ?? []))) {
+    const key = spelled(alias);
+    if (!/^[a-z0-9 ]+$/u.test(key) || known.has(key)) continue;
+    known.add(key);
+    spellings.push(key);
+  }
+  return spellings.slice(0, MAX_SPELLING_QUERIES);
 }
 
 // Whether the check after the download would keep this album's files, judged on the tracklist Tidal lists for it: every track pairs, or
@@ -226,7 +245,7 @@ function nzbSource(id: NzbSourceId) {
       : (await prowlarrClient.getEnabledUsenetIndexers().catch(() => [])).filter(
           (indexer) => indexer.musicSearch,
         );
-    const run = (query: string) =>
+    const run = (query: string): Promise<UsenetRelease[]> =>
       tidarr
         ? getDownloadClient("tidarr").search(query)
         : isProwlarrMusicQuery(query)
@@ -245,9 +264,9 @@ function nzbSource(id: NzbSourceId) {
     // Tidarr lists Tidal's own artist and track count for each album. A deluxe or shortened
     // edition is still the album, a studio album is not the release of a live set, and a cover
     // or tribute that only names the artist is not the artist's.
-    const refusal = (release: UsenetRelease) => {
+    const refusal = (release: UsenetRelease, named: UsenetSearchContext = context) => {
       if (denied.has(releaseIdentity(release.guid))) return "denied";
-      if (tidarr && release.artist && !releaseNamesArtist(context, release.artist)) return "artist";
+      if (tidarr && release.artist && !releaseNamesArtist(named, release.artist)) return "artist";
       const tooMany = tidarr
         ? countGap(release) > Math.max(2, Math.ceil(trackCount / 2))
         : trackCount && release.tracks != null && release.tracks !== trackCount;
@@ -260,14 +279,19 @@ function nzbSource(id: NzbSourceId) {
     const queries: string[] = [];
     const found: UsenetRelease[] = [];
     const seen = new Set<string>();
+    // Albums the title-only and other-spelling queries found, which the artist's other spellings are allowed to name.
+    const fallbackFound: UsenetRelease[] = [];
+    const fallbackSeen = new Set<string>();
+    let fallbackContext = context;
     let lastError = "";
     // Tidarr lists an album once per quality, and every listing downloads as the same item.
     const ordered = () => {
       const identities = new Set<string>();
       const candidates = orderAdvertisedQualityCandidates(
-        rankUsenetReleases(found, context).filter(
-          (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
-        ),
+        [
+          ...rankUsenetReleases(found, context),
+          ...rankUsenetReleases(fallbackFound, fallbackContext),
+        ].filter((entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName)),
         quality,
       ).filter((entry) => {
         const identity = releaseIdentity(entry.raw.release.guid);
@@ -283,13 +307,10 @@ function nzbSource(id: NzbSourceId) {
           countGap(left.raw.release) - countGap(right.raw.release),
       );
     };
-    for (const query of buildUsenetSearchQueries(context, {
-      musicSearch: indexers.length > 0,
-      albumGrab,
-    })) {
-      if (ordered().length >= MIN_CANDIDATES) break;
+    const listing = async (query: string) => {
       const key = `${id}\0${query}`;
-      const releases =
+      queries.push(query);
+      return (
         searchResults.get(key) ??
         (await run(query).then(
           (fetched) => {
@@ -301,21 +322,56 @@ function nzbSource(id: NzbSourceId) {
             logger.warn("usenet", `${searchLabel} search failed`, { query, error: lastError });
             return [];
           },
-        ));
-      queries.push(query);
+        ))
+      );
+    };
+    const tally = (releases: UsenetRelease[], named: UsenetSearchContext = context) => {
       for (const release of releases) {
         const identity = releaseIdentity(release.guid) || release.guid || release.title || "";
         if (listed.has(identity)) continue;
         listed.set(identity, release);
-        const why = refusal(release);
+        const why = refusal(release, named);
         if (why) dropped[why] += 1;
       }
+    };
+    for (const query of buildUsenetSearchQueries(context, {
+      musicSearch: indexers.length > 0,
+      albumGrab,
+    })) {
+      if (ordered().length >= MIN_CANDIDATES) break;
+      const releases = await listing(query);
+      tally(releases);
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
+    }
+    // Tidal's search answers with its own ranking of 20 albums. When the artist and title as MusicBrainz spells them list no album, the
+    // title alone and the artist's other spellings are tried, and an album found that way must carry the requested title exactly:
+    // "Positive Feelings" is not "Feelings".
+    const wantedTitle = normalizeAlbumKey(context.albumName);
+    if (tidarr && albumGrab && wantedTitle && ordered().length === 0) {
+      const title = newznabQueryText(coreAlbumTitle(context.albumName));
+      const spellings = artistSpellings(context.artistName, manifest);
+      fallbackContext = { ...context, artistAliases: spellings };
+      for (const query of [title, ...spellings.map((name) => `${name} ${title}`)]) {
+        if (queries.includes(query)) continue;
+        const releases = await listing(query);
+        tally(releases, fallbackContext);
+        mergeSearchResults(
+          fallbackFound,
+          fallbackSeen,
+          releases.filter(
+            (release) =>
+              refusal(release, fallbackContext) === null &&
+              normalizeAlbumKey(release.album) === wantedTitle,
+          ),
+          releaseKey,
+        );
+        if (ordered().length > 0) break;
+      }
     }
     let candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
     dropped.title = Math.max(
       0,
-      new Set(found.map(({ guid }) => releaseIdentity(guid) || guid)).size -
+      new Set([...found, ...fallbackFound].map(({ guid }) => releaseIdentity(guid) || guid)).size -
         new Set(ordered().map(({ raw }) => releaseIdentity(raw.release.guid) || raw.release.guid))
           .size,
     );

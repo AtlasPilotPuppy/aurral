@@ -28,6 +28,7 @@ const [
   { dbOps },
   { db },
   { logger },
+  { toReleaseManifest },
 ] = await setupIsolatedBackend(
   "usenet-integration",
   () => import("../../backend/services/prowlarrClient.ts"),
@@ -42,6 +43,7 @@ const [
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/config/db-sqlite.ts"),
   () => import("../../backend/services/logger.ts"),
+  () => import("../../backend/services/releaseManifest.ts"),
 );
 
 beforeEach(() => {
@@ -644,7 +646,9 @@ ${items.join("\n")}
 }
 
 async function fakeTidarr(
-  albums: Parameters<typeof tidarrFeed>[0],
+  albums:
+    | Parameters<typeof tidarrFeed>[0]
+    | ((query: string | null) => Parameters<typeof tidarrFeed>[0]),
   {
     noToken = false,
     dropSearches = 0,
@@ -697,7 +701,9 @@ async function fakeTidarr(
         searches.push(url.searchParams.get("q"));
         if (searches.length <= dropSearches) return req.socket.destroy();
         res.writeHead(200, { "Content-Type": "application/xml" });
-        return res.end(tidarrFeed(albums));
+        return res.end(
+          tidarrFeed(typeof albums === "function" ? albums(url.searchParams.get("q")) : albums),
+        );
       }
       const download = /^\/api\/lidarr\/download\/(\d+)\/(\w+)$/.exec(url.pathname);
       if (download) {
@@ -1159,7 +1165,7 @@ test("a Tidarr album search that finds nothing says what it listed and what took
     assert.deepEqual(data, {
       artistName: "Tidal Band",
       albumName,
-      queries: ["Tidal Band Nothing Usable"],
+      queries: ["Tidal Band Nothing Usable", "Nothing Usable"],
       listed: 3,
       dropped: { denied: 1, artist: 1, trackCount: 1, title: 0, lossy: 0, trackList: 0 },
       closest: { artist: "Someone Else", album: albumName, tracks: 3 },
@@ -1169,6 +1175,83 @@ test("a Tidarr album search that finds nothing says what it listed and what took
     await server.close();
   }
 });
+
+// Tidal credits "Shiv Kumar Sharma" where MusicBrainz says "Shivkumar Sharma", and Tidarr's list for the MusicBrainz spelling did not hold four such
+// albums, though Tidal had them.
+for (const [label, albumOnly, expected] of [
+  ["by the title alone", true, ["tidarr:951"]],
+  [
+    "by another spelling of the artist, when the title alone lists 20 other albums",
+    false,
+    ["tidarr:951"],
+  ],
+] as const) {
+  test(`a Tidarr album search that lists nothing finds the album ${label}, and takes only an exact title`, async () => {
+    const albumName = `The Inner Path ${albumOnly ? "A" : "B"}`;
+    const wanted = { id: "951", artist: "Fall Back Sharma", title: albumName, tracks: 5 };
+    const server = await fakeTidarr((query) => {
+      if (query === "Fallback Sharma Inner Path " + (albumOnly ? "A" : "B")) {
+        return [{ id: "961", artist: "Fallback Sharma", title: "Archive Series", tracks: 5 }];
+      }
+      if (albumOnly && query === `Inner Path A`)
+        return [
+          wanted,
+          // Another album that only holds the words, another artist's album of the title, and the artist's other album.
+          { id: "952", artist: "Fallback Sharma", title: "Inner Path Wisdom A", tracks: 5 },
+          { id: "953", artist: "Other Artist", title: albumName, tracks: 5 },
+        ];
+      if (!albumOnly && query === "fall back sharma Inner Path B") return [wanted];
+      return [{ id: "962", artist: "Someone", title: "Unrelated", tracks: 5 }];
+    });
+    try {
+      useTidarr(server.url);
+      const manifest = toReleaseManifest(
+        {
+          id: `inner-path-group-${albumOnly}`,
+          title: albumName,
+          artistId: "fallback-sharma",
+          artists: [
+            {
+              id: "fallback-sharma",
+              name: "Fallback Sharma",
+              aliases: ["Pandit Fallback Sharma", "Fall Back Sharma"],
+            },
+          ],
+        },
+        {
+          id: `inner-path-release-${albumOnly}`,
+          tracks: [1, 2, 3, 4, 5].map((n) => ({
+            title: `Track ${n}`,
+            recordingId: `inner-${n}`,
+            trackPosition: n,
+          })),
+        },
+      );
+      assert.ok(manifest);
+      const found = await tidarrSource.albums!.search(
+        {
+          artist: "Fallback Sharma",
+          title: albumName,
+          releaseMbid: manifest.releaseMbid,
+          releaseGroupMbid: null,
+          tracks: manifest.tracks.map(({ title, trackNumber, discNumber, durationMs }) => ({
+            title,
+            trackNumber,
+            discNumber,
+            durationMs,
+          })),
+        },
+        { upgrade: null, track: null, denied: new Set(), release: manifest },
+      );
+      assert.deepEqual(
+        found.map(({ id }) => id),
+        expected,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
 
 // 43 album downloads on one day held no such track, or held it at another length (live albums asked for from studio ones).
 test("a Tidarr track search skips an album whose track list lacks the track or has it at another length", async () => {
