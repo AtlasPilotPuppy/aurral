@@ -4,7 +4,7 @@
       "cold": 12,
       "warm": 12
     },
-    "bytes": 1444,
+    "bytes": 1479,
     "scans": []
   },
   "library home": {
@@ -159,9 +159,7 @@
       "warm": 27
     },
     "bytes": 33081,
-    "scans": [
-      "library_artists"
-    ]
+    "scans": []
   },
   "discover home": {
     "queries": {
@@ -169,16 +167,14 @@
       "warm": 47
     },
     "bytes": 25021,
-    "scans": [
-      "library_artists"
-    ]
+    "scans": []
   },
   "discover artist": {
     "queries": {
-      "cold": 50,
-      "warm": 45
+      "cold": 51,
+      "warm": 46
     },
-    "bytes": 2215,
+    "bytes": 2701,
     "scans": [],
     "calls": {
       "metadata": {
@@ -186,6 +182,14 @@
         "warm": 0
       }
     }
+  },
+  "artist release archive": {
+    "queries": {
+      "cold": 5,
+      "warm": 5
+    },
+    "bytes": 11334,
+    "scans": []
   },
   "discover album": {
     "queries": {

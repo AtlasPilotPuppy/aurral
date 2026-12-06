@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { parseResponse } from "hono/client";
+import { parseResponse, type InferResponseType } from "hono/client";
 import ArtworkImage from "../../components/ArtworkImage";
 import { friendLibrariesQueryKeys } from "../../hooks/useFriendLibraries.ts";
 import { useWebSocketChannel } from "../../hooks/useWebSocket";
@@ -111,6 +111,7 @@ export function Cover({
   round = false,
   compact = false,
   thumbnail = true,
+  loading = "lazy",
   onError,
   onOpen,
 }: {
@@ -119,6 +120,7 @@ export function Cover({
   round?: boolean;
   compact?: boolean;
   thumbnail?: boolean;
+  loading?: "eager" | "lazy";
   onError?: () => void;
   onOpen?: () => void;
 }) {
@@ -129,7 +131,8 @@ export function Cover({
         src={src}
         thumbnail={thumbnail}
         alt=""
-        loading="lazy"
+        loading={loading}
+        fetchPriority={loading === "eager" ? "high" : undefined}
         decoding="async"
         onError={() => {
           setFailedSrc(src);
@@ -191,13 +194,23 @@ const wait = (durationMs: number) => new Promise((resolve) => setTimeout(resolve
 const ACTIVE_SCAN: (string | undefined)[] = ["queued", "running"];
 
 // A request made while a scan runs is scanned by the scan that follows it.
-export async function waitForLibraryScan(jobId: number, isCurrent = () => true) {
+export type LibraryScanStatus = InferResponseType<
+  (typeof libraryClient.refresh)[":jobId"]["$get"],
+  200
+>;
+
+export async function waitForLibraryScan(
+  jobId: number,
+  isCurrent = () => true,
+  onStatus: (status: LibraryScanStatus) => void = () => {},
+) {
   let current = jobId;
   while (true) {
     const status = await parseResponse(
       libraryClient.refresh[":jobId"].$get({ param: { jobId: encodeURIComponent(current) } }),
     );
     if (!isCurrent()) return false;
+    onStatus(status);
     if (status.status === "failed") throw new Error(status.error || "Library refresh failed");
     if (status.status === "completed") {
       const next = await parseResponse(libraryClient.refresh.$get());

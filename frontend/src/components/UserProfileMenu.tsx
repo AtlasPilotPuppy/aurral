@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router";
 import { SettingsLink } from "../navigation/settingsRoute";
 import { BellRinging, User, Heart, LogOut, ExternalLink, GitHub, Settings } from "./icons";
 import { useAuth } from "../contexts/AuthContext";
+import { useMyProfileLink } from "../hooks/useMyProfileLink.ts";
 import { useWrappedSeason } from "../hooks/useWrapped.ts";
 import { useStorageHealth } from "../hooks/useStorageHealth";
 import { useAfterPaint } from "../hooks/useAfterPaint.ts";
@@ -22,6 +23,7 @@ function UserProfileMenu() {
     enabled:
       (afterPaint || menuOpen) && (user?.role === "admin" || !!user?.permissions?.accessSettings),
   });
+  const profileLink = useMyProfileLink(menuOpen);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -94,20 +96,22 @@ function UserProfileMenu() {
                 </Link>
               </li>
             )}
+            {profileLink ? (
+              <li role="none">
+                <Link
+                  to={profileLink.path}
+                  role="menuitem"
+                  className="app-profile-menu__item"
+                  onClick={closeMenu}
+                >
+                  <User className="app-profile-menu__item-icon" />
+                  <span>{profileLink.label}</span>
+                </Link>
+              </li>
+            ) : null}
             <li role="none">
               <SettingsLink
-                to="profile"
-                role="menuitem"
-                className="app-profile-menu__item"
-                onClick={closeMenu}
-              >
-                <User className="app-profile-menu__item-icon" />
-                <span>Profile</span>
-              </SettingsLink>
-            </li>
-            <li role="none">
-              <SettingsLink
-                to={hasStorageFailure ? "status" : ""}
+                to={hasStorageFailure ? "system/storage" : ""}
                 role="menuitem"
                 className="app-profile-menu__item"
                 onClick={closeMenu}

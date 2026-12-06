@@ -32,6 +32,8 @@ Aurral is for people who want an easy, reliable way to get music, wrapped in a m
 
 We like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
+Fix bugs at the root or at the boundary, not by chasing symptoms. Before patching a failure, ask why the bad state can exist at all and whether fixing the boundary or collapsing to one source of truth eliminates the whole class of bug. Do not stack bandaids on top of a broken boundary: caches in front of slow queries, extra counters bypassing a limit instead of fixing the scheduler, fallback reads, sync or healing glue, or special-case filters that leave the real problem behind. If the clean fix means reshaping a boundary instead of tacking on more code, do that, or pitch it first if the scope grows.
+
 Channel both "measure twice, cut once" and "yagni." Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
 
 The rest of the document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", and more as "good defaults." The developer's preferences should be able to override anything here.
@@ -187,6 +189,7 @@ The backend (`backend/server.ts`) is Hono on Node with one SQLite database, `aur
 ## Taste
 
 - Read the [design bible](docs/src/content/docs/development/ui-design-system.mdx) before any UI change. It is the single source for how Aurral looks and behaves. Match it instead of inventing, and update it when a pattern changes. `pnpm run lint:ui` enforces the tokens; the rest is on you.
+- Solve problems at the boundary instead of layering workarounds on top. If you are adding a cache, fallback, retry, or special-case filter to hide a deeper issue, stop and fix the underlying constraint.
 - Keep core behavior direct and testable.
 - Warnings and errors mean an admin should act. Expected outcomes, like a rejected candidate, a search reaching its own deadline, or a request the client abandoned, log at info.
 - React effects are for synchronizing with something outside React. Derive in render and act in handlers instead of syncing state, but don't hide real lifecycle work in refs or stores to dodge one.
@@ -196,3 +199,76 @@ The backend (`backend/server.ts`) is Hono on Node with one SQLite database, `aur
 ## Additional tips
 
 - Security is important, but should not be over-indexed on, especially for dev mode/maintainer-only features.
+
+<!-- BEGIN @tanstack/oracles (template 4) -->
+
+## Oracle tests
+
+This repository tests its design with `@tanstack/oracles`. An oracle
+captures the code's design as laws and enforces them against an independent
+model. Work oracle first, production second.
+
+**Who owns what.** The laws belong to the people who maintain this
+repository: what the code promises, the authority for each promise, and its
+limits. Propose a law, but do not adopt or change one without their
+approval. The production code that the oracles own is yours. Whenever you
+change it, do a good job, not a minimal or lazy one: the fast, small,
+elegant version, as an optimizing compiler for the oracle would write it.
+Anything that keeps every oracle passing is allowed, so a big refactor is
+fine when it makes the code better; the oracle is the review. Keep it in
+proportion to the task: improve the code the work touches, and when you see
+a larger win elsewhere, offer it instead of turning the task into a long
+optimization project.
+
+**How the work goes.**
+
+- **Probe first.** Before you propose anything, call the real code with
+  small scripts and show what they print. Every law and every finding comes
+  with a probe that can be rerun.
+- **Propose the laws, then build only the approved ones.** Each law is a
+  "For every …" sentence with where its promise is written: the docs, a
+  test, or a maintainer's decision. A question nobody has decided is fine:
+  state it as a limit.
+- **Red first, like TDD, but the oracle goes red.** A bug becomes a law and
+  a history that fail on the unchanged code. Then fix production at once,
+  and show the run going green.
+- **Never weaken or quarantine an oracle:** no skip, no `test.fails`, no
+  loosened expectation, no switch that turns a check off.
+- **Build the strongest model the laws need.** Compare every observable
+  result they speak about. The model states the rule a user relies on,
+  never the code's algorithm, even when the docs describe that algorithm.
+  Give each law a calibration: a wrong answer the check must reject.
+- **Run the oracles only through the gap check, never Vitest alone.** It
+  prints each test file's result first, then each gap as it is judged, and
+  ends with one `oracle-gaps: done` line. A run
+  can take minutes: start it in the background with output to a log at a
+  path of its own (never a fixed path under `/tmp`), and read the new lines
+  every few seconds, acting on a failure first. Stop a
+  run only by the process ID you recorded, never by name.
+- **Green is not done.** A gap is a change to the owned code that no law
+  notices. There are no equivalent mutants: never call one equivalent.
+  Widen the histories or the check until the oracle sees it, and keep going
+  until a bug or a design question turns up.
+- **Report classes of bugs:** the rule broken, and the measured share of
+  generated inputs that break it. Never call one minor.
+
+**Skills.**
+
+- To explore an area of the code (or the whole repository), find where an
+  oracle would help, or propose a new one, read
+  `node_modules/@tanstack/oracles/skills/oracles-explore/SKILL.md` in full
+  and follow it.
+- Before you create or change an oracle, or change production code that an
+  oracle owns, read `node_modules/@tanstack/oracles/skills/oracles-design/SKILL.md`
+  in full and follow it.
+- Before you review oracle work, read
+  `node_modules/@tanstack/oracles/skills/oracles-review/SKILL.md` in full.
+- Before you act on review findings, read
+  `node_modules/@tanstack/oracles/skills/oracles-evaluate-review/SKILL.md` in
+  full.
+- Lint: not available here (repository uses TypeScript 7 and oxlint via Vite+, not ESLint).
+- Typecheck each oracle file after you edit it (Vitest strips types without
+  checking them).
+- Oracle files: `.tests/**/*.oracle.ts`. Gap check: `pnpm exec oracle-gaps --package . --source <file> --config vitest.oracle.config.ts --seed <n>`.
+
+<!-- END @tanstack/oracles -->
