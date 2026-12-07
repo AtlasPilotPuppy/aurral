@@ -397,14 +397,14 @@ album again to retry it. Other cancelled songs can be searched again.
 
 ### Playlist import
 
-Every import source, including plugins, uses the same two routes. `provider` names the source: `spotify-playlist`, `listenbrainz-playlist`, `listenbrainz-createdfor`, `lastfm-station`, `youtube-music-playlist`, `deezer-playlist`, `aurral-share`, or `plugin:<id>`. `externalId` is the playlist on that source, or a link for YouTube Music and plugins. A Last.fm station also takes `externalUsername`. Preview returns the playlist's ID on the source, and import fetches the source again and stores the title the source returns.
+Every import source, including plugins, uses the same two routes. `provider` names the source: `spotify-playlist`, `listenbrainz-playlist`, `listenbrainz-createdfor`, `lastfm-station`, `youtube-music-playlist`, `deezer-playlist`, `aurral-share`, or `plugin:<id>`. `externalId` is the playlist on that source, or a link for YouTube Music and plugins. A Last.fm station also takes `externalUsername`. Preview returns the playlist's ID on the source, and import fetches the source again and stores the title the source returns. Import returns `alreadyAdded` and the `playlistId`. When you already have or have queued a playlist from the same source (for a Last.fm station, the same username), `alreadyAdded` is `true`, `playlistId` is that playlist, and nothing is queued. `downloadMissing` (default `true`) set to `false` saves tracks that aren't in your Library without downloading them.
 
 | Method | Path                            | Purpose                                                         |
 | ------ | ------------------------------- | --------------------------------------------------------------- |
 | `POST` | `/api/playlists/import/preview` | Preview a playlist from an import source                        |
 | `POST` | `/api/playlists/import`         | Import and optionally schedule synchronization for the playlist |
 
-Spotify, ListenBrainz, and Last.fm list the playlists of an account:
+Spotify, ListenBrainz, and Last.fm list the playlists of an account. The Spotify list sets `spotifyOwned` on playlists Spotify made:
 
 | Method   | Path                                           | Purpose                                             |
 | -------- | ---------------------------------------------- | --------------------------------------------------- |

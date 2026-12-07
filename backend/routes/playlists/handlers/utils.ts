@@ -235,4 +235,5 @@ export const importSettings = {
   syncIntervalHours: v.nullish(v.union([v.number(), v.string()])),
   syncEnabled: v.nullish(v.boolean()),
   keepRemovedTracks: v.nullish(v.boolean()),
+  downloadMissing: v.nullish(v.boolean()),
 };

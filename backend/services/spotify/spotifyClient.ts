@@ -42,6 +42,7 @@ const spotifyPlaylistSummarySchema = v.fallback(
     ),
     id: lenientText,
     name: lenientText,
+    owner: lenient(v.looseObject({ id: lenientText })),
     items: spotifyTotalSchema,
     tracks: spotifyTotalSchema,
   }),
@@ -80,6 +81,7 @@ interface FetchAllPagesOptions {
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 export const SPOTIFY_AUTH_REQUIRED_CODE = "SPOTIFY_AUTH_REQUIRED";
 export const SPOTIFY_LIKED_SONGS_ID = "liked";
+const SPOTIFY_OWNER_ID = "spotify";
 const INVALID_GRANT = "invalid_grant";
 const playlistTrackCache = createCache<SpotifyPlaylistItem[]>(2 * 60, 200);
 const playlistTrackInflight = new Map<string, Promise<SpotifyPlaylistItem[]>>();
@@ -441,12 +443,14 @@ export const spotifyClient = {
           id: SPOTIFY_LIKED_SONGS_ID,
           name: "Liked Songs",
           trackCount: liked?.total,
+          spotifyOwned: false,
         },
         ...playlists
           .map((playlist) => ({
             id: String(playlist.id || "").trim(),
             name: String(playlist.name || "").trim(),
             trackCount: Number(playlist.items?.total ?? playlist.tracks?.total ?? 0),
+            spotifyOwned: playlist.owner?.id === SPOTIFY_OWNER_ID,
           }))
           .filter((playlist) => playlist.id && playlist.name)
           .sort((a, b) => a.name.localeCompare(b.name)),

@@ -207,7 +207,7 @@ const saveConnection = (scope: string | null) =>
     scope,
   });
 
-test("playlist listing puts Liked Songs first and counts it only when the connection can read it", async () => {
+test("playlist listing puts Liked Songs first, counts it only when the connection can read it, and marks Spotify-made playlists", async () => {
   const paths: string[] = [];
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname;
@@ -215,22 +215,33 @@ test("playlist listing puts Liked Songs first and counts it only when the connec
     return path === "/v1/me/tracks"
       ? jsonResponse(200, { items: [], total: 2400, next: null })
       : jsonResponse(200, {
-          items: [{ id: "playlist", name: "Large Playlist", items: { total: 1001 } }],
+          items: [
+            { id: "playlist", name: "Large Playlist", items: { total: 1001 }, owner: { id: "me" } },
+            { id: "mix", name: "Daily Mix 1", tracks: { total: 50 }, owner: { id: "spotify" } },
+            { id: "bare", name: "Ownerless", items: { total: 3 } },
+            { id: "odd", name: "Odd Owner", items: { total: 4 }, owner: "spotify" },
+          ],
           next: null,
         });
   };
 
   saveConnection("playlist-read-private user-library-read");
+  const expected = [
+    { id: "mix", name: "Daily Mix 1", trackCount: 50, spotifyOwned: true },
+    { id: "playlist", name: "Large Playlist", trackCount: 1001, spotifyOwned: false },
+    { id: "odd", name: "Odd Owner", trackCount: 4, spotifyOwned: false },
+    { id: "bare", name: "Ownerless", trackCount: 3, spotifyOwned: false },
+  ];
   assert.deepEqual((await spotifyClient.listPlaylists(7)).playlists, [
-    { id: "liked", name: "Liked Songs", trackCount: 2400 },
-    { id: "playlist", name: "Large Playlist", trackCount: 1001 },
+    { id: "liked", name: "Liked Songs", trackCount: 2400, spotifyOwned: false },
+    ...expected,
   ]);
 
   saveConnection(null);
   paths.length = 0;
   assert.deepEqual((await spotifyClient.listPlaylists(7)).playlists, [
-    { id: "liked", name: "Liked Songs", trackCount: undefined },
-    { id: "playlist", name: "Large Playlist", trackCount: 1001 },
+    { id: "liked", name: "Liked Songs", trackCount: undefined, spotifyOwned: false },
+    ...expected,
   ]);
   assert.deepEqual(paths, ["/v1/me/playlists"]);
 });
