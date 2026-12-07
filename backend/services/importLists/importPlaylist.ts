@@ -193,6 +193,43 @@ export function requireImportList(provider: string) {
   throw error;
 }
 
+function syncedImportSource(
+  source: {
+    provider: string;
+    externalId: string;
+    externalUsername?: string | null;
+    externalName: string;
+    artworkUrl: string | null;
+    syncEnabled: boolean;
+    syncIntervalHours: number;
+    keepRemovedTracks: boolean;
+  },
+  name: string,
+  trackCount: number,
+) {
+  if (!(source.syncEnabled && source.syncIntervalHours > 0)) return null;
+  return normalizeImportSource({
+    ...source,
+    externalName: source.externalName || name,
+    syncEnabled: true,
+    lastSyncAt: Date.now(),
+    lastSyncTrackCount: trackCount,
+  });
+}
+
+function importDedupeKey(
+  ownerUserId: number,
+  importSource: NonNullable<ReturnType<typeof syncedImportSource>> | null,
+) {
+  if (!importSource?.externalId) return undefined;
+  return importIdentityKey(ownerUserId, { ...importSource, externalId: importSource.externalId });
+}
+
+function otherQueuedPlaylistId(operationId: number, playlistId: string) {
+  const queued = parseJobPayload(playlistOperationJobs.getJob(operationId)?.payload)?.playlistId;
+  return typeof queued === "string" && queued !== playlistId ? queued : null;
+}
+
 export async function enqueueImportedPlaylist({
   ownerUserId,
   name,
@@ -227,24 +264,20 @@ export async function enqueueImportedPlaylist({
   downloadMissing?: boolean;
 }) {
   const safePlaylistId = randomUUID();
-  const isSynced = syncEnabled && syncIntervalHours > 0;
-  const importSource = isSynced
-    ? normalizeImportSource({
-        provider,
-        externalId,
-        externalUsername,
-        externalName: externalName || name,
-        artworkUrl,
-        syncEnabled: true,
-        syncIntervalHours,
-        keepRemovedTracks,
-        lastSyncAt: Date.now(),
-        lastSyncTrackCount: tracks.length,
-      })
-    : null;
-  const dedupeKey = importSource?.externalId
-    ? importIdentityKey(ownerUserId, { ...importSource, externalId: importSource.externalId })
-    : undefined;
+  const importSource = syncedImportSource(
+    {
+      provider,
+      externalId,
+      externalUsername,
+      externalName,
+      artworkUrl,
+      syncEnabled,
+      syncIntervalHours,
+      keepRemovedTracks,
+    },
+    name,
+    tracks.length,
+  );
   const result = await playlistOperationQueue.enqueuePayload(
     {
       kind: "static-playlist-create",
@@ -260,12 +293,10 @@ export async function enqueueImportedPlaylist({
       ...(!importSource && { importProvider: provider }),
       ...(!importSource && artworkUrl && { artworkUrl }),
     },
-    { dedupeKey },
+    { dedupeKey: importDedupeKey(ownerUserId, importSource) },
   );
-  const queuedPlaylistId = parseJobPayload(
-    playlistOperationJobs.getJob(result.operationId)?.payload,
-  )?.playlistId;
-  if (typeof queuedPlaylistId === "string" && queuedPlaylistId !== safePlaylistId) {
+  const queuedPlaylistId = otherQueuedPlaylistId(result.operationId, safePlaylistId);
+  if (queuedPlaylistId) {
     logger.info("playlist-import", "Playlist import already queued", {
       provider,
       playlistId: queuedPlaylistId,

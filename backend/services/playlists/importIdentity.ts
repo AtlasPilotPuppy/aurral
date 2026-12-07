@@ -16,12 +16,14 @@ export const importIdentityKey = (
   { provider, externalId, externalUsername }: ImportIdentity,
 ) => ["import", provider, ownerUserId, externalId.trim(), account(externalUsername)].join(":");
 
+// A synced mirror of the source playlist. A one-time copy keeps no source, so it is never a duplicate.
 export const findImportedPlaylist = (ownerUserId: number | null, identity: ImportIdentity) =>
   flowPlaylistConfig
     .getStaticPlaylistsOwnedByUser(ownerUserId)
     .find(
       ({ importSource }) =>
-        importSource?.provider === identity.provider &&
+        importSource?.syncEnabled === true &&
+        importSource.provider === identity.provider &&
         importSource.externalId === identity.externalId.trim() &&
         account(importSource.externalUsername) === account(identity.externalUsername),
     ) ?? null;

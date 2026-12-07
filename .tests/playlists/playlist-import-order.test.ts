@@ -511,8 +511,8 @@ const importFixture = (overrides: Partial<Parameters<typeof enqueueImportedPlayl
     externalId: "liked",
     externalName: "Liked Songs",
     tracks: [],
-    syncEnabled: false,
-    syncIntervalHours: 0,
+    syncEnabled: true,
+    syncIntervalHours: 24,
     keepRemovedTracks: true,
     ...overrides,
   });
@@ -548,6 +548,10 @@ test("importing an external playlist whose import is still queued reuses that im
   });
   assert.equal(repeat.alreadyQueued, true);
   assert.equal(playlistOperationJobs.list().length, 5);
+
+  const oneTimeCopy = await importFixture({ syncEnabled: false, syncIntervalHours: 0 });
+  assert.equal(oneTimeCopy.alreadyQueued, false);
+  assert.equal(playlistOperationJobs.list().length, 6);
 });
 
 test("importing a playlist the owner already has answers alreadyAdded and queues nothing", async () => {
@@ -570,7 +574,12 @@ test("importing a playlist the owner already has answers alreadyAdded and queues
     id: "existing-playlist",
     name: "Road trip",
     ownerUserId: 7,
-    importSource: { provider: "spotify-playlist", externalId: "road" },
+    importSource: {
+      provider: "spotify-playlist",
+      externalId: "road",
+      syncEnabled: true,
+      syncIntervalHours: 24,
+    },
   });
   const existing = await importSpotifyAs(7, { externalId: "road", name: "Road trip 2" });
   assert.deepEqual(existing, {

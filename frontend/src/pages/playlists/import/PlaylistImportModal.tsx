@@ -28,6 +28,13 @@ import { getApiErrorBody, getApiErrorMessage } from "../../../utils/api/errors.t
 import { isRecord } from "../../../../../lib/isRecord.ts";
 import { reserveUniqueName, normalizeNameKey } from "../../../utils/staticPlaylists.ts";
 import { continueOnServer, HOSTED } from "../../../utils/server.ts";
+import {
+  SpotifyBatchActionButton,
+  SpotifyBatchNotice,
+  SpotifyPlaylistsBody,
+} from "./SpotifyPlaylistPicker";
+import { SPOTIFY_AUTH_REQUIRED_CODE, describeSelection } from "./spotifyBatchImport.ts";
+import { useSpotifyBatchImport } from "./useSpotifyBatchImport.ts";
 
 declare global {
   interface Window {
@@ -52,6 +59,7 @@ type ImportPlaylist = {
   name: string;
   trackCount?: number | null;
   sourceType?: string | null;
+  spotifyOwned?: boolean;
 };
 const importApi = playlistImportsClient.import;
 const externalImportFetch = apiFetchWithin(5 * 60 * 1000);
@@ -63,6 +71,35 @@ export function previewSelectedPlaylist(reference: ImportReference) {
     importApi.preview.$post(
       { json: reference },
       reference.provider === "spotify-playlist" ? { fetch: externalImportFetch } : undefined,
+    ),
+  );
+}
+
+type ImportSettings = Pick<
+  ImportOptions,
+  "syncIntervalHours" | "keepRemovedTracks" | "downloadMissing"
+>;
+
+function postImport(
+  reference: ImportReference,
+  name: string,
+  externalName: string,
+  { syncIntervalHours, keepRemovedTracks, downloadMissing }: ImportSettings,
+) {
+  return parseResponse(
+    importApi.$post(
+      {
+        json: {
+          ...reference,
+          name,
+          externalName,
+          syncEnabled: syncIntervalHours > 0,
+          syncIntervalHours,
+          keepRemovedTracks,
+          downloadMissing,
+        },
+      },
+      { fetch: externalImportFetch },
     ),
   );
 }
@@ -82,7 +119,6 @@ const SYNC_INTERVAL_OPTIONS = [
 ];
 
 const SPOTIFY_OAUTH_BROADCAST_CHANNEL = "aurral-spotify-oauth";
-const SPOTIFY_AUTH_REQUIRED_CODE = "SPOTIFY_AUTH_REQUIRED";
 
 function getPlaylistMeta(playlist: ImportPlaylist) {
   const parts = [playlist.trackCount != null ? `${playlist.trackCount} tracks` : "Playlist"];
@@ -639,61 +675,116 @@ function SelectedFileImportView({
   );
 }
 
+type ImportOptions = {
+  syncIntervalHours: number;
+  keepRemovedTracks: boolean;
+  downloadMissing: boolean;
+  onChangeSyncInterval: (hours: number) => void;
+  onChangeKeepRemoved: (keep: boolean) => void;
+  onChangeDownloadMissing: (download: boolean) => void;
+};
+
+function ImportSyncRows({
+  syncIntervalHours,
+  keepRemovedTracks,
+  importing,
+  onChangeSyncInterval,
+  onChangeKeepRemoved,
+}: Omit<ImportOptions, "downloadMissing" | "onChangeDownloadMissing"> & { importing: boolean }) {
+  return (
+    <>
+      <SettingsRow label="Sync" htmlFor="playlist-import-interval">
+        <Select
+          id="playlist-import-interval"
+          value={syncIntervalHours}
+          onChange={onChangeSyncInterval}
+          disabled={importing}
+          options={SYNC_INTERVAL_OPTIONS}
+        />
+      </SettingsRow>
+      {syncIntervalHours > 0 ? (
+        <SettingsRow label="Keep tracks removed on sync">
+          <PillToggle
+            checked={keepRemovedTracks}
+            aria-label="Keep tracks removed on sync"
+            onChange={(event) => onChangeKeepRemoved(event.target.checked)}
+            disabled={importing}
+          />
+        </SettingsRow>
+      ) : null}
+    </>
+  );
+}
+
+function downloadMissingHelp(downloadMissing: boolean, syncing: boolean) {
+  if (downloadMissing) return "Tracks not in your Library download with your sources.";
+  if (syncing) {
+    return "Tracks not in your Library are saved without downloading. Tracks a sync adds still download.";
+  }
+  return "Tracks not in your Library are saved without downloading.";
+}
+
+function SpotifyDownloadRow({
+  downloadMissing,
+  syncing,
+  importing,
+  onChange,
+}: {
+  downloadMissing: boolean;
+  syncing: boolean;
+  importing: boolean;
+  onChange: (download: boolean) => void;
+}) {
+  return (
+    <SettingsRow
+      label="Download missing tracks"
+      help={downloadMissingHelp(downloadMissing, syncing)}
+    >
+      <PillToggle
+        checked={downloadMissing}
+        aria-label="Download missing tracks"
+        onChange={(event) => onChange(event.target.checked)}
+        disabled={importing}
+      />
+    </SettingsRow>
+  );
+}
+
 function SelectedExternalImportView({
   source,
   playlistName,
   importing,
   allowSync,
-  syncIntervalHours,
-  keepRemovedTracks,
+  options,
   previewTracks,
   previewTrackCount,
   previewSkipped,
   previewLoading,
   onChangeName,
-  onChangeSyncInterval,
-  onChangeKeepRemoved,
 }: {
   source: ImportSource;
   playlistName: string;
   importing: boolean;
   allowSync: boolean;
-  syncIntervalHours: number;
-  keepRemovedTracks: boolean;
+  options: ImportOptions;
   previewTracks: { artistName: string; trackName: string }[];
   previewTrackCount: number;
   previewSkipped: number;
   previewLoading: boolean;
   onChangeName: (value: string) => void;
-  onChangeSyncInterval: (hours: number) => void;
-  onChangeKeepRemoved: (keep: boolean) => void;
 }) {
   return (
     <>
       <SettingsGroup>
         <ImportNameRow value={playlistName} disabled={importing} onChange={onChangeName} />
-        {allowSync ? (
-          <>
-            <SettingsRow label="Sync" htmlFor="playlist-import-interval">
-              <Select
-                id="playlist-import-interval"
-                value={syncIntervalHours}
-                onChange={onChangeSyncInterval}
-                disabled={importing}
-                options={SYNC_INTERVAL_OPTIONS}
-              />
-            </SettingsRow>
-            {syncIntervalHours > 0 ? (
-              <SettingsRow label="Keep tracks removed on sync">
-                <PillToggle
-                  checked={keepRemovedTracks}
-                  aria-label="Keep tracks removed on sync"
-                  onChange={(event) => onChangeKeepRemoved(event.target.checked)}
-                  disabled={importing}
-                />
-              </SettingsRow>
-            ) : null}
-          </>
+        {allowSync ? <ImportSyncRows {...options} importing={importing} /> : null}
+        {source === "spotify" ? (
+          <SpotifyDownloadRow
+            downloadMissing={options.downloadMissing}
+            syncing={options.syncIntervalHours > 0}
+            importing={importing}
+            onChange={options.onChangeDownloadMissing}
+          />
         ) : null}
       </SettingsGroup>
       <ImportTracks
@@ -707,6 +798,35 @@ function SelectedExternalImportView({
           SKIPPED_REASONS[source] ?? "Skipped entries with missing artist or track details."
         }
         loading={previewLoading}
+      />
+    </>
+  );
+}
+
+function SelectionSummary({ playlists }: { playlists: readonly { trackCount?: number | null }[] }) {
+  if (playlists.length === 0) return null;
+  return (
+    <span className="settings-group__meta" aria-live="polite">
+      {describeSelection(playlists)}
+    </span>
+  );
+}
+
+function SpotifyListSettings({
+  options,
+  importing,
+}: {
+  options: ImportOptions;
+  importing: boolean;
+}) {
+  return (
+    <>
+      <ImportSyncRows {...options} importing={importing} />
+      <SpotifyDownloadRow
+        downloadMissing={options.downloadMissing}
+        syncing={options.syncIntervalHours > 0}
+        importing={importing}
+        onChange={options.onChangeDownloadMissing}
       />
     </>
   );
@@ -1049,6 +1169,7 @@ function useSpotifyImportState(params: {
   showError?: (message: string) => void;
   handleSpotifyError: (error: ApiError) => void;
   onClearPicked: () => void;
+  onConnected: () => void;
 }) {
   const spotifyStatusQuery = useQuery({
     queryKey: queryKeys.spotifyImportStatus,
@@ -1070,6 +1191,7 @@ function useSpotifyImportState(params: {
       return parseResponse(importApi.spotify.oauth.complete.$post({ json: tokens }));
     },
     onSuccess: (status) => {
+      params.onConnected();
       queryClient.removeQueries({ queryKey: queryKeys.playlistImportPrefix("spotify") });
       queryClient.setQueryData(queryKeys.spotifyImportStatus, {
         connected: true,
@@ -1158,6 +1280,7 @@ function useImportSourceQueries(params: {
   showError?: (message: string) => void;
   handleSpotifyError: (error: ApiError) => void;
   onClearPicked: () => void;
+  onConnected: () => void;
 }) {
   const { source, lastfmRequestedUsername, pickedPlaylist, requestedShareUrl } = params;
   const spotify = useSpotifyImportState(params);
@@ -1361,6 +1484,54 @@ function ImportPaneActionButton({
   );
 }
 
+function ImportPaneActions({
+  selected,
+  importing,
+  canImport,
+  importCount,
+  onImport,
+  batchCount,
+  resumeBatch,
+  onImportBatch,
+}: {
+  selected: boolean;
+  importing: boolean;
+  canImport: boolean;
+  importCount: number;
+  onImport: () => void;
+  batchCount: number;
+  resumeBatch: boolean;
+  onImportBatch: () => void;
+}) {
+  if (!selected) {
+    return (
+      <SpotifyBatchActionButton
+        count={batchCount}
+        resume={resumeBatch}
+        importing={importing}
+        onClick={onImportBatch}
+      />
+    );
+  }
+  return (
+    <ImportPaneActionButton
+      selected
+      importing={importing}
+      canImport={canImport}
+      importCount={importCount}
+      onClick={onImport}
+    />
+  );
+}
+
+function pickSpotifySelection(
+  source: ImportSource,
+  playlists: ImportPlaylist[],
+  pick: (playlists: ImportPlaylist[]) => ImportPlaylist[],
+) {
+  return source === "spotify" ? pick(playlists) : EMPTY_PLAYLISTS;
+}
+
 function buildImportPaneHeader(
   selected: ImportPlaylist | null,
   sourceLabel: string,
@@ -1406,6 +1577,7 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
   const [playlistNameDraft, setPlaylistNameDraft] = useState<string | null>(null);
   const [syncIntervalHours, setSyncIntervalHours] = useState(24);
   const [keepRemovedTracks, setKeepRemovedTracks] = useState(true);
+  const [downloadMissing, setDownloadMissing] = useState(true);
 
   const reservedNameKeys = useMemo(
     () => new Set(existingPlaylistNames.map((name) => normalizeNameKey(name)).filter(Boolean)),
@@ -1438,19 +1610,40 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
     resetLinkPreview();
   }, [resetLinkPreview]);
 
+  const dropSpotifyConnection = useCallback(() => {
+    queryClient.removeQueries({ queryKey: queryKeys.playlistImportPrefix("spotify") });
+    queryClient.setQueryData(queryKeys.spotifyImportStatus, {
+      connected: false,
+      displayName: null,
+      connectedAt: null,
+    });
+    resetState();
+  }, [resetState]);
   const handleSpotifyError = useCallback(
     (error: ApiError) => {
-      if (!isSpotifyAuthRequired(error)) return;
-      queryClient.removeQueries({ queryKey: queryKeys.playlistImportPrefix("spotify") });
-      queryClient.setQueryData(queryKeys.spotifyImportStatus, {
-        connected: false,
-        displayName: null,
-        connectedAt: null,
-      });
-      resetState();
+      if (isSpotifyAuthRequired(error)) dropSpotifyConnection();
     },
-    [resetState],
+    [dropSpotifyConnection],
   );
+
+  const importOptions: ImportOptions = {
+    syncIntervalHours,
+    keepRemovedTracks,
+    downloadMissing,
+    onChangeSyncInterval: setSyncIntervalHours,
+    onChangeKeepRemoved: setKeepRemovedTracks,
+    onChangeDownloadMissing: setDownloadMissing,
+  };
+  const batch = useSpotifyBatchImport({
+    reservedNames: reservedNameKeys,
+    importOne: (playlist, name) =>
+      postImport(importReference("spotify", playlist, ""), name, playlist.name, importOptions),
+    showError,
+    showSuccess,
+    onImported,
+    onClose,
+    onAuthRequired: dropSpotifyConnection,
+  });
 
   const queries = useImportSourceQueries({
     source,
@@ -1459,11 +1652,15 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
     requestedShareUrl,
     showError,
     handleSpotifyError,
-    onClearPicked: () => setPickedPlaylist(null),
+    onClearPicked: () => {
+      setPickedPlaylist(null);
+      batch.clear();
+    },
+    onConnected: batch.clearResult,
   });
 
   const externalImport = useMutation({
-    mutationFn: (runImport: () => Promise<unknown>) => runImport(),
+    mutationFn: (runImport: () => Promise<{ alreadyAdded: boolean }>) => runImport(),
   });
   const shareImport = useMutation({
     mutationFn: (json: InferRequestType<typeof shareLinksClient.import.$post>["json"]) =>
@@ -1475,9 +1672,12 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
     ) => parseResponse(staticPlaylistsClient["static-playlists"].$post({ json })),
   });
 
-  const importing = [externalImport.isPending, shareImport.isPending, fileImport.isPending].some(
-    Boolean,
-  );
+  const importing = [
+    externalImport.isPending,
+    batch.pending,
+    shareImport.isPending,
+    fileImport.isPending,
+  ].some(Boolean);
   const preview = resolveImportPreviewData({
     source,
     pluginId,
@@ -1502,6 +1702,13 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
       ? playlists.filter((playlist) => playlist.name.toLowerCase().includes(query))
       : playlists;
   }, [playlistQuery, playlists]);
+
+  const batchPlaylists = pickSpotifySelection(source, playlists, batch.pick);
+
+  const selectPlaylist = (playlist: ImportPlaylist) => {
+    setPickedPlaylist(playlist);
+    setPlaylistNameDraft(null);
+  };
 
   const selectSource = (nextSource: ImportSource) => {
     setSource(nextSource);
@@ -1555,24 +1762,19 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
     const providerLabel = resolveImportProviderLabel(source, pluginImportList);
     const selected = preview.selectedPlaylist;
     const runImport = () =>
-      parseResponse(
-        importApi.$post(
-          {
-            json: {
-              ...importReference(source, selected, queries.lastfmUsername),
-              name: finalName,
-              externalName: selected.name,
-              syncEnabled: syncIntervalHours > 0,
-              syncIntervalHours,
-              keepRemovedTracks,
-            },
-          },
-          { fetch: externalImportFetch },
-        ),
+      postImport(
+        importReference(source, selected, queries.lastfmUsername),
+        finalName,
+        selected.name,
+        { ...importOptions, downloadMissing: source !== "spotify" || downloadMissing },
       );
     externalImport.mutate(runImport, {
-      onSuccess: () => {
-        showSuccess?.(`Queued import of ${finalName} from ${providerLabel}`);
+      onSuccess: ({ alreadyAdded }) => {
+        showSuccess?.(
+          alreadyAdded
+            ? `${selected.name} is already in your Library`
+            : `Queued import of ${finalName} from ${providerLabel}`,
+        );
         onImported?.();
         onClose();
       },
@@ -1683,6 +1885,14 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
     else setPickedPlaylist(null);
   };
 
+  const handleImportBatch = () => {
+    if (importing || batchPlaylists.length === 0) return;
+    batch.start(
+      batchPlaylists.map(({ id, name }) => ({ id, name })),
+      syncIntervalHours > 0,
+    );
+  };
+
   const handleImportAction = () => {
     if (source === "aurral") return handleImportShare();
     if (source === "file") return handleImportFile();
@@ -1722,15 +1932,12 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
         playlistName={playlistName}
         importing={importing}
         allowSync={pluginImportList?.sync !== false}
-        syncIntervalHours={syncIntervalHours}
-        keepRemovedTracks={keepRemovedTracks}
+        options={importOptions}
         previewTracks={preview.previewTracks}
         previewTrackCount={preview.previewTrackCount}
         previewSkipped={preview.previewSkipped}
         previewLoading={preview.previewLoading}
         onChangeName={setPlaylistNameDraft}
-        onChangeSyncInterval={setSyncIntervalHours}
-        onChangeKeepRemoved={setKeepRemovedTracks}
       />
     );
   };
@@ -1795,10 +2002,14 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
               onChangeLastfm={changeLastfmUsername}
             />
           </SettingsRow>
+          {source === "spotify" ? (
+            <SpotifyListSettings options={importOptions} importing={importing} />
+          ) : null}
         </SettingsGroup>
         <SettingsGroup
           title={source === "lastfm" ? "Stations" : "Playlists"}
           note={source === "listenbrainz" ? "Weekly playlists use the latest week." : undefined}
+          actions={<SelectionSummary playlists={batchPlaylists} />}
         >
           {playlists.length > 0 ? (
             <div>
@@ -1816,16 +2027,32 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
               />
             </div>
           ) : null}
-          <ConnectedPlaylistsBody
-            listLoading={listLoading}
-            playlistsCount={playlists.length}
-            filteredPlaylists={filteredPlaylists}
-            importing={importing}
-            onSelectPlaylist={(playlist) => {
-              setPickedPlaylist(playlist);
-              setPlaylistNameDraft(null);
-            }}
-          />
+          {source === "spotify" ? (
+            <SpotifyPlaylistsBody
+              listLoading={listLoading}
+              error={queries.spotifyPlaylistsQuery.error}
+              retrying={queries.spotifyPlaylistsQuery.isFetching}
+              onRetry={() => void queries.spotifyPlaylistsQuery.refetch()}
+              totalCount={playlists.length}
+              playlists={filteredPlaylists.map((playlist) => ({
+                ...playlist,
+                imported: batch.isMirrored(playlist.id),
+              }))}
+              selected={batch.selectedIds}
+              disabled={importing}
+              onToggle={batch.toggle}
+              onToggleAll={() => batch.toggleAll(filteredPlaylists)}
+              onPreview={selectPlaylist}
+            />
+          ) : (
+            <ConnectedPlaylistsBody
+              listLoading={listLoading}
+              playlistsCount={playlists.length}
+              filteredPlaylists={filteredPlaylists}
+              importing={importing}
+              onSelectPlaylist={selectPlaylist}
+            />
+          )}
         </SettingsGroup>
       </>
     );
@@ -1859,15 +2086,24 @@ export function PlaylistImportModal(rawProps: PlaylistImportModalProps) {
         onClose={onClose}
         closeDisabled={importing}
         actions={
-          <ImportPaneActionButton
+          <ImportPaneActions
             selected={Boolean(selected)}
             importing={importing}
             canImport={canImport}
             importCount={importCount}
-            onClick={handleImportAction}
+            onImport={handleImportAction}
+            batchCount={batchPlaylists.length}
+            resumeBatch={Boolean(batch.result?.remaining.length)}
+            onImportBatch={handleImportBatch}
           />
         }
       >
+        <SpotifyBatchNotice
+          source={source}
+          previewing={Boolean(selected)}
+          progress={batch.progress}
+          result={batch.result}
+        />
         {selected ? renderSelected() : renderSource()}
       </SettingsPane>
     </SettingsShell>

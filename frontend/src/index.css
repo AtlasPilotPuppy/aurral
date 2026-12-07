@@ -12417,6 +12417,32 @@ button.playlist-detail__cover {
   min-width: 0;
 }
 
+.playlist-import__pick {
+  display: flex;
+  align-items: stretch;
+}
+
+.settings-card > .playlist-import__pick {
+  padding: 0;
+}
+
+.playlist-import__check {
+  display: flex;
+  align-items: center;
+  padding: 0 0.25rem 0 1rem;
+}
+
+:is(.playlist-import__check, .settings-service) > .artist-checkbox {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.playlist-import__pick > .settings-service {
+  flex: 1;
+  min-width: 0;
+  padding: 0.75rem 1rem 0.75rem 0.5rem;
+}
+
 .playlist-import__track {
   display: flex;
   flex-direction: column;

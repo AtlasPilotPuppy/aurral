@@ -79,7 +79,7 @@ export function usePlaylistCategories() {
   return { categories, browse, madeForYou, shelf, community };
 }
 
-export function usePlaylistClaims() {
+export function useImportClaims() {
   const { user } = useAuth();
   const { data: claims } = useQuery({
     ...playlistStatusQueryOptions(),
@@ -94,9 +94,17 @@ export function usePlaylistClaims() {
       ),
   });
   return useCallback(
-    (playlist: { provider: BrowseProvider; id: string }) =>
-      claims?.get(`${BROWSE_IMPORT_PROVIDERS[playlist.provider]}:${playlist.id}`),
+    (provider: string, externalId: string) => claims?.get(`${provider}:${externalId}`),
     [claims],
+  );
+}
+
+export function usePlaylistClaims() {
+  const claimOf = useImportClaims();
+  return useCallback(
+    (playlist: { provider: BrowseProvider; id: string }) =>
+      claimOf(BROWSE_IMPORT_PROVIDERS[playlist.provider], playlist.id),
+    [claimOf],
   );
 }
 
