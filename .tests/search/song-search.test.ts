@@ -123,6 +123,85 @@ test("a recording takes the id of the upload of the same length, title and artis
   );
 });
 
+test("a recording with no length takes the first upload that names every credited artist and says it is live, and its length", () => {
+  const recording = (
+    key: string,
+    artistName: string,
+    title = "Crazy Little Thing Called Love (live)",
+  ) => song({ key, source: "musicbrainz", title, artistName, durationMs: null });
+  const upload = (
+    key: string,
+    youtubeId: string,
+    artistName: string,
+    title: string,
+    durationMs = 300000,
+  ) => song({ key, source: "youtube", youtubeId, artistName, title, durationMs });
+  const uploads = [
+    upload(
+      "up-liveaid",
+      "LIVEAID0001",
+      "Queen",
+      "Crazy Little Thing Called Love (Live Aid 1985)",
+      232000,
+    ),
+    upload(
+      "up-tribute",
+      "VgCKs9qxO1Q",
+      "Queen & Robert Plant",
+      "Crazy Little Thing Called Love (Freddie Mercury Tribute Concert)",
+      356000,
+    ),
+    upload(
+      "up-studio",
+      "STUDIO00001",
+      "Queen & Robert Plant",
+      "Crazy Little Thing Called Love (Official Video)",
+    ),
+    upload(
+      "up-second",
+      "SECOND00001",
+      "Queen & Robert Plant",
+      "Crazy Little Thing Called Love (Tribute Concert 1992)",
+      360000,
+    ),
+  ];
+  const rows = pairRecordingsWithVideos([recording("rec", "Robert Plant and Queen"), ...uploads]);
+  assert.deepEqual(
+    rows.map((row) => [row.key, row.youtubeId ?? null, row.durationMs ?? null]),
+    [
+      ["rec", "VgCKs9qxO1Q", 356000],
+      ["up-liveaid", "LIVEAID0001", 232000],
+      ["up-studio", "STUDIO00001", 300000],
+      ["up-second", "SECOND00001", 360000],
+    ],
+  );
+  const alone = pairRecordingsWithVideos([
+    recording("rec", "Robert Plant and Queen"),
+    uploads[0]!,
+    uploads[2]!,
+  ]);
+  assert.deepEqual(
+    alone.map((row) => [row.key, row.youtubeId ?? null]),
+    [
+      ["rec", null],
+      ["up-liveaid", "LIVEAID0001"],
+      ["up-studio", "STUDIO00001"],
+    ],
+  );
+  const lengthKnown = pairRecordingsWithVideos([
+    { ...recording("rec-len", "Robert Plant and Queen"), durationMs: 357000 },
+    uploads[1]!,
+    uploads[3]!,
+  ]);
+  assert.deepEqual(
+    lengthKnown.map((row) => [row.key, row.youtubeId ?? null]),
+    [
+      ["rec-len", "VgCKs9qxO1Q"],
+      ["up-second", "SECOND00001"],
+    ],
+  );
+});
+
 test("each extra service keeps its first rows in a bucket the catalogue would fill", () => {
   const catalogue = Array.from({ length: 8 }, (_, index) => song({ key: `c${index}` }));
   const extras = [

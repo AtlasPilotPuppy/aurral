@@ -5,6 +5,7 @@ import {
   buildSearchSections,
   getAlbumCardLink,
   getArtistCardPath,
+  getSearchResultLink,
   getTrackAlbumLink,
   getTrackArtistLink,
   type SearchItem,
@@ -170,6 +171,39 @@ describe("song artist and album links", () => {
     },
   ])("$song.source album opens $to", ({ song, to }) => {
     assert.equal(getTrackAlbumLink(song)?.to, to);
+  });
+});
+
+describe("a song credited to several artists with no MusicBrainz IDs", () => {
+  const credit = "Tom Petty, Jeff Lynne, Steve Winwood, Dhani Harrison, Prince";
+  const tidalSong = track({
+    source: "tidal",
+    title: "While My Guitar Gently Weeps",
+    artistName: credit,
+    albumTitle: "Rock and Roll Hall of Fame Volume 8: 2004-2005",
+  });
+
+  test("is not sent to the album lookup, which finds one artist by name and never a credit list", () => {
+    assert.equal(getTrackAlbumLink(tidalSong), null);
+  });
+
+  test("opens a search by its first credited artist and title instead", () => {
+    assert.equal(
+      getSearchResultLink(tidalSong)?.to,
+      "/search?q=Tom+Petty+While+My+Guitar+Gently+Weeps&filter=tracks".replaceAll("+", "%20"),
+    );
+  });
+
+  test("still opens the album lookup with a single artist or with the artist's MBID", () => {
+    assert.match(
+      getTrackAlbumLink(track({ source: "tidal" }))?.to ?? "",
+      /^\/go\/album\?artist=Radiohead/,
+    );
+    assert.match(
+      getTrackAlbumLink(track({ source: "tidal", artistName: credit, artistMbid: "a-1" }))?.to ??
+        "",
+      /^\/go\/album/,
+    );
   });
 });
 
