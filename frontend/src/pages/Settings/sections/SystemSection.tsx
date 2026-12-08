@@ -150,29 +150,32 @@ function SystemOverview() {
         />
       </SettingsGroup>
       <SettingsGroup title="Search">
-        <SettingsRow
-          label="Also search Deezer for songs"
-          htmlFor="search-deezer-songs"
-          help="Adds Deezer's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists."
-        >
-          <PillToggle
-            id="search-deezer-songs"
-            checked={settings.integrations.general.searchDeezerSongs === true}
-            aria-label="Also search Deezer for songs"
-            onChange={(event) =>
-              updateSettings({
-                ...settings,
-                integrations: {
-                  ...settings.integrations,
-                  general: {
-                    ...settings.integrations.general,
-                    searchDeezerSongs: event.target.checked,
+        {SONG_SOURCES.map((source) => (
+          <SettingsRow
+            key={source.field}
+            label={source.label}
+            htmlFor={source.id}
+            help={source.help}
+          >
+            <PillToggle
+              id={source.id}
+              checked={settings.integrations.general[source.field] === true}
+              aria-label={source.label}
+              onChange={(event) =>
+                updateSettings({
+                  ...settings,
+                  integrations: {
+                    ...settings.integrations,
+                    general: {
+                      ...settings.integrations.general,
+                      [source.field]: event.target.checked,
+                    },
                   },
-                },
-              })
-            }
-          />
-        </SettingsRow>
+                })
+              }
+            />
+          </SettingsRow>
+        ))}
       </SettingsGroup>
       <CacheGroup />
       <BackupGroup />
@@ -180,6 +183,27 @@ function SystemOverview() {
     </SettingsPage>
   );
 }
+
+const SONG_SOURCES = [
+  {
+    field: "searchDeezerSongs",
+    id: "search-deezer-songs",
+    label: "Also search Deezer for songs",
+    help: "Adds Deezer's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists.",
+  },
+  {
+    field: "searchMusicBrainzSongs",
+    id: "search-musicbrainz-songs",
+    label: "Also search MusicBrainz recordings",
+    help: "When the catalogue has no match for a song, asks MusicBrainz for its recordings directly. Finds live performances and songs credited to several artists.",
+  },
+  {
+    field: "searchYoutubeSongs",
+    id: "search-youtube-songs",
+    label: "Also search YouTube for songs",
+    help: "Adds YouTube uploads (live performances, rarities) to song search. Choosing one downloads that exact video.",
+  },
+] as const;
 
 export function SystemSection() {
   const item = useSettingsItem();

@@ -186,6 +186,12 @@ function buildSongQueueItems(
   ];
 }
 
+function sourceLabel(source: SearchItem["source"]) {
+  if (source === "youtube") return "YouTube";
+  if (source === "musicbrainz") return "MusicBrainz";
+  return null;
+}
+
 function SongRow({
   song,
   query,
@@ -199,6 +205,7 @@ function SongRow({
   const album = song.albumTitle || "";
   const artistLink = getTrackArtistLink(song);
   const albumLink = album ? getTrackAlbumLink(song) : null;
+  const origin = sourceLabel(song.source);
   const queueItems = buildSongQueueItems(playback, getQueueItems);
   return (
     <div className="search-song" role="listitem">
@@ -218,6 +225,7 @@ function SongRow({
         </span>
         <span className="search-song__artist">
           <TextLink link={artistLink} text={song.artistName || ""} />
+          {origin ? <span className="search-song__artist-album">{` · ${origin}`}</span> : null}
           {album ? (
             <span className="search-song__artist-album">
               {" · "}

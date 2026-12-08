@@ -61,6 +61,7 @@ const playlistTrack = v.object({
   trackMbid: text,
   recordingMbid: text,
   recordingId: text,
+  youtubeId: text,
   mbid: text,
   releaseMbid: text,
   releaseYear: text,

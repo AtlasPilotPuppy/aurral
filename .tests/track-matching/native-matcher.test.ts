@@ -168,6 +168,37 @@ test("a track imported from a YouTube video accepts that video under any title a
   );
 });
 
+test("a pinned video is the recording even when its title does or does not say live", () => {
+  const picked = {
+    title: "While My Guitar Gently Weeps (live)",
+    artists: ["Tom Petty", "Prince"],
+    durationMs: 380000,
+    youtubeId: "dWRCooFKk3c",
+  };
+  const upload = {
+    title: '2021 Remaster "While My Guitar Gently Weeps" | Rock Hall 2004 Induction',
+    artists: ["Rock & Roll Hall of Fame"],
+    durationMs: 382000,
+    youtubeId: "dWRCooFKk3c",
+  };
+  const verdict = (requested: typeof picked, candidate: typeof upload) =>
+    decideRecording(requested, [candidate]).candidates[0];
+  assert.deepEqual(verdict(picked, upload)?.contradictions, []);
+  assert.deepEqual(
+    verdict(
+      { ...picked, title: "While My Guitar Gently Weeps" },
+      { ...upload, title: "While My Guitar Gently Weeps (Live at the Hall of Fame)" },
+    )?.contradictions,
+    [],
+  );
+  assert.deepEqual(verdict(picked, { ...upload, durationMs: 500000 })?.contradictions, [
+    "duration",
+  ]);
+  assert.ok(
+    verdict(picked, { ...upload, youtubeId: "zzz999ZZZ99" })?.contradictions.includes("live"),
+  );
+});
+
 test("oversized provider titles are not scored or selected", () => {
   const title = "Song ".repeat(110);
   const result = decideRecording(

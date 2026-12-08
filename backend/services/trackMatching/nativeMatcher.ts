@@ -531,6 +531,27 @@ function collectTitleAndVariantContradictions(
   }
 }
 
+// A pinned video is the recording, so what its title says (artist, version
+// wording such as "live") cannot contradict it. Identifiers and length still do.
+const VIDEO_BOUND_CONTRADICTIONS = new Set([
+  "recording-mbid",
+  "isrc-recording-mbid",
+  "duration",
+  "implausible-file",
+]);
+
+function standingContradictions(contradictions: string[], sameIsrc: boolean, sameVideo: boolean) {
+  if (sameVideo) {
+    return contradictions.filter((contradiction) => VIDEO_BOUND_CONTRADICTIONS.has(contradiction));
+  }
+  if (sameIsrc) {
+    return contradictions.filter(
+      (contradiction) => contradiction !== "title" && contradiction !== "artist",
+    );
+  }
+  return contradictions;
+}
+
 // `labels` remembers the names read for this request across the candidates
 // of one search or one listing.
 export function compareRecording(
@@ -563,12 +584,7 @@ export function compareRecording(
   // as that very video: the uploader and the title it was given can differ from
   // the artist and title the track carries, and its length still must not.
   const sameVideo = Boolean(request.youtubeId) && request.youtubeId === candidate.youtubeId;
-  const effectiveContradictions =
-    sameIsrc || sameVideo
-      ? contradictions.filter(
-          (contradiction) => contradiction !== "title" && contradiction !== "artist",
-        )
-      : contradictions;
+  const effectiveContradictions = standingContradictions(contradictions, sameIsrc, sameVideo);
   const { evidence, score } = collectRecordingEvidence({
     sameRecording,
     sameIsrc,

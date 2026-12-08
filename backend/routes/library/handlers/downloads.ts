@@ -50,6 +50,7 @@ const trackInput = v.object({
   albumMbid: text,
   releaseMbid: text,
   trackMbid: text,
+  youtubeId: text,
   releaseYear: v.optional(v.nullable(id)),
   durationMs: count,
   trackNumber: count,
@@ -60,6 +61,7 @@ const trackInput = v.object({
 });
 
 const trimText = (value: string | null | undefined) => (value || "").trim();
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 function parseTrackDownloadInput(body: v.InferOutput<typeof trackInput>) {
   const releaseMbid = trimText(body.releaseMbid);
@@ -71,6 +73,7 @@ function parseTrackDownloadInput(body: v.InferOutput<typeof trackInput>) {
     albumMbid: trimText(body.albumMbid) || null,
     releaseMbid: UUID_REGEX.test(releaseMbid) ? releaseMbid : null,
     trackMbid: trimText(body.trackMbid) || null,
+    youtubeId: YOUTUBE_ID.test(trimText(body.youtubeId)) ? trimText(body.youtubeId) : null,
     releaseYear: String(body.releaseYear || "").trim() || null,
     durationMs: body.durationMs,
     trackNumber: body.trackNumber,

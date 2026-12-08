@@ -17,6 +17,8 @@ MetaBrainz keeps the open music database that makes projects like Aurral possibl
 
 The catalog does not list every song, such as songs written in another script or covers by artists it does not know. Turn on **Also search Deezer for songs** in **Settings > General > Search** and a search also asks Deezer, then lists the songs the catalog did not return after the catalog's. With Tidarr connected, [**Also search Tidal for songs**](/integrations/tidarr/#search-tidal-for-songs) does the same through Tidal. Both are off by default, and Aurral asks a service only while its setting is on. These songs have no catalog page, and downloading one works like any other song.
 
+Two more switches in the same place cover recordings the catalog does not know. **Also search MusicBrainz recordings** asks MusicBrainz directly, but only when no catalog song matches the whole search; it finds live performances and songs credited to several artists, and keeps the recording's MusicBrainz ID and length. **Also search YouTube for songs** lists YouTube uploads of the search. When an upload has the length, title and an artist of a MusicBrainz recording, the recording is listed with that video attached, and downloading it fetches exactly that video. Both are off by default.
+
 ## Use another metadata server
 
 To point Aurral at your own copy of the AurralBrainz metadata files:

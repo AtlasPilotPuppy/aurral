@@ -129,6 +129,7 @@ export const searchTrackPayload = (track: SearchItem) =>
     artistMbid: track.artistMbid || "",
     albumMbid: track.albumMbid || "",
     trackMbid: track.trackMbid || "",
+    ...(track.youtubeId && { youtubeId: track.youtubeId }),
     releaseYear: track.releaseYear ? String(track.releaseYear) : null,
     durationMs: track.durationMs ?? null,
   });

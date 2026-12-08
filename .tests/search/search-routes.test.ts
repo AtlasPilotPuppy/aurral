@@ -29,6 +29,7 @@ const [
   { downloadWorker },
   playlistOperations,
   { playlistOperationQueue },
+  { ytdlpClient },
 ] = await setupIsolatedBackend(
   "search-routes",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -42,6 +43,7 @@ const [
   () => import("../../backend/services/downloadJobs/downloadWorker.ts"),
   () => import("../../backend/services/playlists/playlistOperations.ts"),
   () => import("../../backend/services/playlists/playlistOperationQueue.ts"),
+  () => import("../../backend/services/ytdlpClient.ts"),
 );
 
 let app: {
@@ -700,6 +702,206 @@ test("unified search adds Deezer songs only when its setting is on, drops a song
   } finally {
     dbOps.updateSettings(settings);
     await tidal.close();
+  }
+});
+
+const princeRecordings = [
+  {
+    id: "5f7d0d8e-0000-4000-8000-000000000001",
+    title: "While My Guitar Gently Weeps",
+    length: 380000,
+    disambiguation: "live, 2004-03-15: Waldorf Astoria, New York, NY, USA",
+    "first-release-date": "2004-03-15",
+    "artist-credit": [
+      { name: "Tom Petty", joinphrase: ", ", artist: { id: "artist-petty", name: "Tom Petty" } },
+      { name: "Prince", joinphrase: "", artist: { id: "artist-prince", name: "Prince" } },
+    ],
+  },
+  {
+    id: "5f7d0d8e-0000-4000-8000-000000000002",
+    title: "While My Guitar Gently Weeps",
+    length: 170000,
+    disambiguation: "",
+    "artist-credit": [{ name: "The Hill Guitar Duo", artist: { id: "artist-duo", name: "x" } }],
+  },
+];
+const princeVideos = [
+  {
+    id: "dWRCooFKk3c",
+    title:
+      '2021 Remaster "While My Guitar Gently Weeps" Prince, Tom Petty & More | Rock Hall 2004 Induction',
+    url: "https://www.youtube.com/watch?v=dWRCooFKk3c",
+    channel: "Rock & Roll Hall of Fame",
+    durationSec: 382,
+    liveStatus: "not_live",
+  },
+  {
+    id: "WxkPCFaGWIw",
+    title: "Prince's Iconic Guitar Solo Might Have Been A Revenge Performance",
+    url: "https://www.youtube.com/watch?v=WxkPCFaGWIw",
+    channel: "Grunge",
+    durationSec: 248,
+    liveStatus: "not_live",
+  },
+];
+
+test("unified search asks MusicBrainz and YouTube for songs the catalogue lacks, only when their settings are on, and pins the video", async (t) => {
+  const brainz: string[] = [];
+  let brainzStatus = 200;
+  const fetchBefore = globalThis.fetch;
+  stubFetch(t, (url, init) => {
+    if (url.hostname !== "musicbrainz.org") return fetchBefore(url, init);
+    brainz.push(url.searchParams.get("query") ?? "");
+    return json({ recordings: princeRecordings }, brainzStatus);
+  });
+  const videos = vi.spyOn(ytdlpClient, "search").mockResolvedValue(princeVideos);
+  t.onTestFinished(() => videos.mockRestore());
+  const settings = dbOps.getSettings();
+  const configure = (musicbrainz: boolean, youtube: boolean) =>
+    dbOps.updateSettings({
+      ...settings,
+      integrations: {
+        ...settings.integrations,
+        general: {
+          ...settings.integrations.general,
+          searchMusicBrainzSongs: musicbrainz,
+          searchYoutubeSongs: youtube,
+        },
+      },
+    });
+  const rows = (body: { tracks: SearchItem[] }) =>
+    body.tracks.map((track) => [
+      track.source,
+      track.title,
+      track.artistName,
+      track.durationMs,
+      track.youtubeId ?? null,
+    ]);
+  try {
+    serveCatalogSearch({});
+    configure(false, false);
+    assert.deepEqual(rows(await unifiedSearch("while my guitar gently weeps live prince")), []);
+    assert.deepEqual(brainz, []);
+    assert.equal(videos.mock.calls.length, 0);
+
+    configure(true, false);
+    const recordingsOnly = await unifiedSearch("while my guitar gently weeps live prince");
+    assert.deepEqual(rows(recordingsOnly), [
+      ["musicbrainz", "While My Guitar Gently Weeps (live)", "Tom Petty, Prince", 380000, null],
+    ]);
+    assert.equal(recordingsOnly.tracks[0]?.trackMbid, "5f7d0d8e-0000-4000-8000-000000000001");
+    assert.match(
+      brainz[0] ?? "",
+      /^recording:\(while my guitar gently weeps prince\) AND artist:\(while my guitar gently weeps prince\) AND \(disambiguation:live OR recording:live\)$/,
+    );
+
+    configure(true, true);
+    const both = await unifiedSearch("while my guitar gently weeps live prince two");
+    assert.deepEqual(videos.mock.calls[0], [
+      "while my guitar gently weeps live prince two",
+      { limit: 6, timeoutMs: 8000 },
+    ]);
+    assert.deepEqual(rows(both), [
+      [
+        "musicbrainz",
+        "While My Guitar Gently Weeps (live)",
+        "Tom Petty, Prince",
+        380000,
+        "dWRCooFKk3c",
+      ],
+    ]);
+
+    videos.mockRejectedValue(new Error("yt-dlp timed out"));
+    brainzStatus = 503;
+    const failed = await unifiedSearch("while my guitar gently weeps live prince failed");
+    assert.equal(failed.status, "ok");
+    assert.deepEqual(rows(failed), []);
+  } finally {
+    dbOps.updateSettings(settings);
+  }
+});
+
+test("unified search lists a YouTube upload that MusicBrainz cannot pair, and skips MusicBrainz when the catalogue already has the song", async (t) => {
+  const brainz: string[] = [];
+  const fetchBefore = globalThis.fetch;
+  stubFetch(t, (url, init) => {
+    if (url.hostname !== "musicbrainz.org") return fetchBefore(url, init);
+    brainz.push(url.searchParams.get("query") ?? "");
+    return json({ recordings: [] });
+  });
+  const videos = vi.spyOn(ytdlpClient, "search").mockResolvedValue([
+    {
+      id: "VgCKs9qxO1Q",
+      title:
+        "Queen & Robert Plant - Crazy Little Thing Called Love (Freddie Mercury Tribute Concert)",
+      url: "https://www.youtube.com/watch?v=VgCKs9qxO1Q",
+      channel: "Queen Official",
+      durationSec: 356,
+      liveStatus: "not_live",
+    },
+    {
+      id: "zO6D_BAuYCI",
+      title: "Queen - Crazy Little Thing Called Love (Official Video Remastered)",
+      url: "https://www.youtube.com/watch?v=zO6D_BAuYCI",
+      channel: "Queen Official",
+      durationSec: 171,
+      liveStatus: "not_live",
+    },
+    {
+      id: "STREAMLIVE1",
+      title: "Robert Plant Crazy Little Thing Called Love live stream",
+      url: "https://www.youtube.com/watch?v=STREAMLIVE1",
+      channel: "Someone",
+      durationSec: 300,
+      liveStatus: "is_live",
+    },
+  ]);
+  t.onTestFinished(() => videos.mockRestore());
+  const settings = dbOps.getSettings();
+  dbOps.updateSettings({
+    ...settings,
+    integrations: {
+      ...settings.integrations,
+      general: {
+        ...settings.integrations.general,
+        searchMusicBrainzSongs: true,
+        searchYoutubeSongs: true,
+      },
+    },
+  });
+  try {
+    serveCatalogSearch({});
+    const plant = await unifiedSearch("crazy little thing called love live robert plant");
+    assert.deepEqual(
+      plant.tracks.map((track) => [track.source, track.title, track.artistName, track.youtubeId]),
+      [
+        [
+          "youtube",
+          "Crazy Little Thing Called Love (Freddie Mercury Tribute Concert)",
+          "Queen & Robert Plant",
+          "VgCKs9qxO1Q",
+        ],
+      ],
+    );
+    assert.equal(brainz.length, 2);
+
+    serveCatalogSearch({
+      tracks: [
+        {
+          recordingId: "rec-known",
+          title: "Hurt Johnny Cash",
+          artistName: "Johnny Cash",
+          albumId: "known-album",
+          albumTitle: "American IV",
+          listeners: 10,
+        },
+      ],
+    });
+    brainz.length = 0;
+    await unifiedSearch("hurt johnny cash");
+    assert.deepEqual(brainz, []);
+  } finally {
+    dbOps.updateSettings(settings);
   }
 });
 

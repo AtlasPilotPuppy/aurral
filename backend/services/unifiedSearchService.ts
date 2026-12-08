@@ -19,6 +19,10 @@ import { parsePositiveInt } from "./searchService.ts";
 import { withCoverUrls } from "./releaseGroupCoverService.ts";
 import { getDownloadClient } from "./download/downloadClientSettings.ts";
 import { searchDeezerTracks } from "./apiClients/deezer.ts";
+import { searchMusicBrainzRecordings } from "./songSearch/musicbrainzRecordings.ts";
+import { pairRecordingsWithVideos } from "./songSearch/pairVideos.ts";
+import { searchYoutubeSongs } from "./songSearch/youtubeSongs.ts";
+import { visibleTracks } from "./songSearch/visibleTracks.ts";
 import { dbOps } from "../db/helpers/index.ts";
 import type { TidalSong } from "./tidarrClient.ts";
 import {
@@ -79,7 +83,15 @@ export type AlbumSearchResult = {
 
 export type TrackSearchResult = {
   type: "track";
-  source: "library" | "metadata" | "tidal" | "deezer" | "mix" | "discovery";
+  source:
+    | "library"
+    | "metadata"
+    | "tidal"
+    | "deezer"
+    | "musicbrainz"
+    | "youtube"
+    | "mix"
+    | "discovery";
   id: string;
   key: string;
   title: string;
@@ -90,6 +102,7 @@ export type TrackSearchResult = {
   libraryAlbumId: string | null;
   streamPath: string | null;
   trackMbid?: string | null;
+  youtubeId?: string | null;
   artistMbid?: string | null;
   artistMbids?: string[];
   libraryArtistId?: string | null;
@@ -301,6 +314,7 @@ type ExtraSong = { item: TrackSearchResult; popularity: number };
 const extraSongSources: {
   key: string;
   label: string;
+  fallback?: boolean;
   enabled: () => boolean;
   search: (text: string, signal: AbortSignal | undefined) => Promise<ExtraSong[]>;
 }[] = [
@@ -323,6 +337,24 @@ const extraSongSources: {
         const item = toDeezerSong(track);
         return item ? [{ item, popularity: 0 }] : [];
       }),
+  },
+  {
+    key: "musicbrainz",
+    label: "MusicBrainz",
+    fallback: true,
+    enabled: () => dbOps.getSettings().integrations.general?.searchMusicBrainzSongs === true,
+    search: async (text, signal) =>
+      (await searchMusicBrainzRecordings(text, { signal })).map((item) => ({
+        item,
+        popularity: 0,
+      })),
+  },
+  {
+    key: "youtube",
+    label: "YouTube",
+    enabled: () => dbOps.getSettings().integrations.general?.searchYoutubeSongs === true,
+    search: async (text) =>
+      (await searchYoutubeSongs(text)).map((item) => ({ item, popularity: 0 })),
   },
 ];
 
@@ -365,6 +397,36 @@ function isNewSong(known: Map<string, (number | null | undefined)[]>, song: Trac
   );
 }
 
+type ExtraAnswer = { songs: ExtraSong[]; failed: boolean };
+
+// Sources marked `fallback` only run when the catalogue has no song matching the whole query.
+async function gatherExtraSongs({
+  early,
+  late,
+  text,
+  signal,
+  catalogueHasIt,
+}: {
+  early: Promise<ExtraAnswer> | null;
+  late: typeof extraSongSources;
+  text: string;
+  signal: AbortSignal | undefined;
+  catalogueHasIt: boolean;
+}): Promise<ExtraAnswer> {
+  const fallback =
+    late.length > 0 && !catalogueHasIt ? await searchExtraSongs(late, text, signal) : null;
+  const first = early ? await early : { songs: [], failed: false };
+  const gathered = [...first.songs, ...(fallback?.songs ?? [])];
+  const popularityByKey = new Map(gathered.map(({ item, popularity }) => [item.key, popularity]));
+  return {
+    songs: pairRecordingsWithVideos(gathered.map(({ item }) => item)).map((item) => ({
+      item,
+      popularity: popularityByKey.get(item.key) ?? 0,
+    })),
+    failed: first.failed || Boolean(fallback?.failed),
+  };
+}
+
 async function searchCatalog(
   text: string,
   signal: AbortSignal | undefined,
@@ -372,7 +434,9 @@ async function searchCatalog(
 ) {
   const query = parseSearchQuery(text);
   if (!query) return null;
-  const extra = sources.length ? searchExtraSongs(sources, text, signal) : null;
+  const early = sources.filter((source) => !source.fallback);
+  const late = sources.filter((source) => source.fallback);
+  const extra = early.length ? searchExtraSongs(early, text, signal) : null;
   let result: CatalogSearchResult | null = null;
   try {
     result = await searchUnifiedCatalog(text, { limit: CATALOG_WINDOW, signal });
@@ -395,13 +459,24 @@ async function searchCatalog(
       popularity: track.listeners,
     };
   });
-  const found = extra ? await extra : { songs: [], failed: false };
+  const found = await gatherExtraSongs({
+    early: extra,
+    late,
+    text,
+    signal,
+    catalogueHasIt: songs.some(({ quality }) => quality >= MATCH.words),
+  });
   const known = new Map<string, (number | null | undefined)[]>();
   for (const { item } of songs) isNewSong(known, item);
-  for (const { item, popularity } of found.songs) {
-    if (!isNewSong(known, item)) continue;
-    songs.push({ item, quality: bestMatch(query, ...albumSearchTexts(item)), popularity });
-  }
+  const added = found.songs
+    .filter(({ item }) => isNewSong(known, item))
+    .map(({ item, popularity }) => ({
+      item,
+      quality: bestMatch(query, ...albumSearchTexts(item)),
+      popularity,
+    }))
+    .toSorted((left, right) => right.quality - left.quality);
+  songs.push(...added);
   const top = pickTop(artists, albums, songs);
   const [lead] = artists;
   const clearArtist = top === lead?.item && lead.quality === MATCH.exact && lead.popularity > 0;
@@ -423,7 +498,7 @@ async function searchCatalog(
 function withLibraryState(catalog: Catalog, limit: number): Catalog {
   const artists = catalog.artists.slice(0, limit);
   const albums = catalog.albums.slice(0, limit);
-  const tracks = catalog.tracks.slice(0, limit);
+  const tracks = visibleTracks(catalog.tracks, limit);
   const ownedArtists = getLibraryArtistMbids({
     source: "all",
     availableOnly: false,

@@ -26,6 +26,7 @@ export type SearchItem = {
   libraryAlbumId?: string | null;
   libraryId?: string | null;
   trackMbid?: string | null;
+  youtubeId?: string | null;
   inLibrary?: boolean | null;
   source?: string | null;
   score?: number | null;
