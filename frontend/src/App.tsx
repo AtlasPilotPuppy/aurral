@@ -35,6 +35,7 @@ import { AlertTriangle, XCircle } from "./components/icons";
 import { DotLoader } from "./components/DotLoader";
 import { useDiscoveryStatus } from "./hooks/useDiscoveryStatus";
 import { useWebSocketChannel } from "./hooks/useWebSocket";
+import { handleScanMessage } from "./utils/libraryScanRefresh.ts";
 import { usePluginActionResults } from "./hooks/usePluginActions.ts";
 import { buildActivityPath, DEFAULT_ACTIVITY_VIEW } from "./navigation/activityNavConfig";
 import { routeModules, type TrackedModule } from "./navigation/routeModules.ts";
@@ -167,6 +168,7 @@ function AppContent() {
   const { status: discoveryStatus, isConnected: appSocketConnected } = useDiscoveryStatus({
     enabled: isAuthenticated && afterPaint,
   });
+  useWebSocketChannel("library", handleScanMessage, { enabled: isAuthenticated });
   useWebSocketChannel(
     "discovery",
     (message) => {
@@ -193,10 +195,11 @@ function AppContent() {
     setHealthIssue(null);
   };
 
-  useEffect(() => {
-    if (!bootstrap) return;
+  const [prevBootstrap, setPrevBootstrap] = useState<BootstrapPayload | null>(null);
+  if (bootstrap && prevBootstrap !== bootstrap) {
+    setPrevBootstrap(bootstrap);
     applyBootstrapHealth(bootstrap);
-  }, [bootstrap]);
+  }
 
   useEffect(() => {
     const checkApiHealth = async () => {
@@ -253,6 +256,34 @@ function AppContent() {
   );
 }
 
+function ProtectedLayoutBanners({
+  afterPaint,
+  wrappedSeason,
+  lidarrConversion,
+}: {
+  afterPaint: boolean;
+  wrappedSeason: boolean;
+  lidarrConversion: boolean;
+}) {
+  return (
+    <>
+      {afterPaint ? (
+        <Suspense fallback={null}>
+          {HOSTED ? <ServerVersionBanner /> : null}
+          <SpotifyReconnectNotice />
+          <StarPrompt />
+          {wrappedSeason ? <WrappedAnnouncement /> : null}
+        </Suspense>
+      ) : null}
+      {lidarrConversion && (
+        <Suspense fallback={null}>
+          <LidarrConversionReport />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 function ProtectedLayout() {
   useLanternPreview();
   usePluginActionResults();
@@ -273,19 +304,11 @@ function ProtectedLayout() {
             ) : null
           }
         >
-          {afterPaint ? (
-            <Suspense fallback={null}>
-              {HOSTED ? <ServerVersionBanner /> : null}
-              <SpotifyReconnectNotice />
-              <StarPrompt />
-              {wrappedSeason ? <WrappedAnnouncement /> : null}
-            </Suspense>
-          ) : null}
-          {bootstrap?.lidarrConversion && (
-            <Suspense fallback={null}>
-              <LidarrConversionReport />
-            </Suspense>
-          )}
+          <ProtectedLayoutBanners
+            afterPaint={afterPaint}
+            wrappedSeason={Boolean(wrappedSeason)}
+            lidarrConversion={Boolean(bootstrap?.lidarrConversion)}
+          />
           {healthIssue === "degraded" && (
             <div className="app-status-banner app-status-banner--warning">
               <AlertTriangle className="app-status-banner__icon app-status-banner__icon--warning" />

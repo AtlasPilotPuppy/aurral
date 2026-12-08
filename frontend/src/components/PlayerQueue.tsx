@@ -21,6 +21,7 @@ import {
 import { useToast } from "../contexts/ToastContext";
 import TooltipButton from "./TooltipButton";
 import PlayerLyrics from "./PlayerLyrics";
+import PlayerNowPlaying from "./PlayerNowPlaying";
 import PlayerFriends, { FriendsDialog, useFriends } from "./PlayerFriends";
 import PlayerOriginLink from "./PlayerOriginLink";
 import PillToggle from "./PillToggle";
@@ -189,7 +190,7 @@ const QueueList = memo(function QueueList({ entries, className = "", onReorder }
   const windowed = entries.length > QUEUE_VIRTUALIZE_THRESHOLD && scrollElement !== null;
 
   useLayoutEffect(() => {
-    if (!windowed || !listNode || !scrollElement) return undefined;
+    if (!windowed || !listNode) return undefined;
     const update = () =>
       setScrollMargin(
         listNode.getBoundingClientRect().top -
@@ -504,49 +505,84 @@ export const PlayerQueuePanel = memo(function PlayerQueuePanel({
         aria-labelledby={`${tabsId}-${view}`}
         className="player-queue__view"
       >
-        {view === "friends" ? (
-          <PlayerFriends variant="panel" onManage={() => setManagingFriends(true)} />
-        ) : view === "lyrics" ? (
-          currentTrack ? (
-            <PlayerLyrics key={currentTrack.entryId} track={currentTrack} variant="panel" />
-          ) : (
-            <div className="player-queue__body">
-              <p className="player-queue__empty">Nothing playing</p>
-            </div>
-          )
-        ) : (
-          <div className="player-queue__body">
-            {currentTrack ? (
-              <section className="player-queue__section" aria-label="Now playing">
-                <h3 className="player-queue__heading">Now playing</h3>
-                <div className="player-queue__now">
-                  <QueueArt src={currentTrack.artwork} />
-                  <span className="player-queue__copy">
-                    <span className="player-queue__name">
-                      <PlayerOriginLink className="global-player__link">
-                        {currentTrack.title}
-                      </PlayerOriginLink>
-                    </span>
-                    {currentTrack.artist ? (
-                      <span className="player-queue__artist">{currentTrack.artist}</span>
-                    ) : null}
-                  </span>
-                </div>
-                {playingFrom ? (
-                  <p className="player-queue__source">
-                    Playing from{" "}
-                    <PlayerOriginLink className="global-player__link">
-                      {playingFrom}
-                    </PlayerOriginLink>
-                  </p>
-                ) : null}
-              </section>
-            ) : null}
-            <UpNextQueue />
-          </div>
-        )}
+        <PlayerRailTabPanel
+          view={view}
+          currentTrack={currentTrack}
+          playingFrom={playingFrom}
+          onSelectView={rail.setView}
+          onManageFriends={() => setManagingFriends(true)}
+        />
       </div>
       <FriendsDialog open={managingFriends} onClose={() => setManagingFriends(false)} />
     </aside>
   );
 });
+
+function PlayerRailTabPanel({
+  view,
+  currentTrack,
+  playingFrom,
+  onSelectView,
+  onManageFriends,
+}: {
+  view: PlayerPanelView;
+  currentTrack: ReturnType<typeof useAudioQueue>["currentTrack"];
+  playingFrom?: string | null;
+  onSelectView: (view: PlayerPanelView) => void;
+  onManageFriends: () => void;
+}) {
+  if (view === "now") {
+    return currentTrack ? (
+      <PlayerNowPlaying
+        key={currentTrack.entryId}
+        track={currentTrack}
+        onSelectView={onSelectView}
+      />
+    ) : (
+      <div className="player-queue__body">
+        <p className="player-queue__empty">Nothing playing</p>
+      </div>
+    );
+  }
+  if (view === "friends") {
+    return <PlayerFriends variant="panel" onManage={onManageFriends} />;
+  }
+  if (view === "lyrics") {
+    return currentTrack ? (
+      <PlayerLyrics key={currentTrack.entryId} track={currentTrack} variant="panel" />
+    ) : (
+      <div className="player-queue__body">
+        <p className="player-queue__empty">Nothing playing</p>
+      </div>
+    );
+  }
+  return (
+    <div className="player-queue__body">
+      {currentTrack ? (
+        <section className="player-queue__section" aria-label="Now playing">
+          <h3 className="player-queue__heading">Now playing</h3>
+          <div className="player-queue__now">
+            <QueueArt src={currentTrack.artwork} />
+            <span className="player-queue__copy">
+              <span className="player-queue__name">
+                <PlayerOriginLink className="global-player__link">
+                  {currentTrack.title}
+                </PlayerOriginLink>
+              </span>
+              {currentTrack.artist ? (
+                <span className="player-queue__artist">{currentTrack.artist}</span>
+              ) : null}
+            </span>
+          </div>
+          {playingFrom ? (
+            <p className="player-queue__source">
+              Playing from{" "}
+              <PlayerOriginLink className="global-player__link">{playingFrom}</PlayerOriginLink>
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+      <UpNextQueue />
+    </div>
+  );
+}

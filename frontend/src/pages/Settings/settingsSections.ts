@@ -98,6 +98,10 @@ type SettingsSearchEntry =
 const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEntry>> = {
   profile: {
     "Aurral account": "aurral.org link unlink handle community publish friends",
+    Billing: {
+      item: "aurral-account",
+      keywords: "aurral.org polar subscription plan invoice cancel trial connect servers",
+    },
     "Security & access": "API key X-Api-Key api_key token copy rotate",
     Password: { item: "password", keywords: "change current new confirm local" },
     "Sign-in methods": {
@@ -264,7 +268,9 @@ export function searchSettings(query: string, context: SettingsSearchContext) {
       (!item.when || context[item.when]) &&
       matches(item.searchText),
   );
-  const rank = (item: SettingsSearchResult) =>
-    !matches(item.labelText) ? 2 : item.label === item.section.label ? 0 : 1;
+  const rank = (item: SettingsSearchResult) => {
+    if (!matches(item.labelText)) return 2;
+    return item.label === item.section.label ? 0 : 1;
+  };
   return hits.sort((a, b) => rank(a) - rank(b));
 }

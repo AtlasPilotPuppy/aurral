@@ -172,6 +172,7 @@ test("Aurral writes library album state, queues missing tracks, and refuses an a
 
   try {
     const artist = await libraryManager.addArtist(artistMbid, "Aurral Artist");
+    assert.ok(!("error" in artist), JSON.stringify(artist));
     assert.equal(artist.managed, true);
     assert.ok(managementStore.getLibraryManagementEntry("artist", artist.id));
 
@@ -240,32 +241,27 @@ test("Aurral writes library album state, queues missing tracks, and refuses an a
     });
     assert.equal(scan.filesIndexed, 1);
     assert.throws(() => joinUnderRoot(aurralRoot, "../outside"), /inside the configured root/);
-    const scannedAlbum = await libraryManager.addAlbum(
-      requireFixture(artist.id),
-      albumMbid,
-      "Aurral Album",
-    );
+    const scannedAlbum = await libraryManager.addAlbum(artist.id, albumMbid, "Aurral Album");
+    assert.ok(!("error" in scannedAlbum), JSON.stringify(scannedAlbum));
     assert.deepEqual(scannedAlbum.sources, ["aurral"]);
-    assert.equal(requireFixture(scannedAlbum.statistics).trackFileCount, 1);
+    assert.equal(scannedAlbum.statistics.trackFileCount, 1);
     assert.equal(path.relative(aurralRoot, mediaPath).startsWith(".."), false);
 
     assert.equal((await libraryManager.getArtist(artistMbid))!.managed, true);
     assert.equal((await libraryManager.getAlbums(artist.id)).length, 1);
-    assert.equal(
-      (await libraryManager.getAlbumById(requireFixture(scannedAlbum.id)))!.managed,
-      true,
-    );
-    assert.equal((await libraryManager.getTracks(requireFixture(scannedAlbum.id))).length, 2);
+    assert.equal((await libraryManager.getAlbumById(scannedAlbum.id))!.managed, true);
+    assert.equal((await libraryManager.getTracks(scannedAlbum.id)).length, 2);
 
     const recovered = await libraryManager.addAlbum(
-      requireFixture(artist.id),
+      artist.id,
       incompleteAlbumMbid,
       "Incomplete Album",
       {},
     );
+    assert.ok(!("error" in recovered), JSON.stringify(recovered));
     assert.equal(recovered.status, "queued");
-    assert.equal(requireFixture(recovered.jobIds).length, 1);
-    assert.equal(getJob(requireFixture(recovered.jobIds)[0]).trackMbid, incompleteTrackMbid);
+    assert.equal(recovered.jobIds.length, 1);
+    assert.equal(getJob(recovered.jobIds[0]).trackMbid, incompleteTrackMbid);
     assert.equal(musicbrainzRequests, 1);
 
     downloadTracker.clearAll();
@@ -333,34 +329,29 @@ test("Aurral writes library album state, queues missing tracks, and refuses an a
       entityId: partialAlbum.id,
     });
 
-    const partial = await libraryManager.addAlbum(
-      requireFixture(artist.id),
-      partialMbid,
-      "Partial Album",
-    );
+    const partial = await libraryManager.addAlbum(artist.id, partialMbid, "Partial Album");
+    assert.ok(!("error" in partial), JSON.stringify(partial));
     assert.deepEqual(partial.sources, ["aurral", "readonly"]);
-    assert.equal(requireFixture(partial.statistics).trackFileCount, 2);
-    assert.equal(requireFixture(partial.jobIds).length, 1);
-    assert.equal(requireFixture(partial.jobIds)[0], staleJobId);
-    assert.equal(getJob(requireFixture(partial.jobIds)[0]).trackMbid, partialTracks[2]);
+    assert.equal(partial.statistics.trackFileCount, 2);
+    assert.equal(partial.jobIds.length, 1);
+    assert.equal(partial.jobIds[0], staleJobId);
+    assert.equal(getJob(partial.jobIds[0]).trackMbid, partialTracks[2]);
     assert.equal(getJob(staleJobId).status, "pending");
     const restartedTracker = new trackerModule.DownloadTracker();
     assert.equal(restartedTracker.getJob(staleJobId)!.status, "pending");
 
     downloadTracker.setFailed(staleJobId, "Aurral write failed");
-    const retried = await libraryManager.addAlbum(
-      requireFixture(artist.id),
-      partialMbid,
-      "Partial Album",
-    );
+    const retried = await libraryManager.addAlbum(artist.id, partialMbid, "Partial Album");
+    assert.ok(!("error" in retried), JSON.stringify(retried));
     assert.deepEqual(retried.jobIds, [staleJobId]);
     assert.equal(getJob(staleJobId).status, "pending");
 
     const ambiguous = await libraryManager.addAlbum(
-      requireFixture(artist.id),
+      artist.id,
       ambiguousAlbumMbid,
       "Ambiguous Album",
     );
+    assert.ok("error" in ambiguous);
     assert.equal(ambiguous.statusCode, 422);
     assert.equal(ambiguous.code, "ambiguous_identity");
     assert.equal(
@@ -458,9 +449,11 @@ test("an album asked for before its release lists MusicBrainz's final tracks onc
 
   try {
     const artist = await libraryManager.addArtist(earlyArtist, "Early Artist");
-    const artistId = requireFixture(artist.id);
+    assert.ok(!("error" in artist), JSON.stringify(artist));
+    const artistId = artist.id;
     const added = await libraryManager.addAlbum(artistId, earlyAlbum, "Early Album");
-    const albumId = Number(requireFixture(added.id));
+    assert.ok(!("error" in added), JSON.stringify(added));
+    const albumId = Number(added.id);
     const row = requireFixture(
       db
         .prepare<[number], { metadata_json: string }>(
@@ -496,6 +489,7 @@ test("an album asked for before its release lists MusicBrainz's final tracks onc
     const readsBefore = albumReads;
 
     const readded = await libraryManager.addAlbum(artistId, earlyAlbum, "Early Album");
+    assert.ok(!("error" in readded), JSON.stringify(readded));
     assert.equal(albumReads, readsBefore + 1);
     assert.deepEqual(albumTracks(albumId), [
       [1, first, "Track 1"],
@@ -512,7 +506,7 @@ test("an album asked for before its release lists MusicBrainz's final tracks onc
         .all(albumId),
       [first, second, replaced],
     );
-    assert.ok(requireFixture(readded.jobIds).some((id) => getJob(id).trackName === "Track 2"));
+    assert.ok(readded.jobIds.some((id) => getJob(id).trackName === "Track 2"));
 
     await libraryManager.addAlbum(artistId, earlyAlbum, "Early Album");
     assert.equal(albumReads, readsBefore + 1);
@@ -581,6 +575,7 @@ test("an album asked for from an artist page that lists it beside a collaborator
   downloadWorker.start = async () => {};
   try {
     const artist = await libraryManager.addArtist(artistMbid, "Aurral Artist");
+    assert.ok(!("error" in artist), JSON.stringify(artist));
     const user = { id: 1, username: "test", role: "user", permissions: { addArtist: true } };
 
     const added = await libraryManager.addAlbum(
@@ -589,11 +584,11 @@ test("an album asked for from an artist page that lists it beside a collaborator
       "Collab Album",
       { user },
     );
-    assert.equal(added.error, undefined);
+    assert.ok(!("error" in added), JSON.stringify(added));
     assert.equal(added.artistMbid, creditedMbid);
     assert.equal(added.artistName, "Credited Artist");
     const holder = libraryManager.getArtist(creditedMbid);
-    assert.ok(holder);
+    assert.ok(holder && !("error" in holder));
     assert.notEqual(
       managementStore.getLibraryManagementEntry("artist", holder.id)?.monitorMode,
       "all",
@@ -606,7 +601,7 @@ test("an album asked for from an artist page that lists it beside a collaborator
       "Collab Album",
       { user },
     );
-    assert.equal(again.error, undefined);
+    assert.ok(!("error" in again), JSON.stringify(again));
     assert.equal(again.id, added.id);
 
     // A user who may not add artists is not given one.
@@ -618,8 +613,77 @@ test("an album asked for from an artist page that lists it beside a collaborator
         user: { id: 2, username: "limited", role: "user", permissions: {} },
       },
     );
+    assert.ok("error" in denied);
     assert.equal(denied.statusCode, 403);
     assert.equal(libraryManager.getArtist(otherCreditedMbid), null);
+  } finally {
+    downloadWorker.start = originalWorkerStart;
+    dbOps.updateSettings(originalSettings);
+    clearMetadataProviderCaches();
+    await server.close();
+  }
+});
+
+// Found while porting the test above onto upstream's refactored library code: an album the Library files under one artist, whose track list is
+// incomplete and which the provider credits to another, was sent to the credited artist, refiled from there to its owner, and sent again.
+test("an album the Library files under an artist is not handed back and forth with the artist the provider credits it to", async () => {
+  const creditedMbid = "c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1";
+  const loopAlbum = "d1d1d1d1-d1d1-41d1-81d1-d1d1d1d1d1d1";
+  let creditedTo = artistMbid;
+  const server = await createMockHttpServer((request, response) => {
+    const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    const credited = creditedTo === artistMbid ? "Aurral Artist" : "Credited Artist";
+    const bodies: Record<string, unknown> = {
+      [`/v1/artist/${artistMbid}`]: { id: artistMbid, name: "Aurral Artist" },
+      [`/v1/artist/${creditedMbid}`]: { id: creditedMbid, name: "Credited Artist" },
+      [`/v1/album/${loopAlbum}`]: {
+        ...metadataAlbum(loopAlbum, trackMbids, "Loop Album"),
+        artistId: creditedTo,
+        artists: [{ id: creditedTo, name: credited }],
+      },
+    };
+    if (bodies[pathname]) return void response.end(JSON.stringify(bodies[pathname]));
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  const originalSettings = dbOps.getSettings();
+  const originalWorkerStart = downloadWorker.start;
+  dbOps.updateSettings({
+    ...originalSettings,
+    integrations: {
+      ...originalSettings.integrations,
+      slskd: { enabled: true, url: "http://127.0.0.1:9", apiKey: "test-key" },
+      metadata: { ...originalSettings.integrations?.metadata, baseUrl: server.url },
+    },
+  });
+  const { clearMetadataProviderCaches } =
+    await import("../../backend/services/providers/metadataProvider.ts");
+  clearMetadataProviderCaches();
+  downloadWorker.start = async () => {};
+  try {
+    const artist = await libraryManager.addArtist(artistMbid, "Aurral Artist");
+    assert.ok(!("error" in artist), JSON.stringify(artist));
+    const user = { id: 1, username: "test", role: "user", permissions: { addArtist: true } };
+    const added = await libraryManager.addAlbum(artist.id, loopAlbum, "Loop Album", { user });
+    assert.ok(!("error" in added), JSON.stringify(added));
+
+    // The album is the artist's, with a track list that is not complete, and the provider now credits it to someone else.
+    db.prepare(
+      `UPDATE library_albums SET metadata_json = json_set(metadata_json, '$.trackListComplete', json('false'))
+       WHERE lower(mbid) = ? OR lower(release_group_mbid) = ?`,
+    ).run(loopAlbum, loopAlbum);
+    creditedTo = creditedMbid;
+    clearMetadataProviderCaches();
+
+    const again = await libraryManager.addAlbum(artist.id, loopAlbum, "Loop Album", { user });
+    assert.ok(!("error" in again), JSON.stringify(again));
+    assert.equal(again.id, added.id);
+    assert.equal(
+      libraryManager.getArtist(creditedMbid),
+      null,
+      "no artist is created to hold an album that has a home",
+    );
   } finally {
     downloadWorker.start = originalWorkerStart;
     dbOps.updateSettings(originalSettings);

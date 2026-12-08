@@ -1,10 +1,10 @@
 import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import {
+  decideRecording,
   MATCH_POLICY,
   bestArtistSimilarity,
   parseListingTitle,
-  decideRecording,
   verifyDownloadedRecording,
 } from "../../backend/services/trackMatching/nativeMatcher.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
@@ -170,19 +170,30 @@ test("a track imported from a YouTube video accepts that video under any title a
 
 test("oversized provider titles are not scored or selected", () => {
   const title = "Song ".repeat(110);
-  const result = decideRecording({ title, artists: ["The Band"], durationMs: 180000 }, [
+  const result = decideRecording(
     {
       title,
       artists: ["The Band"],
       durationMs: 180000,
     },
-  ]);
+    [
+      {
+        title,
+        artists: ["The Band"],
+        durationMs: 180000,
+      },
+    ],
+  );
   assert.equal(result.decision, "skip");
 });
 
 test("an artist alias can corroborate a recording without changing its title", () => {
   const result = decideRecording(
-    { ...request, artists: ["Unknown Credit"], artistAliases: ["Sigur Ros"] },
+    {
+      ...request,
+      artists: ["Unknown Credit"],
+      artistAliases: ["Sigur Ros"],
+    },
     [
       {
         title: "Hoppipolla",
@@ -206,7 +217,9 @@ test("listing titles parse common album file layouts without changing song subti
     ["Lost Horizons (01).flac", "Lost Horizons"],
     ["06.flac", null],
   ];
-  for (const [path, title] of examples) assert.equal(parseListingTitle(path).title, title);
+  for (const [path, title] of examples) {
+    assert.equal(parseListingTitle(path).title, title);
+  }
   assert.equal(parseListingTitle("1-02 Song.flac").trackNumber, 2);
   for (const [path, trackNumber] of [
     ["Track 01.flac", 1],
@@ -232,8 +245,9 @@ test("listing titles parse common album file layouts without changing song subti
     ["Album (2LP)/LP 2/01 Song.flac", 2],
     ["Album (3LP)/LP2/D6. Song.mp3", 2],
     ["Album (2LP)/LP 2 - Side C/01 Song.flac", 2],
-  ] satisfies [unknown, unknown][])
+  ] satisfies [unknown, unknown][]) {
     assert.equal(parseListingTitle(path).discNumber, discNumber, path);
+  }
   for (const [path, album, discNumber] of [
     ["Ratatat/LP4 [FLAC]/01 Bilar.flac", "LP4", undefined],
     ["Liam Payne/LP1 (2019)/01 Strip That Down.flac", "LP1", undefined],
@@ -241,8 +255,9 @@ test("listing titles parse common album file layouts without changing song subti
     ["Album (2LP)/LP 2/01 Song.flac", "Album", 2],
     ["Album/CD2/01 Song.flac", "Album", 2],
     ["Ratatat/LP4 - Other Album/01 Bilar.flac", "LP4", 4],
-  ] satisfies [unknown, unknown, unknown][])
+  ] satisfies [unknown, unknown, unknown][]) {
     assert.equal(parseListingTitle(path, { album }).discNumber, discNumber, `${path} on ${album}`);
+  }
 });
 
 test("known recording, variant, and duration contradictions cannot be rescued by title", () => {
@@ -253,7 +268,11 @@ test("known recording, variant, and duration contradictions cannot be rescued by
       durationMs: 275000,
       recordingMbid: "d0941e68-da8f-4815-8ff8-6a61fc59f7c5",
     },
-    { title: "Hoppipolla (Live)", artists: ["Sigur Ros"], durationMs: 275000 },
+    {
+      title: "Hoppipolla (Live)",
+      artists: ["Sigur Ros"],
+      durationMs: 275000,
+    },
     { title: "Hoppipolla", artists: ["Sigur Ros"], durationMs: 320000 },
   ]) {
     const result = decideRecording(request, [candidate]);
@@ -282,18 +301,28 @@ test("a version named at the end of a title is another recording", () => {
 });
 
 test("matching live versions compare the song core while retaining variant identity", () => {
-  const result = decideRecording({ ...request, title: "Hoppipolla (Live at Wembley)" }, [
+  const result = decideRecording(
     {
-      title: "Hoppipolla (Live)",
-      artists: ["Sigur Ros"],
-      durationMs: 275000,
+      ...request,
+      title: "Hoppipolla (Live at Wembley)",
     },
-  ]);
+    [
+      {
+        title: "Hoppipolla (Live)",
+        artists: ["Sigur Ros"],
+        durationMs: 275000,
+      },
+    ],
+  );
   assert.equal(result.decision, "selectable");
 });
 
 test("a version the request's album or title names is no contradiction, and one it does not name is", () => {
-  const liveAlbum = { ...request, title: "Hoppipolla", albumName: "Live at Wembley" };
+  const liveAlbum = {
+    ...request,
+    title: "Hoppipolla",
+    albumName: "Live at Wembley",
+  };
   assert.equal(
     decideRecording(liveAlbum, [
       {
@@ -350,8 +379,18 @@ test("missing evidence is not counted as agreement", () => {
 
 test("equal distinct candidates abstain in stable input order", () => {
   const candidates = [
-    { key: "a", title: "Hoppipolla", artists: ["Sigur Ros"], durationMs: 275000 },
-    { key: "b", title: "Hoppipolla", artists: ["Sigur Ros"], durationMs: 275000 },
+    {
+      key: "a",
+      title: "Hoppipolla",
+      artists: ["Sigur Ros"],
+      durationMs: 275000,
+    },
+    {
+      key: "b",
+      title: "Hoppipolla",
+      artists: ["Sigur Ros"],
+      durationMs: 275000,
+    },
   ];
   const result = decideRecording(request, candidates);
   assert.equal(result.decision, "uncertain");
@@ -391,7 +430,11 @@ test("post-download verification reads versions from the title, file name, album
     durationMs: 200000,
     albumName: "Album",
   };
-  const file = { title: "Apology (Acoustic)", artists: ["The Band"], durationMs: 200000 };
+  const file = {
+    title: "Apology (Acoustic)",
+    artists: ["The Band"],
+    durationMs: 200000,
+  };
   assert.equal(
     verifyDownloadedRecording(acoustic, {
       ...file,
@@ -411,8 +454,21 @@ test("post-download verification reads versions from the title, file name, album
   const plain = { ...acoustic, title: "Apology" };
   const offered = { ...file, title: "Apology" };
   for (const [observed, variant] of [
-    [{ ...offered, path: "/staging/The Band/Album (Acoustic)/15 Apology.flac" }, "acoustic"],
-    [{ ...offered, filename: "15 Apology (Live).flac", fileNameTitle: "Apology (Live)" }, "live"],
+    [
+      {
+        ...offered,
+        path: "/staging/The Band/Album (Acoustic)/15 Apology.flac",
+      },
+      "acoustic",
+    ],
+    [
+      {
+        ...offered,
+        filename: "15 Apology (Live).flac",
+        fileNameTitle: "Apology (Live)",
+      },
+      "live",
+    ],
   ] satisfies [unknown, unknown][]) {
     const result = verifyDownloadedRecording(plain, observed);
     assert.equal(result.decision, "no_match", JSON.stringify(observed));
@@ -488,18 +544,33 @@ test("a title written only in emoji is verified by the same emoji and no other",
     albumTrackTitles: ["Opener", "Second", "👋", "Fourth", "🌈"],
   };
   assert.equal(
-    verifyDownloadedRecording(onAlbum, { ...onAlbum, album: "Moon", trackNumber: 5 }).decision,
+    verifyDownloadedRecording(onAlbum, {
+      ...onAlbum,
+      album: "Moon",
+      trackNumber: 5,
+    }).decision,
     "no_match",
   );
 });
 
 test("a Various Artists credit on the request neither conflicts with nor confirms an artist", () => {
-  const wanted = { title: "Hooked on a Feeling", artists: ["Various Artists"], durationMs: 173000 };
-  const file = { title: "Hooked on a Feeling", artists: ["Blue Swede"], durationMs: 173000 };
+  const wanted = {
+    title: "Hooked on a Feeling",
+    artists: ["Various Artists"],
+    durationMs: 173000,
+  };
+  const file = {
+    title: "Hooked on a Feeling",
+    artists: ["Blue Swede"],
+    durationMs: 173000,
+  };
   assert.notEqual(verifyDownloadedRecording(wanted, file).decision, "no_match");
   assert.equal(
     verifyDownloadedRecording(
-      { ...wanted, recordingMbid: "e2862b5d-6c43-4368-8af6-4aadec5cb2ff" },
+      {
+        ...wanted,
+        recordingMbid: "e2862b5d-6c43-4368-8af6-4aadec5cb2ff",
+      },
       { ...file, recordingMbid: "e2862b5d-6c43-4368-8af6-4aadec5cb2ff" },
     ).decision,
     "matched",
@@ -545,4 +616,48 @@ test("an honorific before an artist's name does not make another artist", () => 
       `${wanted} / ${offered}`,
     );
   }
+});
+
+test("an artist written only in symbols or emoji is verified by the same symbols and no other", () => {
+  for (const [expected, offered, decision] of [
+    ["⛧⛧", "⛧⛧", "matched"],
+    ["◯△▢", "◯△▢", "matched"],
+    ["(((((☁)))))", "☁", "matched"],
+    ["🐳🐰🐮", "🐳🐰🐮", "matched"],
+    ["⛧⛧", "◯△▢", "no_match"],
+    ["🐳🐰🐮", "🌳", "no_match"],
+  ]) {
+    const wanted = {
+      title: "Song",
+      artists: [expected],
+      durationMs: 200000,
+    };
+    const candidate = { ...wanted, artists: [offered] };
+    assert.equal(
+      verifyDownloadedRecording(wanted, candidate).decision,
+      decision,
+      `${expected}/${offered}`,
+    );
+    assert.equal(
+      decideRecording(wanted, [candidate]).decision,
+      decision === "matched" ? "selectable" : "skip",
+      `${expected}/${offered}`,
+    );
+  }
+});
+
+test("a punctuation-only artist neither conflicts with nor confirms an artist", () => {
+  const wanted = { title: "Song", artists: ["-_-"], durationMs: 200000 };
+  const file = { title: "Song", artists: ["Some Tag"], durationMs: 200000 };
+  const recordingMbid = "e2862b5d-6c43-4368-8af6-4aadec5cb2ff";
+  assert.notEqual(verifyDownloadedRecording(wanted, file).decision, "no_match");
+  assert.equal(
+    verifyDownloadedRecording({ ...wanted, recordingMbid }, { ...file, recordingMbid }).decision,
+    "matched",
+  );
+  assert.equal(decideRecording(wanted, [file]).decision, "uncertain");
+  assert.equal(
+    decideRecording({ ...wanted, recordingMbid }, [{ ...file, recordingMbid }]).decision,
+    "selectable",
+  );
 });

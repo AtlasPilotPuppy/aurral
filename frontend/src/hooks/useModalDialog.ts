@@ -88,7 +88,7 @@ function isolateDialogBackground(dialog: HTMLElement) {
   const isolated: InertableElement[] = [];
   let branch = dialog;
 
-  while (branch?.parentElement && branch.parentElement !== document.body) {
+  while (branch.parentElement && branch.parentElement !== document.body) {
     const parent = branch.parentElement;
     for (const sibling of parent.children) {
       if (sibling === branch || sibling.contains(dialog)) continue;
@@ -98,7 +98,7 @@ function isolateDialogBackground(dialog: HTMLElement) {
     branch = parent;
   }
 
-  if (branch?.parentElement === document.body) {
+  if (branch.parentElement === document.body) {
     for (const sibling of document.body.children) {
       if (sibling === branch || sibling.contains(dialog)) continue;
       isolateElement(sibling);
@@ -118,6 +118,26 @@ interface ModalDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
+function trapFocusInDialog(dialog: HTMLElement, event: KeyboardEvent) {
+  const focusable = getFocusableElements(dialog);
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  if (!first || !last) {
+    event.preventDefault();
+    dialog.focus({ preventScroll: true });
+    return;
+  }
+  const activeElement = document.activeElement;
+  const outside = !dialog.contains(activeElement);
+  if (event.shiftKey && (activeElement === first || outside)) {
+    event.preventDefault();
+    last.focus({ preventScroll: true });
+  } else if (!event.shiftKey && (activeElement === last || outside)) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
+
 export function useModalDialog({
   open,
   onClose,
@@ -129,8 +149,10 @@ export function useModalDialog({
   const onCloseRef = useRef(onClose);
   const closeDisabledRef = useRef(closeDisabled);
 
-  onCloseRef.current = onClose;
-  closeDisabledRef.current = closeDisabled;
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    closeDisabledRef.current = closeDisabled;
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -162,24 +184,7 @@ export function useModalDialog({
         return;
       }
 
-      if (event.key !== "Tab") return;
-      const focusable = getFocusableElements(dialog);
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (!first || !last) {
-        event.preventDefault();
-        dialog.focus({ preventScroll: true });
-        return;
-      }
-
-      const activeElement = document.activeElement;
-      if (event.shiftKey && (activeElement === first || !dialog.contains(activeElement))) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!event.shiftKey && (activeElement === last || !dialog.contains(activeElement))) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
+      if (event.key === "Tab") trapFocusInDialog(dialog, event);
     };
 
     document.addEventListener("keydown", handleKeyDown);

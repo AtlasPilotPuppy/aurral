@@ -384,7 +384,7 @@ test("linking to an MBID already in the library merges the albums into that arti
     db
       .prepare<unknown[], { artist_id: number }>(
         "SELECT artist_id FROM library_albums WHERE id = ?",
-      )!
+      )
       .get(duplicate.album.id)!.artist_id,
     existing.artist.id,
   );
@@ -412,7 +412,7 @@ test("removing an MBID never merges two artists that share a name", async () => 
     db
       .prepare<unknown[], { artist_id: number }>(
         "SELECT artist_id FROM library_albums WHERE id = ?",
-      )!
+      )
       .get(tagged.album.id)!.artist_id,
     tagged.artist.id,
   );
@@ -420,18 +420,20 @@ test("removing an MBID never merges two artists that share a name", async () => 
 
 test("clearing a wrong automatic match keeps the artist unmatched on later scans", async () => {
   const { artist } = createArtist("Wrongly Matched");
-  await indexService.scanConfiguredLibrary({
+  const matching = await indexService.scanConfiguredLibrary({
     musicRoot,
     includeReadOnly: false,
   });
   assert.equal(artistRow(artist.id).mbid, MATCHED_BY_NAME_MBID);
+  assert.equal(matching.metadataResolved, true);
 
   const response = await updateMbid(artist.id, null);
-  await indexService.scanConfiguredLibrary({
+  const later = await indexService.scanConfiguredLibrary({
     musicRoot,
     includeReadOnly: false,
   });
 
+  assert.equal(later.metadataResolved, false);
   assert.equal(response.status, 200);
   assert.equal(artistRow(artist.id).mbid, null);
 });

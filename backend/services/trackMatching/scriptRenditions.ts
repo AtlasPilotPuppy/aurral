@@ -29,8 +29,13 @@ function splitScripts(part: string) {
     }
     if (hasLatin) latin.push(...pending.splice(0), latinWord);
     if (hasOther) other.push(...pending.splice(0), otherWord);
-    last = hasLatin && !hasOther ? latin : hasOther && !hasLatin ? other : null;
-    if (last === null) pending = [];
+    // A word in both scripts belongs to neither run, so the words that follow wait for one that does.
+    if (hasLatin === hasOther) {
+      last = null;
+      pending = [];
+    } else {
+      last = hasLatin ? latin : other;
+    }
   }
   return { latin: tidyRendition(latin.join(" ")), other: tidyRendition(other.join(" ")) };
 }

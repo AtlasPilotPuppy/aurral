@@ -2,7 +2,6 @@ import { getRequestListener } from "@hono/node-server";
 import { create as contentDisposition } from "content-disposition";
 import { Hono, type Context } from "hono";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { asAppError } from "../../../lib/errors.ts";
 import { userOps } from "../../db/helpers/index.ts";
@@ -39,21 +38,25 @@ type ZipPlan = Awaited<ReturnType<typeof planZip>>;
 const notFound = (c: Context<AppEnv>) =>
   c.json({ error: "not_found", message: "This link has expired or was stopped." }, 404);
 
+function isShareOwnerAllowed(link: LiveShareLink) {
+  const owner = userOps.getUserById(link.userId);
+  if (owner?.status !== "active") return false;
+  if (link.kind !== "playlist") return true;
+  return Boolean(flowPlaylistConfig.getStaticPlaylistForUser(owner, link.targetRef));
+}
+
 function loadShare(token: string) {
   const link = getLiveShareLink(token);
-  const owner = link ? userOps.getUserById(link.userId) : null;
-  const allowed =
-    owner?.status === "active" &&
-    (link?.kind !== "playlist" ||
-      !!flowPlaylistConfig.getStaticPlaylistForUser(owner, link.targetRef));
-  const target = link && allowed ? resolveShareTarget(link) : null;
-  if (target && link?.manifest) {
+  if (!link || !isShareOwnerAllowed(link)) return null;
+  const target = resolveShareTarget(link);
+  if (!target) return null;
+  if (link.manifest) {
     const paths = new Set(link.manifest.tracks.map((track) => track.path));
     target.tracks = target.tracks.filter((track) =>
       paths.has(`tracks/${track.albumId}/${track.trackId}`),
     );
   }
-  return link && target?.tracks.length ? { link, target } : null;
+  return target.tracks.length ? { link, target } : null;
 }
 
 const findTrack = (target: ResolvedShareTarget, albumId: string, trackId: string) =>
@@ -272,12 +275,17 @@ async function applySchedule() {
   if (count > 0 || activePeerShares > 0) {
     if (!server) {
       server = await listen();
-      logger.info(
-        "share",
-        `Share listener running on 127.0.0.1:${(server.address() as AddressInfo).port}`,
-      );
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Share listener did not bind to a TCP port");
+      }
+      logger.info("share", `Share listener running on 127.0.0.1:${address.port}`);
     }
-    startShareTunnel((server.address() as AddressInfo).port);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Share listener does not have a bound TCP port");
+    }
+    startShareTunnel(address.port);
   } else if (server) {
     const current = server;
     server = null;

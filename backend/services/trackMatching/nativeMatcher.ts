@@ -116,7 +116,32 @@ export function titleMatchText(title: string | null | undefined) {
 
 function listingDisc(segments: string[], encoded: number | null, album: string | null | undefined) {
   const disc = encoded ?? discFolderNumber(segments.at(-2), { album });
-  return Number.isInteger(disc) && disc! > 0 ? { discNumber: disc } : {};
+  return typeof disc === "number" && Number.isInteger(disc) && disc > 0 ? { discNumber: disc } : {};
+}
+
+const LISTING_TITLE_PATTERNS = [
+  /^(\d{1,2})-(\d{1,3})(?:\s*[-.]\s*|\s+)(.+)$/u,
+  /^.+?\s+-\s+CD(\d{1,2})\s+-\s+(\d{1,3})\s+(.+)$/iu,
+  /^\[(\d{1,2})\.(\d{1,3})\]\s*(.+)$/u,
+  /^.+?\s+-\s+(\d{1,3})\s+-\s+(.+)$/u,
+  /^(\d{1,3})[. -]+(.+)$/u,
+  /^(.+?)\s+\((\d{1,3})\)$/u,
+];
+
+function matchListingTitlePattern(base: string) {
+  for (const [index, pattern] of LISTING_TITLE_PATTERNS.entries()) {
+    const match = pattern.exec(base);
+    if (!match) continue;
+    const title = (index === 5 ? match[1] : match.at(-1)) ?? "";
+    const rawTrackNumber = index < 3 || index === 5 ? match[2] : match[1];
+    const trackNumber = Number(rawTrackNumber);
+    return {
+      title: title.trim(),
+      trackNumber: Number.isFinite(trackNumber) ? trackNumber : null,
+      discNumber: index < 3 ? Number(match[1]) : null,
+    };
+  }
+  return null;
 }
 
 // The album, when known, keeps a folder named for it from reading as a disc.
@@ -125,39 +150,35 @@ export function parseListingTitle(
   { album = null }: { album?: string | null } = {},
 ) {
   const segments = String(path || "").split(/[\\/]/);
-  const base = segments
-    .at(-1)!
-    .replace(/\.[^.]+$/, "")
-    .trim();
-  if (/^\d{1,3}$/u.test(base))
-    return { title: null, trackNumber: Number(base), ...listingDisc(segments, null, album) };
+  const base = (segments.at(-1) ?? "").replace(/\.[^.]+$/, "").trim();
+  if (/^\d{1,3}$/u.test(base)) {
+    return {
+      title: null,
+      trackNumber: Number(base),
+      ...listingDisc(segments, null, album),
+    };
+  }
   const placeholder = /^(?:audio\s*)?track\s*(\d{1,3})$/iu.exec(base);
-  if (placeholder)
+  if (placeholder) {
     return {
       title: base,
       trackNumber: Number(placeholder[1]),
       ...listingDisc(segments, null, album),
     };
-  const patterns = [
-    /^(\d{1,2})-(\d{1,3})(?:\s*[-.]\s*|\s+)(.+)$/u,
-    /^.+?\s+-\s+CD(\d{1,2})\s+-\s+(\d{1,3})\s+(.+)$/iu,
-    /^\[(\d{1,2})\.(\d{1,3})\]\s*(.+)$/u,
-    /^.+?\s+-\s+(\d{1,3})\s+-\s+(.+)$/u,
-    /^(\d{1,3})[. -]+(.+)$/u,
-    /^(.+?)\s+\((\d{1,3})\)$/u,
-  ];
-  for (const [index, pattern] of patterns.entries()) {
-    const match = pattern.exec(base);
-    if (!match) continue;
-    const title = (index === 5 ? match[1] : match.at(-1)) ?? "";
-    const trackNumber = Number(index < 3 ? match[2] : index === 5 ? match[2] : match[1]);
+  }
+  const matched = matchListingTitlePattern(base);
+  if (matched) {
     return {
-      title: title.trim(),
-      trackNumber: Number.isFinite(trackNumber) ? trackNumber : null,
-      ...listingDisc(segments, index < 3 ? Number(match[1]) : null, album),
+      title: matched.title,
+      trackNumber: matched.trackNumber,
+      ...listingDisc(segments, matched.discNumber, album),
     };
   }
-  return { title: base, trackNumber: null, ...listingDisc(segments, null, album) };
+  return {
+    title: base,
+    trackNumber: null,
+    ...listingDisc(segments, null, album),
+  };
 }
 
 // Similarity of two normalized texts, from 0 to 1.
@@ -228,30 +249,36 @@ function creditedArtists(credit: string | null | undefined) {
 type ArtistCredit = ReturnType<typeof creditedArtists>;
 
 function artistKey(name: string | null | undefined) {
-  return withoutHonorifics(
-    normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, ""),
+  return (
+    withoutHonorifics(
+      normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, ""),
+    ) || symbolText(name)
   );
 }
 
 function artistKeys(name: string | null | undefined) {
   const key = artistKey(name);
-  return [key, key.replace(/ /g, "")];
+  return key ? [key, key.replace(/ /g, "")] : [];
 }
+
+const keysOf = (names: string[]) => names.map(artistKeys).filter((keys) => keys.length > 0);
+
+const hasArtistKeys = (credit: ArtistCredit) => keysOf(credit.names).length > 0;
 
 // A credit that mixes scripts also stands for its Latin and its other-script
 // parts, but only against a credit in one script. Two credits that both mix
 // scripts ("DJ 田中太郎", "DJ アレックス") name different people when their
 // non-Latin parts differ, so only their whole texts compare.
 function keyedArtistSimilarity(requested: ArtistCredit[], credits: NameList) {
-  const offered = asNames(credits).map(creditedArtists);
+  const offered = asNames(credits).map(creditedArtists).filter(hasArtistKeys);
   if (!requested.length || !offered.length) return null;
   return Math.max(
     0,
     ...requested.flatMap((want) =>
       offered.flatMap((have) => {
         const bridge = !(want.renditions.length && have.renditions.length);
-        const left = (bridge ? [...want.names, ...want.renditions] : want.names).map(artistKeys);
-        const right = (bridge ? [...have.names, ...have.renditions] : have.names).map(artistKeys);
+        const left = keysOf(bridge ? [...want.names, ...want.renditions] : want.names);
+        const right = keysOf(bridge ? [...have.names, ...have.renditions] : have.names);
         return left.flatMap(([a, aJoined]) =>
           right.map(([b, bJoined]) =>
             Math.max(keySimilarity(a, b), keySimilarity(aJoined, bJoined)),
@@ -268,7 +295,8 @@ const requestedArtistKeys = (names: NameList) =>
     .map((name) => {
       const whole = coreArtist(name);
       return { names: [whole], renditions: scriptRenditions(whole).slice(1) };
-    });
+    })
+    .filter(hasArtistKeys);
 
 export function bestArtistSimilarity(requestedNames: NameList, credits: NameList) {
   return keyedArtistSimilarity(requestedArtistKeys(requestedNames), credits);
@@ -377,6 +405,132 @@ function editContradiction(
   );
 }
 
+function readRequestRecordingIds(request: RecordingRequest) {
+  return [request.recordingMbid || request.recording_mbid, ...asNames(request.recordingMbidAliases)]
+    .map(readRecordingMbid)
+    .filter(Boolean);
+}
+
+function evaluateRecordingIdentifiers(
+  request: RecordingRequest,
+  candidate: RecordingCandidate,
+  contradictions: string[],
+) {
+  // MusicBrainz merges duplicate recordings, and files tagged before a merge
+  // carry an ID that the recording keeps as an alias.
+  const requestIds = readRequestRecordingIds(request);
+  const candidateId = readRecordingMbid(candidate.recordingMbid || candidate.recording_mbid) || "";
+  const sameRecording = Boolean(candidateId) && requestIds.includes(candidateId);
+  if (requestIds.length && candidateId && !sameRecording) {
+    contradictions.push("recording-mbid");
+  }
+  // A file whose ISRC the catalogue maps to a requested recording is that
+  // recording. Its title and length may still differ: pressings and taggers
+  // vary both while the recording stays the same.
+  const isrcRecordingId = readRecordingMbid(candidate.isrcRecordingMbid) || "";
+  const sameIsrc = Boolean(isrcRecordingId) && requestIds.includes(isrcRecordingId);
+  // A resolved ISRC that names another recording is as strong a contradiction
+  // as a direct recording ID that does.
+  if (requestIds.length && isrcRecordingId && !sameIsrc) {
+    contradictions.push("isrc-recording-mbid");
+  }
+  return { sameRecording, sameIsrc };
+}
+
+function evaluateRecordingDuration(
+  request: RecordingRequest,
+  candidate: RecordingCandidate,
+  prepared: ReturnType<typeof prepareRecordingRequest>,
+  policy: MatchPolicy,
+  contradictions: string[],
+) {
+  // A track's length on the release, or on another official pressing in the
+  // same running order, since a rip of either is the same recording.
+  const candidateDuration = Number(candidate.durationMs ?? candidate.duration_ms);
+  const gap =
+    prepared.durations.length && Number.isFinite(candidateDuration) && candidateDuration > 0
+      ? Math.min(...prepared.durations.map((length) => Math.abs(length - candidateDuration)))
+      : null;
+  if (gap != null && gap > policy.maxDurationGapMs) {
+    contradictions.push("duration");
+  }
+  if (
+    implausibleBitrateKbps({
+      path: candidate.path || candidate.filename,
+      sizeBytes: candidate.sizeBytes,
+      durationMs: candidateDuration,
+      trackTitle: request.title,
+    }) != null
+  ) {
+    contradictions.push("implausible-file");
+  }
+  return gap;
+}
+
+function recordingScore(params: {
+  title: number;
+  artist: number | null;
+  gap: number | null;
+  policy: MatchPolicy;
+  identified: boolean;
+}) {
+  const { title, artist, gap, policy, identified } = params;
+  return Math.min(
+    1,
+    title * 0.55 +
+      (artist ?? 0) * 0.2 +
+      (gap == null ? 0 : Math.max(0, 1 - gap / policy.maxDurationGapMs)) * 0.25 +
+      (identified ? 0.2 : 0),
+  );
+}
+
+function collectRecordingEvidence(params: {
+  sameRecording: boolean;
+  sameIsrc: boolean;
+  sameVideo: boolean;
+  title: number;
+  artist: number | null;
+  gap: number | null;
+  policy: MatchPolicy;
+}) {
+  const { sameRecording, sameIsrc, sameVideo, title, artist, gap, policy } = params;
+  const evidence: string[] = [];
+  if (sameRecording) evidence.push("recording-mbid");
+  if (sameIsrc) evidence.push("isrc");
+  if (sameVideo) evidence.push("youtube-id");
+  if (title >= policy.minTitleSimilarity) evidence.push("title");
+  if (artist != null && artist >= policy.minArtistSimilarity) {
+    evidence.push("artist");
+  }
+  if (gap != null && gap <= policy.maxDurationGapMs) {
+    evidence.push("duration");
+  }
+  const identified = sameRecording || sameIsrc || sameVideo;
+  return { evidence, score: recordingScore({ title, artist, gap, policy, identified }) };
+}
+
+function collectTitleAndVariantContradictions(
+  request: RecordingRequest,
+  candidate: RecordingCandidate,
+  prepared: ReturnType<typeof prepareRecordingRequest>,
+  labels: Map<string, string[][] | null>,
+  contradictions: string[],
+) {
+  if (titleContradiction(request.title, candidate.title)) {
+    contradictions.push("title");
+  }
+  const offeredTitle = [candidate.versionTitle || candidate.title, candidate.fileNameTitle]
+    .filter(Boolean)
+    .join(" ");
+  const edit = offeredTitle && editContradiction(request.title, offeredTitle);
+  if (edit) contradictions.push(edit);
+  for (const contradiction of variantContradictions(prepared, candidate, labels)) {
+    if (!contradictions.includes(contradiction)) {
+      contradictions.push(contradiction);
+    }
+  }
+}
+
 // `labels` remembers the names read for this request across the candidates
 // of one search or one listing.
 export function compareRecording(
@@ -387,66 +541,27 @@ export function compareRecording(
   labels: Map<string, string[][] | null> = new Map(),
 ) {
   const contradictions: string[] = [];
-  if (titleContradiction(request.title, candidate.title)) contradictions.push("title");
-  // MusicBrainz merges duplicate recordings, and files tagged before a merge
-  // carry an ID that the recording keeps as an alias.
-  const requestIds = [
-    request.recordingMbid || request.recording_mbid,
-    ...asNames(request.recordingMbidAliases),
-  ]
-    .map(readRecordingMbid)
-    .filter(Boolean);
-  const requestId = requestIds[0] || "";
-  const candidateId = readRecordingMbid(candidate.recordingMbid || candidate.recording_mbid) || "";
-  const sameRecording = Boolean(candidateId) && requestIds.includes(candidateId);
-  if (requestId && candidateId && !sameRecording) contradictions.push("recording-mbid");
-  // A file whose ISRC the catalogue maps to a requested recording is that
-  // recording. Its title and length may still differ: pressings and taggers
-  // vary both while the recording stays the same.
-  const isrcRecordingId = readRecordingMbid(candidate.isrcRecordingMbid) || "";
-  const sameIsrc = Boolean(isrcRecordingId) && requestIds.includes(isrcRecordingId);
-  // A resolved ISRC that names another recording is as strong a contradiction
-  // as a direct recording ID that does.
-  if (requestIds.length && isrcRecordingId && !sameIsrc) contradictions.push("isrc-recording-mbid");
-  const offeredTitle = [candidate.versionTitle || candidate.title, candidate.fileNameTitle]
-    .filter(Boolean)
-    .join(" ");
-  const edit = offeredTitle && editContradiction(request.title, offeredTitle);
-  if (edit) contradictions.push(edit);
-  for (const contradiction of variantContradictions(prepared, candidate, labels)) {
-    if (!contradictions.includes(contradiction)) contradictions.push(contradiction);
-  }
-  // A track's length on the release, or on another official pressing in the
-  // same running order, since a rip of either is the same recording.
-  const candidateDuration = Number(candidate.durationMs ?? candidate.duration_ms);
-  const gap =
-    prepared.durations.length && Number.isFinite(candidateDuration) && candidateDuration > 0
-      ? Math.min(...prepared.durations.map((length) => Math.abs(length - candidateDuration)))
-      : null;
-  if (gap != null && gap > policy.maxDurationGapMs) contradictions.push("duration");
-  if (
-    implausibleBitrateKbps({
-      path: candidate.path || candidate.filename,
-      sizeBytes: candidate.sizeBytes,
-      durationMs: candidateDuration,
-      trackTitle: request.title,
-    }) != null
-  )
-    contradictions.push("implausible-file");
+  const { sameRecording, sameIsrc } = evaluateRecordingIdentifiers(
+    request,
+    candidate,
+    contradictions,
+  );
+  collectTitleAndVariantContradictions(request, candidate, prepared, labels, contradictions);
+  const gap = evaluateRecordingDuration(request, candidate, prepared, policy, contradictions);
 
   const title = titleSimilarity(request.title, candidate.title);
   const artist = keyedArtistSimilarity(
     prepared.performerKeys,
     candidate.artists || candidate.artist,
   );
-  if (artist != null && artist < policy.minArtistNonConflictSimilarity)
+  if (artist != null && artist < policy.minArtistNonConflictSimilarity) {
     contradictions.push("artist");
+  }
   // The ISRC names the recording, so a different title or artist credit
   // cannot contradict it. Length still can, under the same window as a
-  // recording ID.
-  // A track imported from a YouTube video that is offered as that very video is the recording
-  // the playlist holds: the uploader and the title it was given can differ from the artist and
-  // title the track carries, and its length still must not.
+  // recording ID. So does a track imported from a YouTube video that is offered
+  // as that very video: the uploader and the title it was given can differ from
+  // the artist and title the track carries, and its length still must not.
   const sameVideo = Boolean(request.youtubeId) && request.youtubeId === candidate.youtubeId;
   const effectiveContradictions =
     sameIsrc || sameVideo
@@ -454,24 +569,15 @@ export function compareRecording(
           (contradiction) => contradiction !== "title" && contradiction !== "artist",
         )
       : contradictions;
-  const evidence = [];
-  if (sameRecording) evidence.push("recording-mbid");
-  if (sameIsrc) evidence.push("isrc");
-  if (sameVideo) evidence.push("youtube-id");
-  if (title >= policy.minTitleSimilarity) evidence.push("title");
-  if (artist != null && artist >= policy.minArtistSimilarity) evidence.push("artist");
-  if (gap != null && gap <= policy.maxDurationGapMs) evidence.push("duration");
-  const score = Math.min(
-    1,
-    title * 0.55 +
-      (artist ?? 0) * 0.2 +
-      (gap == null ? 0 : Math.max(0, 1 - gap / policy.maxDurationGapMs)) * 0.25 +
-      (evidence.includes("recording-mbid") ||
-      evidence.includes("isrc") ||
-      evidence.includes("youtube-id")
-        ? 0.2
-        : 0),
-  );
+  const { evidence, score } = collectRecordingEvidence({
+    sameRecording,
+    sameIsrc,
+    sameVideo,
+    title,
+    artist,
+    gap,
+    policy,
+  });
   return {
     contradictions: effectiveContradictions,
     evidence,
@@ -480,6 +586,29 @@ export function compareRecording(
     artistSimilarity: artist,
     durationGapMs: gap,
   };
+}
+
+function isSelectableRecordingMatch(params: {
+  best: ReturnType<typeof compareRecording> & { index: number };
+  runnerUp: (ReturnType<typeof compareRecording> & { index: number }) | undefined;
+  candidateCount: number;
+  performerUnknown: boolean;
+  policy: MatchPolicy;
+}) {
+  const { best, runnerUp, candidateCount, performerUnknown, policy } = params;
+  const hasRecordingMbid = best.evidence.includes("recording-mbid");
+  const strongDuration =
+    hasRecordingMbid ||
+    (best.durationGapMs != null && best.durationGapMs <= policy.selectedDurationGapMs);
+  const singleCandidateNeedsExactDuration =
+    candidateCount === 1 && !hasRecordingMbid && best.durationGapMs !== 0;
+  return (
+    strongDuration &&
+    !singleCandidateNeedsExactDuration &&
+    (!performerUnknown || hasRecordingMbid) &&
+    best.score >= policy.selectableScore &&
+    (!runnerUp || best.score - runnerUp.score >= policy.runnerUpMargin)
+  );
 }
 
 export function decideRecording(
@@ -504,31 +633,107 @@ export function decideRecording(
     .sort((left, right) => right.score - left.score || left.index - right.index);
   const best = eligible[0];
   const runnerUp = eligible[1];
-  // A request credited only to "Various Artists" has no performer to check.
+  // A request whose credits yield no comparable performer key (such as
+  // "Various Artists" or punctuation-only names) has no performer to check.
   const performerUnknown =
-    requestPerformers(request).length === 0 &&
-    asNames(request.artists || request.artist).length > 0;
+    prepared.performerKeys.length === 0 && asNames(request.artists || request.artist).length > 0;
   let decision = "skip";
-  let selectedIndex = null;
+  let selectedIndex: number | null = null;
   if (best) {
-    const strongDuration =
-      best.evidence.includes("recording-mbid") ||
-      (best.durationGapMs != null && best.durationGapMs <= policy.selectedDurationGapMs);
-    const singleCandidateNeedsExactDuration =
-      candidates.length === 1 &&
-      !best.evidence.includes("recording-mbid") &&
-      best.durationGapMs !== 0;
-    decision =
-      strongDuration &&
-      !singleCandidateNeedsExactDuration &&
-      (!performerUnknown || best.evidence.includes("recording-mbid")) &&
-      best.score >= policy.selectableScore &&
-      (!runnerUp || best.score - runnerUp.score >= policy.runnerUpMargin)
-        ? "selectable"
-        : "uncertain";
-    if (decision === "selectable") selectedIndex = best.index;
+    const selectable = isSelectableRecordingMatch({
+      best,
+      runnerUp,
+      candidateCount: candidates.length,
+      performerUnknown,
+      policy,
+    });
+    decision = selectable ? "selectable" : "uncertain";
+    if (selectable) selectedIndex = best.index;
   }
-  return { decision, selectedIndex, candidates: assessed, policyVersion: policy.version };
+  return {
+    decision,
+    selectedIndex,
+    candidates: assessed,
+    policyVersion: policy.version,
+  };
+}
+
+function adjustHungarianPotentials(params: {
+  columnCount: number;
+  smallest: number;
+  rowPotential: number[];
+  columnPotential: number[];
+  rowForColumn: number[];
+  distance: number[];
+  visited: boolean[];
+}) {
+  const { columnCount, smallest, rowPotential, columnPotential, rowForColumn, distance, visited } =
+    params;
+  for (let candidate = 0; candidate <= columnCount; candidate += 1) {
+    if (visited[candidate]) {
+      const visitedRow = rowForColumn[candidate] ?? 0;
+      rowPotential[visitedRow] = (rowPotential[visitedRow] ?? 0) + smallest;
+      columnPotential[candidate] = (columnPotential[candidate] ?? 0) - smallest;
+    } else {
+      distance[candidate] = (distance[candidate] ?? Infinity) - smallest;
+    }
+  }
+}
+
+function relaxHungarianRow(params: {
+  column: number;
+  columnCount: number;
+  weights: number[][];
+  rowPotential: number[];
+  columnPotential: number[];
+  rowForColumn: number[];
+  previousColumn: number[];
+  distance: number[];
+  visited: boolean[];
+}) {
+  const {
+    column,
+    columnCount,
+    weights,
+    rowPotential,
+    columnPotential,
+    rowForColumn,
+    previousColumn,
+    distance,
+    visited,
+  } = params;
+  visited[column] = true;
+  const currentRow = rowForColumn[column] ?? 0;
+  const currentWeights = weights[currentRow - 1] ?? [];
+  let nextColumn = 0;
+  let smallest = Infinity;
+  for (let candidate = 1; candidate <= columnCount; candidate += 1) {
+    if (visited[candidate]) continue;
+    const reducedCost =
+      -(currentWeights[candidate - 1] ?? 0) -
+      (rowPotential[currentRow] ?? 0) -
+      (columnPotential[candidate] ?? 0);
+    const known = distance[candidate] ?? Infinity;
+    if (reducedCost < known) {
+      distance[candidate] = reducedCost;
+      previousColumn[candidate] = column;
+    }
+    const reached = Math.min(known, reducedCost);
+    if (reached < smallest) {
+      smallest = reached;
+      nextColumn = candidate;
+    }
+  }
+  adjustHungarianPotentials({
+    columnCount,
+    smallest,
+    rowPotential,
+    columnPotential,
+    rowForColumn,
+    distance,
+    visited,
+  });
+  return nextColumn;
 }
 
 function maximumWeightColumns(weights: number[][]) {
@@ -544,38 +749,17 @@ function maximumWeightColumns(weights: number[][]) {
     const distance = new Array<number>(columnCount + 1).fill(Infinity);
     const visited = new Array<boolean>(columnCount + 1).fill(false);
     do {
-      visited[column] = true;
-      const currentRow = rowForColumn[column] ?? 0;
-      const currentWeights = weights[currentRow - 1] ?? [];
-      let nextColumn = 0;
-      let smallest = Infinity;
-      for (let candidate = 1; candidate <= columnCount; candidate += 1) {
-        if (visited[candidate]) continue;
-        const reducedCost =
-          -(currentWeights[candidate - 1] ?? 0) -
-          (rowPotential[currentRow] ?? 0) -
-          (columnPotential[candidate] ?? 0);
-        const known = distance[candidate] ?? Infinity;
-        if (reducedCost < known) {
-          distance[candidate] = reducedCost;
-          previousColumn[candidate] = column;
-        }
-        const reached = Math.min(known, reducedCost);
-        if (reached < smallest) {
-          smallest = reached;
-          nextColumn = candidate;
-        }
-      }
-      for (let candidate = 0; candidate <= columnCount; candidate += 1) {
-        if (visited[candidate]) {
-          const visitedRow = rowForColumn[candidate] ?? 0;
-          rowPotential[visitedRow] = (rowPotential[visitedRow] ?? 0) + smallest;
-          columnPotential[candidate] = (columnPotential[candidate] ?? 0) - smallest;
-        } else {
-          distance[candidate] = (distance[candidate] ?? Infinity) - smallest;
-        }
-      }
-      column = nextColumn;
+      column = relaxHungarianRow({
+        column,
+        columnCount,
+        weights,
+        rowPotential,
+        columnPotential,
+        rowForColumn,
+        previousColumn,
+        distance,
+        visited,
+      });
     } while (rowForColumn[column] !== 0);
     do {
       const nextColumn = previousColumn[column] ?? 0;
@@ -594,6 +778,19 @@ function maximumWeightColumns(weights: number[][]) {
 const positiveNumber = (value: unknown) =>
   Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 
+function matchesDiscHundredsPosition(
+  fileTrack: number,
+  trackDisc: number | null,
+  trackNumber: number | null,
+) {
+  return Boolean(
+    trackDisc &&
+    fileTrack > 100 &&
+    Math.floor(fileTrack / 100) === trackDisc &&
+    fileTrack % 100 === trackNumber,
+  );
+}
+
 // Where a file sits against a track: "same", "different", or "unknown". A
 // file's disc, when known, must be the track's. Numbering restarts on each
 // disc, runs on across discs when `runningNumber` gives the place on a
@@ -610,16 +807,9 @@ export function comparePosition(
   const fileDisc = positiveNumber(file.discNumber);
   const trackDisc = positiveNumber(track.discNumber);
   const discAgrees = !fileDisc || !trackDisc || fileDisc === trackDisc;
-  if (discAgrees && (fileTrack === trackNumber || fileTrack === runningNumber)) return "same";
-  if (
-    discAgrees &&
-    trackDisc &&
-    fileTrack > 100 &&
-    Math.floor(fileTrack / 100) === trackDisc &&
-    fileTrack % 100 === trackNumber
-  )
-    return "same";
-  return "different";
+  if (!discAgrees) return "different";
+  if (fileTrack === trackNumber || fileTrack === runningNumber) return "same";
+  return matchesDiscHundredsPosition(fileTrack, trackDisc, trackNumber) ? "same" : "different";
 }
 
 // One-to-one: each track takes at most one file and each file at most one
@@ -632,7 +822,9 @@ export function pairTracksWithFiles<Edge extends { fileIndex: number; score: num
   const cardinalityBonus = edges.length + 1;
   const weights = edges.map((trackEdges) => {
     const row = new Array<number>(fileCount + edges.length).fill(0);
-    for (const edge of trackEdges) row[edge.fileIndex] = cardinalityBonus + edge.score;
+    for (const edge of trackEdges) {
+      row[edge.fileIndex] = cardinalityBonus + edge.score;
+    }
     return row;
   });
   const assignedColumns = edges.length && fileCount ? maximumWeightColumns(weights) : [];
@@ -673,8 +865,9 @@ export function isSiblingTrackPosition(
 ) {
   const expected = Number(request.trackNumber || 0);
   const actual = Number(actualTrackNumber || 0);
-  if (!(expected > 0 && actual > 0 && expected !== actual) || Number(actualDiscNumber) > 1)
+  if (!(expected > 0 && actual > 0 && expected !== actual) || Number(actualDiscNumber) > 1) {
     return false;
+  }
   const siblingTitle = request.albumTrackTitles?.[actual - 1];
   return Boolean(siblingTitle) && titleMatchText(siblingTitle) !== titleMatchText(request.title);
 }
@@ -694,6 +887,54 @@ function isRequestedTrackPosition(
   );
 }
 
+// An ISRC names its recording, and so does the video a track was imported from.
+const identifiesRecording = (result: ReturnType<typeof compareRecording>) =>
+  result.evidence.includes("isrc") || result.evidence.includes("youtube-id");
+
+function hasFilenameTitleContradiction(
+  request: RecordingRequest,
+  observed: RecordingCandidate,
+  result: ReturnType<typeof compareRecording>,
+  policy: MatchPolicy,
+) {
+  if (!observed.fileNameTitle || identifiesRecording(result)) {
+    return false;
+  }
+  if (titleContradiction(request.title, observed.fileNameTitle)) {
+    return true;
+  }
+  return Boolean(
+    result.titleSimilarity >= policy.minTitleSimilarity &&
+    titleMatchText(observed.fileNameTitle) &&
+    titleSimilarity(request.title, observed.fileNameTitle) < policy.minTitleSimilarity,
+  );
+}
+
+function classifyVerifiedRecordingDecision(params: {
+  request: RecordingRequest;
+  observed: RecordingCandidate;
+  prepared: ReturnType<typeof prepareRecordingRequest>;
+  result: ReturnType<typeof compareRecording>;
+  sameAlbum: boolean;
+  policy: MatchPolicy;
+}) {
+  const { request, observed, prepared, result, sameAlbum, policy } = params;
+  if (result.contradictions.length) return "no_match";
+  if (result.evidence.includes("recording-mbid") || identifiesRecording(result)) {
+    return "matched";
+  }
+  if (!result.evidence.includes("title") || !result.evidence.includes("artist")) {
+    return "ambiguous";
+  }
+  const durationFits =
+    result.durationGapMs != null
+      ? result.durationGapMs <= policy.selectedDurationGapMs
+      : prepared.durations.length === 0 &&
+        sameAlbum &&
+        isRequestedTrackPosition(request, observed.trackNumber, observed.discNumber);
+  return durationFits ? "matched" : "ambiguous";
+}
+
 export function verifyDownloadedRecording(
   request: RecordingRequest,
   observed: RecordingCandidate & { album?: string | null },
@@ -704,9 +945,7 @@ export function verifyDownloadedRecording(
   const sameAlbum = isSameAlbumTitle(request.albumName, observed.album);
   // compareRecording normalizes the request's recording IDs before recording
   // the ISRC evidence, so this check reuses that result.
-  const sameIsrc = result.evidence.includes("isrc");
-  // The video a track was imported from names its recording as an ISRC does.
-  const identified = sameIsrc || result.evidence.includes("youtube-id");
+  const identified = identifiesRecording(result);
   // A file placed at another track keeps its place unless its ISRC names this
   // recording; the resolver only stamps codes that are unambiguous.
   if (
@@ -716,14 +955,7 @@ export function verifyDownloadedRecording(
   ) {
     result.contradictions.push("sibling-track-index");
   }
-  if (
-    observed.fileNameTitle &&
-    !identified &&
-    (titleContradiction(request.title, observed.fileNameTitle) ||
-      (result.titleSimilarity >= policy.minTitleSimilarity &&
-        titleMatchText(observed.fileNameTitle) &&
-        titleSimilarity(request.title, observed.fileNameTitle) < policy.minTitleSimilarity))
-  ) {
+  if (hasFilenameTitleContradiction(request, observed, result, policy)) {
     result.contradictions.push("filename-title");
   }
   // Another song by the same artist with a similar length is not a near
@@ -737,19 +969,14 @@ export function verifyDownloadedRecording(
   ) {
     result.contradictions.push("title");
   }
-  let decision = "ambiguous";
-  if (result.contradictions.length) decision = "no_match";
-  else if (result.evidence.includes("recording-mbid") || identified) decision = "matched";
-  else if (
-    result.evidence.includes("title") &&
-    result.evidence.includes("artist") &&
-    (result.durationGapMs != null
-      ? result.durationGapMs <= policy.selectedDurationGapMs
-      : prepared.durations.length === 0 &&
-        sameAlbum &&
-        isRequestedTrackPosition(request, observed.trackNumber, observed.discNumber))
-  )
-    decision = "matched";
+  const decision = classifyVerifiedRecordingDecision({
+    request,
+    observed,
+    prepared,
+    result,
+    sameAlbum,
+    policy,
+  });
   return { decision, ...result, policyVersion: policy.version };
 }
 

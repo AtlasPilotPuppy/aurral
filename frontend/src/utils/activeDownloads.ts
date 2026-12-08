@@ -46,8 +46,8 @@ export const indexActiveDownloads = (
   const trackMbids = new Set<string>();
   const trackNames = new Set<string>();
   for (const track of active.tracks) {
-    if (track?.mbid) trackMbids.add(String(track.mbid));
-    const key = trackNameKey(track?.artistName, track?.trackName);
+    if (track.mbid) trackMbids.add(String(track.mbid));
+    const key = trackNameKey(track.artistName, track.trackName);
     if (key) trackNames.add(key);
   }
   return {
@@ -111,18 +111,4 @@ export const addActiveDownload = (
     artists: artistMbid ? [...new Set([...active.artists, artistMbid])] : active.artists,
     tracks: track ? [...active.tracks, track] : active.tracks,
   };
-};
-
-export const finishedActiveDownloads = (
-  previous: Partial<ActiveDownloads> | null | undefined,
-  next: Partial<ActiveDownloads> | null | undefined,
-) => {
-  const before = indexActiveDownloads(previous);
-  const after = indexActiveDownloads(next);
-  const missing = (from: Set<string>, to: Set<string>) => [...from].some((key) => !to.has(key));
-  return (
-    missing(before.albums, after.albums) ||
-    missing(before.trackMbids, after.trackMbids) ||
-    missing(before.trackNames, after.trackNames)
-  );
 };

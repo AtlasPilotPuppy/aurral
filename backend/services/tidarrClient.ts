@@ -206,6 +206,37 @@ export type TidalSong = {
   popularity: number;
 };
 
+type SongItem = v.InferOutput<typeof songSchema>;
+
+// A song is credited to its main artists, else to all of them.
+function songArtistName(song: SongItem) {
+  const main = song.artists.filter((artist) => artist.type === "MAIN");
+  return (main.length ? main : song.artists).map((artist) => artist.name.trim()).join(", ");
+}
+
+function songAlbumFields(album: SongItem["album"]) {
+  const cover = album?.cover?.trim();
+  return {
+    albumTitle: album?.title?.trim() || null,
+    coverUrl: cover
+      ? `https://resources.tidal.com/images/${cover.replaceAll("-", "/")}/320x320.jpg`
+      : null,
+    releaseYear: album?.releaseDate?.slice(0, 4) || null,
+  };
+}
+
+function toTidalSong(song: SongItem): TidalSong {
+  const version = song.version?.trim();
+  return {
+    id: String(song.id),
+    title: version ? `${song.title.trim()} (${version})` : song.title.trim(),
+    artistName: songArtistName(song),
+    ...songAlbumFields(song.album),
+    durationMs: song.duration ? Math.round(song.duration * 1000) : null,
+    popularity: song.popularity ?? 0,
+  };
+}
+
 type TidarrConfig = NonNullable<ConstructorParameters<typeof SabnzbdClient>[0]> & {
   searchSongs?: boolean;
   acceptLossy?: boolean;
@@ -231,13 +262,13 @@ export class TidarrClient extends SabnzbdClient {
   // Off unless the admin turned it on: no other search makes a call to Tidal.
   songSearchEnabled() {
     const config: TidarrConfig | null =
-      this._config ?? dbOps.getSettings()?.integrations?.tidarr ?? null;
+      this._config ?? dbOps.getSettings().integrations.tidarr ?? null;
     return this.isConfigured() && config?.searchSongs === true;
   }
 
   acceptsLossy() {
     const config: TidarrConfig | null =
-      this._config ?? dbOps.getSettings()?.integrations?.tidarr ?? null;
+      this._config ?? dbOps.getSettings().integrations.tidarr ?? null;
     return config?.acceptLossy === true;
   }
 
@@ -324,24 +355,7 @@ export class TidarrClient extends SabnzbdClient {
     });
     const source = { service: "Tidarr", endpoint: SONG_SEARCH_PATH };
     const { tracks } = readOne(songSearchSchema, response.data, source);
-    return readMany(songSchema, tracks.items, source).map((song): TidalSong => {
-      const main = song.artists.filter((artist) => artist.type === "MAIN");
-      const credited = (main.length ? main : song.artists).map((artist) => artist.name.trim());
-      const version = song.version?.trim();
-      const cover = song.album?.cover?.trim();
-      return {
-        id: String(song.id),
-        title: version ? `${song.title.trim()} (${version})` : song.title.trim(),
-        artistName: credited.join(", "),
-        albumTitle: song.album?.title?.trim() || null,
-        coverUrl: cover
-          ? `https://resources.tidal.com/images/${cover.replaceAll("-", "/")}/320x320.jpg`
-          : null,
-        releaseYear: song.album?.releaseDate?.slice(0, 4) || null,
-        durationMs: song.duration ? Math.round(song.duration * 1000) : null,
-        popularity: song.popularity ?? 0,
-      };
-    });
+    return readMany(songSchema, tracks.items, source).map(toTidalSong);
   }
 
   // Tidarr restarting or dropping a connection should not send an album to the next source.

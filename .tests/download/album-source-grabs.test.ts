@@ -166,7 +166,7 @@ async function writeTracks(
       "-f",
       "lavfi",
       "-i",
-      "anullsrc=r=44100:cl=stereo",
+      "sine=f=440:r=44100",
       "-t",
       "1",
       "-c:a",
@@ -312,7 +312,7 @@ async function twoEditions(t: TestContext, group: string) {
     editions
       .flatMap((edition) => edition.ids)
       .map((id) => {
-        const job = downloadTracker.getJob(id!);
+        const job = downloadTracker.getJob(id);
         return [job?.albumMbid, job?.trackName, job?.status];
       });
   return { editions, nzbget, start, landed };
@@ -473,7 +473,7 @@ async function makeUpgrades(
       "-f",
       "lavfi",
       "-i",
-      "anullsrc=r=44100:cl=stereo",
+      "sine=f=440:r=44100",
       "-t",
       "1",
       "-c:a",
@@ -726,7 +726,7 @@ test("overlapping static playlists share one Usenet release across their track j
     const job = downloadTracker.getJob(jobId);
     assert.ok(job != null);
     assert.equal(job.status, "done");
-    assert.ok((await stat(job.finalPath!)).isFile());
+    assert.ok((await stat(job.finalPath)).isFile());
   }
 });
 
@@ -798,7 +798,7 @@ async function pinnedUpgrade(
       "-f",
       "lavfi",
       "-i",
-      "anullsrc=r=44100:cl=stereo",
+      "sine=f=440:r=44100",
       "-t",
       "1",
       ...(releaseCodec === "flac" ? ["-c:a", "flac"] : mp3),
@@ -990,7 +990,7 @@ async function releaseUpgrades(
       "-f",
       "lavfi",
       "-i",
-      "anullsrc=r=44100:cl=stereo",
+      "sine=f=440:r=44100",
       "-t",
       "1",
       "-c:a",
@@ -1128,7 +1128,7 @@ test("an upgrade started while another upgrade downloads the same release waits 
   second = await processPipelinePayload(second);
   assert.ok(second != null);
   assert.deepEqual([second.phase, (second.delaySeconds ?? 0) > 0], ["waiting", true]);
-  second = await processPipelinePayload(second!);
+  second = await processPipelinePayload(second);
   assert.equal(second!.phase, "waiting");
   assert.equal(append.mock.calls.length, 1);
 
@@ -1293,7 +1293,7 @@ test("an upgrade whose user is disabled while the upgrade check runs is not held
   assert.deepEqual(
     requireFixture(upgrades.queued[0]).albumGroupJobIds!.map(
       (id) => trackedJob(downloadTracker, id).upgradeForJobId,
-    )!,
+    ),
     [upgrades.sourceIds[0]],
   );
 });
@@ -1774,7 +1774,9 @@ test("a track unmonitored while its upgrade's release details are read gets no u
 
   assert.equal(await queueQualityUpgrade(trackedJob(downloadTracker, id)), "queued");
   await runWorker();
-  assert.equal((await unmonitoring.result)?.monitored, false);
+  const unmonitored = await unmonitoring.result;
+  assert.ok(unmonitored && !("error" in unmonitored));
+  assert.equal(unmonitored.monitored, false);
   assert.equal(downloadTracker.findActiveUpgradeJob(trackedJob(downloadTracker, id)), null);
   assert.equal(trackedJob(downloadTracker, id).finalPath, original);
 });
@@ -1901,7 +1903,7 @@ test("a Usenet download of a second-disc track takes the disc in its name", asyn
     "-f",
     "lavfi",
     "-i",
-    "anullsrc=r=44100:cl=stereo",
+    "sine=f=440:r=44100",
     "-t",
     "1",
     "-c:a",
@@ -1958,8 +1960,8 @@ test("a Usenet download of a second-disc track takes the disc in its name", asyn
   const job = downloadTracker.getJob(jobId);
   assert.ok(job != null);
   assert.equal(job.status, "done");
-  assert.equal(basename(job.finalPath!), "2-03 - Bomb.flac");
-  const { common } = await parseFile(job.finalPath!);
+  assert.equal(basename(job.finalPath), "2-03 - Bomb.flac");
+  const { common } = await parseFile(job.finalPath);
   assert.deepEqual([common.discNumber, common.trackNumber], [2, 3]);
 });
 
@@ -1999,7 +2001,7 @@ test("a Usenet download of a whole two-disc album takes the copy of a repeated t
       "-f",
       "lavfi",
       "-i",
-      "anullsrc=r=44100:cl=stereo",
+      "sine=f=440:r=44100",
       "-t",
       "1",
       "-c:a",
@@ -2059,7 +2061,7 @@ test("a Usenet download of a whole two-disc album takes the copy of a repeated t
   const job = downloadTracker.getJob(jobId);
   assert.ok(job != null);
   assert.equal(job.status, "done");
-  const { common } = await parseFile(job.finalPath!);
+  const { common } = await parseFile(job.finalPath);
   assert.deepEqual(
     common.comments?.map((entry) => entry.text ?? entry),
     ["CD2"],
@@ -2221,7 +2223,7 @@ test("one Soulseek batch fills two sibling jobs", async (t) => {
     const job = downloadTracker.getJob(id);
     assert.ok(job != null);
     assert.equal(job.status, "done");
-    assert.ok((await stat(job.finalPath!)).isFile());
+    assert.ok((await stat(job.finalPath)).isFile());
   }
   assert.equal(await stat(album.folder).catch(() => null), null);
   const names = album.ids.map((id) => basename(trackedJob(downloadTracker, id).finalPath!));
@@ -2299,7 +2301,7 @@ test("a Soulseek album removes the downloaded files it did not import", async (t
     "-f",
     "lavfi",
     "-i",
-    "anullsrc=r=44100:cl=stereo",
+    "sine=f=440:r=44100",
     "-t",
     "1",
     "-c:a",
@@ -2553,7 +2555,7 @@ test("one playlist track outside any album request tries the next Usenet release
   const job = downloadTracker.getJob(jobId);
   assert.ok(job != null);
   assert.equal(job.status, "done");
-  assert.match(basename(job.finalPath!), /^02 - Second\b/);
+  assert.match(basename(job.finalPath), /^02 - Second\b/);
   assert.deepEqual(job.deniedRemoteSources, [
     ["usenet", "album:guid-broken"],
     ["usenet", "album:guid-short"],
