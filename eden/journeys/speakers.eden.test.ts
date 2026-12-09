@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as v from "valibot";
 import { test } from "vite-plus/test";
 import WebSocket from "ws";
-import { PLAYER_CONNECT_VERSION } from "../../lib/playerConnect.ts";
+import { PLAYER_CONNECT_CHANNEL, PLAYER_CONNECT_VERSION } from "../../lib/playerConnect.ts";
 import { AurralApi } from "../aurral.ts";
 import { HA_SPEAKERS } from "../services/homeassistant.ts";
 import { local } from "../services/service.ts";
@@ -25,9 +25,10 @@ const haState = v.object({
 const libraryTracks = v.looseObject({
   items: v.array(
     v.looseObject({
-      id: v.union([v.string(), v.number()]),
-      albumId: v.union([v.string(), v.number()]),
+      id: v.number(),
       title: v.string(),
+      artistName: v.string(),
+      albums: v.array(v.looseObject({ albumId: v.number() })),
     }),
   ),
 });
@@ -45,6 +46,7 @@ async function connect(user: { username: string; password: string }, name: strin
     socket.once("open", resolve);
     socket.once("error", reject);
   });
+  socket.send(JSON.stringify({ type: "subscribe", channels: [PLAYER_CONNECT_CHANNEL] }));
   socket.send(
     JSON.stringify({
       type: "player_hello",
@@ -73,7 +75,7 @@ async function connect(user: { username: string; password: string }, name: strin
   };
 }
 
-const haUrl = () => `${local(ports.homeassistant)}/__eden/state`;
+const haUrl = () => `${local(ports.hass)}/__eden/state`;
 const readHa = async () => v.parse(haState, await getJson(haUrl()));
 
 async function libraryTrackSources(api: AurralApi) {
@@ -81,18 +83,22 @@ async function libraryTrackSources(api: AurralApi) {
     libraryTracks,
     await api.get("/library?kind=tracks&page=1&pageSize=3&sort=name&availableOnly=true"),
   );
-  return page.items.map((item) => ({
-    entryId: `eden-${item.id}`,
-    id: String(item.id),
-    title: item.title,
-    artist: "Eden",
-    album: "Eden",
-    src: `/api/library/stream/${encodeURIComponent(String(item.albumId))}/${encodeURIComponent(String(item.id))}`,
-    artwork: null,
-    durationMs: 32_000,
-    recordHistory: true,
-    libraryTrackId: String(item.id),
-  }));
+  return page.items.flatMap((item) => {
+    const album = item.albums[0];
+    if (!album) return [];
+    return {
+      entryId: `eden-${item.id}`,
+      id: String(item.id),
+      title: item.title,
+      artist: item.artistName,
+      album: "Eden",
+      src: `/library/stream/${album.albumId}/${item.id}`,
+      artwork: null,
+      durationMs: 200_000,
+      recordHistory: true,
+      libraryTrackId: String(item.id),
+    };
+  });
 }
 
 const speakersStatus = async (api: AurralApi) =>
@@ -101,7 +107,7 @@ const speakersStatus = async (api: AurralApi) =>
     await api.get("/speakers"),
   );
 
-test.skipIf(!has("homeassistant"))(
+test.skipIf(!has("hass"))(
   "speakers in Home Assistant play a Library track for whoever queued it",
   async () => {
     const admin = await connect(LOGIN, "admin browser");
@@ -167,7 +173,7 @@ test.skipIf(!has("homeassistant"))(
   120_000,
 );
 
-test.skipIf(!has("homeassistant"))(
+test.skipIf(!has("hass"))(
   "a Home Assistant outage shows speakers as unavailable and they come back",
   async () => {
     const admin = await connect(LOGIN, "admin browser");
@@ -192,19 +198,16 @@ test.skipIf(!has("homeassistant"))(
   60_000,
 );
 
-test.skipIf(!has("homeassistant"))(
-  "turning speakers off removes them from the Devices menu",
-  async () => {
-    const admin = await connect(LOGIN, "admin browser");
-    try {
-      await until("the Kitchen speaker", async () => admin.kitchen());
-      await admin.api.put("/speakers", { enabled: false });
-      await until("the speakers to leave the Devices menu", async () => !admin.kitchen());
+test.skipIf(!has("hass"))("turning speakers off removes them from the Devices menu", async () => {
+  const admin = await connect(LOGIN, "admin browser");
+  try {
+    await until("the Kitchen speaker", async () => admin.kitchen());
+    await admin.api.put("/speakers", { enabled: false });
+    await until("the speakers to leave the Devices menu", async () => !admin.kitchen());
 
-      await admin.api.put("/speakers", { enabled: true });
-      await until("the speakers to return", async () => admin.kitchen());
-    } finally {
-      admin.close();
-    }
-  },
-);
+    await admin.api.put("/speakers", { enabled: true });
+    await until("the speakers to return", async () => admin.kitchen());
+  } finally {
+    admin.close();
+  }
+});

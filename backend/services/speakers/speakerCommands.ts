@@ -39,11 +39,12 @@ const accepted = (device: HostedDevice, result?: unknown): ConnectCommandOutcome
   ...(result !== undefined && { result }),
 });
 
+// Connect tracks carry paths relative to the API (/library/stream/1/2), as the browser sends them.
 function pathOf(source: string | null | undefined) {
-  if (!source) return null;
+  if (!source?.startsWith("/") || source.startsWith("//")) return null;
   try {
-    const url = new URL(source, "http://aurral.invalid");
-    return url.pathname.startsWith("/api/") ? `${url.pathname}${url.search}` : null;
+    const { pathname, search } = new URL(source, "http://aurral.invalid");
+    return `${pathname.startsWith("/api/") ? "" : "/api"}${pathname}${search}`;
   } catch {
     return null;
   }

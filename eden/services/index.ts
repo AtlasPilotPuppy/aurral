@@ -1,6 +1,6 @@
 import { airsonic, feishin } from "./clients.ts";
 import { gotify } from "./gotify.ts";
-import { homeassistant } from "./homeassistant.ts";
+import { hass } from "./homeassistant.ts";
 import { hub } from "./hub.ts";
 import { jellyfin } from "./jellyfin.ts";
 import { koito } from "./koito.ts";
@@ -33,7 +33,7 @@ export const services = {
   feishin,
   airsonic,
   hub,
-  homeassistant,
+  hass,
 } satisfies Record<string, Service>;
 
 export type ServiceName = keyof typeof services;

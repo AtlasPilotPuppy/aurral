@@ -26,6 +26,11 @@ const STATUS_NOTES = {
   error: "",
 } as const;
 
+function speakerHelp(player: Player) {
+  if (player.state === "") return undefined;
+  return player.musicAssistant ? player.entityId : `${player.entityId} · not from Music Assistant`;
+}
+
 function StatusNote({
   status,
 }: {
@@ -81,7 +86,7 @@ export function SpeakersSection() {
     <SettingsPage title="Speakers">
       <SettingsGroup
         title="Home Assistant"
-        note="Play your music on speakers around your home. Aurral's player becomes the remote, and Home Assistant with Music Assistant keeps them in sync. Off by default."
+        note="Play your music on speakers around your home. Aurral's player becomes the remote, and Home Assistant with Music Assistant keeps them in sync."
       >
         <SettingsRow
           label="Play on speakers"
@@ -117,7 +122,7 @@ export function SpeakersSection() {
             id={ids.token}
             type="password"
             autoComplete="off"
-            placeholder={data.tokenSet ? "Saved. Paste a new token to replace it" : "Paste a token"}
+            placeholder={data.tokenSet ? "Saved. Paste to replace" : "Paste a token"}
             value=""
             onCommit={(token) => save.mutate({ token })}
           />
@@ -170,15 +175,7 @@ export function SpeakersSection() {
           </SettingsNote>
         ) : (
           rows.map((player) => (
-            <SettingsRow
-              key={player.entityId}
-              label={player.name}
-              help={
-                player.musicAssistant || player.state === ""
-                  ? player.entityId
-                  : `${player.entityId} · not from Music Assistant`
-              }
-            >
+            <SettingsRow key={player.entityId} label={player.name} help={speakerHelp(player)}>
               <PillToggle
                 checked={chosen.has(player.entityId)}
                 aria-label={`Show ${player.name} in Devices`}

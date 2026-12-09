@@ -13,31 +13,34 @@ const isLive = async (port: number) => {
 };
 
 const runningPid = () => {
-  if (!existsSync(paths.homeassistantPid)) return null;
-  const pid = Number(readFileSync(paths.homeassistantPid, "utf8"));
-  const { stdout } = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+  if (!existsSync(paths.hassPid)) return null;
+  const pid = Number(readFileSync(paths.hassPid, "utf8"));
+  const { stdout, error } = spawnSync("ps", ["-p", String(pid), "-o", "command="], {
+    encoding: "utf8",
+  });
+  if (error) return null;
   return Number.isInteger(pid) && stdout.includes("standins/homeassistant.ts") ? pid : null;
 };
 
 // A Home Assistant stand-in on the host. The speakers in it fetch music from Aurral
 // themselves, so it has to reach Aurral at its own address, which a container could not.
-export const homeassistant: Service = {
+export const hass: Service = {
   containers: [],
   about: (ports) =>
-    `${local(ports.homeassistant)} is Home Assistant with Kitchen and Whole home speakers (token ${HA_TOKEN})`,
+    `${local(ports.hass)} is Home Assistant with Kitchen and Whole home speakers (token ${HA_TOKEN})`,
   async start(ports) {
-    if (await isLive(ports.homeassistant)) return;
-    mkdirSync(paths.homeassistant, { recursive: true });
-    const log = openSync(path.join(paths.homeassistant, "homeassistant.log"), "a");
+    if (await isLive(ports.hass)) return;
+    mkdirSync(paths.hass, { recursive: true });
+    const log = openSync(path.join(paths.hass, "homeassistant.log"), "a");
     const child = spawn(process.execPath, ["eden/standins/homeassistant.ts"], {
       cwd: REPO_ROOT,
-      env: { ...process.env, PORT: String(ports.homeassistant), EDEN_HA_TOKEN: HA_TOKEN },
+      env: { ...process.env, PORT: String(ports.hass), EDEN_HA_TOKEN: HA_TOKEN },
       detached: true,
       stdio: ["ignore", log, log],
     });
     child.unref();
-    writeFileSync(paths.homeassistantPid, String(child.pid));
-    await until("the Home Assistant stand-in", () => isLive(ports.homeassistant), 30_000);
+    writeFileSync(paths.hassPid, String(child.pid));
+    await until("the Home Assistant stand-in", () => isLive(ports.hass), 30_000);
   },
   async stop() {
     const pid = runningPid();
@@ -45,11 +48,11 @@ export const homeassistant: Service = {
       process.kill(-pid, "SIGTERM");
       await until("the Home Assistant stand-in to stop", async () => runningPid() === null, 15_000);
     }
-    rmSync(paths.homeassistantPid, { force: true });
+    rmSync(paths.hassPid, { force: true });
   },
   async setup({ ports, api }) {
     await api.put("/speakers", {
-      haUrl: local(ports.homeassistant),
+      haUrl: local(ports.hass),
       token: HA_TOKEN,
       externalBaseUrl: local(ports.aurralApi),
       entities: [...HA_SPEAKERS],
