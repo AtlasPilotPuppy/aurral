@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ConnectDeviceKind, ConnectDeviceSummary } from "../../../lib/playerConnect.ts";
+import type { ConnectDeviceSummary } from "../../../lib/playerConnect.ts";
 import {
   useAudioConnect,
   useAudioOutput,
@@ -12,14 +12,33 @@ import { formatRelativeTime } from "../utils/dateTime.ts";
 import { formatPlaybackTime } from "../utils/playbackTime.ts";
 import { LibraryItemMenu, type LibraryMenuItem } from "./LibraryItemMenu";
 import TooltipButton from "./TooltipButton";
-import { Airplay, Devices, Globe, Headphones, Laptop, Play, Smartphone, Volume2, X } from "./icons";
+import {
+  Airplay,
+  Devices,
+  Globe,
+  Headphones,
+  Laptop,
+  Play,
+  Smartphone,
+  Speaker,
+  Volume2,
+  X,
+} from "./icons";
 
 type QueueElsewhere = NonNullable<ReturnType<typeof useAudioQueue>["queueElsewhere"]>;
 
-function deviceIcon(kind: ConnectDeviceKind) {
+function deviceIcon({ kind, hosted }: Pick<ConnectDeviceSummary, "kind" | "hosted">) {
+  if (hosted) return Speaker;
   if (kind === "desktop") return Laptop;
   if (kind === "mobile") return Smartphone;
   return Globe;
+}
+
+const isUnavailable = (device: ConnectDeviceSummary) => device.hosted?.available === false;
+
+function controlledStatus(device: ConnectDeviceSummary) {
+  if (isUnavailable(device)) return "Unavailable";
+  return device.isPlaying ? "Playing" : "Connected";
 }
 
 function devicesStateClass(isRouted: boolean, hasQueueElsewhere: boolean) {
@@ -46,6 +65,7 @@ function devicesTriggerLabel(
 }
 
 function peerStatusDescription(peer: ConnectDeviceSummary, currentHasQueue: boolean) {
+  if (isUnavailable(peer)) return "Unavailable";
   if (peer.hasQueue) {
     const parts = [peer.isPlaying ? "Playing" : "Paused"];
     if (peer.trackTitle) parts.push(peer.trackTitle);
@@ -60,14 +80,14 @@ function buildControlledDeviceItems(
   controlled: ConnectDeviceSummary,
   currentHasQueue: boolean,
 ): LibraryMenuItem[] {
-  const statusParts = [controlled.isPlaying ? "Playing" : "Connected"];
+  const statusParts = [controlledStatus(controlled)];
   if (controlled.outputLabel) statusParts.push(controlled.outputLabel);
   const items: LibraryMenuItem[] = [
     {
       id: `connect-active-${controlled.clientId}`,
       label: controlled.name,
       description: statusParts.join(" · "),
-      icon: deviceIcon(controlled.kind),
+      icon: deviceIcon(controlled),
       radio: true,
       selected: true,
       accent: "success",
@@ -92,7 +112,8 @@ function buildControlledDeviceItems(
       id: `connect-peer-${peer.clientId}`,
       label: peer.name,
       description: peerStatusDescription(peer, currentHasQueue),
-      icon: deviceIcon(peer.kind),
+      icon: deviceIcon(peer),
+      disabled: isUnavailable(peer),
       onSelect: () => {
         if (peer.hasQueue || !currentHasQueue) {
           connect.attachToDevice(peer.clientId);
@@ -137,7 +158,8 @@ function buildLocalPeerItems(
       id: `connect-peer-${peer.clientId}`,
       label: peer.name,
       description: peerStatusDescription(peer, currentHasQueue),
-      icon: deviceIcon(peer.kind),
+      icon: deviceIcon(peer),
+      disabled: isUnavailable(peer),
       onSelect: () => {
         if (peer.hasQueue || !currentHasQueue) {
           connect.attachToDevice(peer.clientId);
@@ -152,6 +174,7 @@ function buildLocalPeerItems(
         label: `Move playback to ${peer.name}`,
         description: "Replace queue and move",
         icon: Play,
+        disabled: isUnavailable(peer),
         onSelect: () => connect.movePlaybackToDevice(peer.clientId),
       });
     }

@@ -14,6 +14,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { SortableList } from "./SortableList";
 import { GripVertical, ListMusic, Music, Plus, X } from "./icons";
 import {
+  useAudioConnect,
   useAudioQueue,
   useAudioQueueActions,
   type AudioQueueValue,
@@ -348,6 +349,42 @@ function SaveQueueButton({ tracks }: { tracks: QueueTrack[] }) {
   );
 }
 
+function AutoplaySection({
+  entries,
+  enabled,
+  onToggle,
+  onReorder,
+}: {
+  entries: QueueEntry[];
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onReorder: (entryIds: string[]) => void;
+}) {
+  const headingId = useId();
+  return (
+    <section className="player-queue__section" aria-labelledby={headingId}>
+      <div className="player-queue__section-header">
+        <h3 id={headingId} className="player-queue__heading">
+          Autoplay
+        </h3>
+        <PillToggle
+          className="player-queue__autoplay-toggle"
+          checked={enabled}
+          onChange={(event) => onToggle(event.target.checked)}
+          aria-label="Autoplay similar music when the queue ends"
+        />
+      </div>
+      {entries.length > 0 ? (
+        <QueueList
+          entries={entries}
+          className="player-queue__list--autoplay"
+          onReorder={onReorder}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 export function UpNextQueue({ className = "" }: { className?: string }) {
   const {
     currentTrack,
@@ -359,8 +396,8 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
   } = useAudioQueue();
   const { hasPermission } = useAuth();
   const { addToast } = useToast();
+  const hosted = useAudioConnect().controlledDevice?.hosted !== undefined;
   const headingId = useId();
-  const autoplayHeadingId = useId();
   const queued = useMemo(() => upcoming.filter(({ track }) => !isAutoplayEntry(track)), [upcoming]);
   const autoplayed = useMemo(
     () => upcoming.filter(({ track }) => isAutoplayEntry(track)),
@@ -388,7 +425,9 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
   };
 
   return (
-    <div className={`player-queue__upcoming ${className}`.trim()}>
+    <div
+      className={`player-queue__upcoming${hosted ? " player-queue__upcoming--hosted" : ""} ${className}`.trim()}
+    >
       <section className="player-queue__section" aria-labelledby={headingId}>
         <div className="player-queue__section-header">
           <h3 id={headingId} className="player-queue__heading">
@@ -398,7 +437,7 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
             {savable.length > 0 && hasPermission("accessPlaylists") ? (
               <SaveQueueButton tracks={savable} />
             ) : null}
-            {queued.length > 0 ? (
+            {queued.length > 0 && !hosted ? (
               <button
                 type="button"
                 className="btn btn-ghost btn-xs player-queue__clear"
@@ -415,26 +454,14 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
           <QueueList entries={queued} onReorder={reorderQueued} />
         )}
       </section>
-      <section className="player-queue__section" aria-labelledby={autoplayHeadingId}>
-        <div className="player-queue__section-header">
-          <h3 id={autoplayHeadingId} className="player-queue__heading">
-            Autoplay
-          </h3>
-          <PillToggle
-            className="player-queue__autoplay-toggle"
-            checked={autoplayEnabled}
-            onChange={(event) => setAutoplayEnabled(event.target.checked)}
-            aria-label="Autoplay similar music when the queue ends"
-          />
-        </div>
-        {autoplayed.length > 0 ? (
-          <QueueList
-            entries={autoplayed}
-            className="player-queue__list--autoplay"
-            onReorder={reorderAutoplayed}
-          />
-        ) : null}
-      </section>
+      {hosted ? null : (
+        <AutoplaySection
+          entries={autoplayed}
+          enabled={autoplayEnabled}
+          onToggle={setAutoplayEnabled}
+          onReorder={reorderAutoplayed}
+        />
+      )}
     </div>
   );
 }

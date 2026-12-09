@@ -8,6 +8,7 @@ import type { BrowseProvider } from "../../lib/browsePlaylists.ts";
 import type { ShelfScope } from "../../backend/services/importLists/deezerPlaylists.ts";
 import { normalizeDiscoveryData } from "./utils/discoverUtils.ts";
 import { settingsClient } from "./utils/api/clients/settings.ts";
+import { speakersClient } from "./utils/api/clients/speakers.ts";
 import { usersClient } from "./utils/api/clients/users.ts";
 import { lookupAlbumsInLibraryBatch } from "./utils/api/endpoints/library.ts";
 export {
@@ -22,6 +23,15 @@ type MaybeText = string | null | undefined;
 export const connectStatusQueryOptions = queryOptions({
   queryKey: queryKeys.connectStatus,
   queryFn: ({ signal }) => parseResponse(connectClient.$get({}, { init: { signal } })),
+});
+
+export const speakersQueryOptions = queryOptions({
+  queryKey: queryKeys.speakers,
+  queryFn: ({ signal }) => parseResponse(speakersClient.$get({}, { init: { signal } })),
+  refetchInterval: (query) => {
+    const data = query.state.data;
+    return data?.enabled && data.status.state !== "connected" ? 3000 : false;
+  },
 });
 
 export const discoveryQueryOptions = (userId: MaybeId) =>
