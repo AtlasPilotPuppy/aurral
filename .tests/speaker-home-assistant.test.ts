@@ -394,3 +394,21 @@ describe("the speakers feature switch", () => {
     await assert.rejects(runtime.listHomeAssistantPlayers(ha.url, "nope"), /Invalid access token/);
   });
 });
+
+describe("player discovery", () => {
+  test("players that cannot play media (a Tesla remote) are not offered", () => {
+    const players = runtime.playersFromStates([
+      { entity_id: "media_player.car", state: "off", attributes: { supported_features: 16437 } },
+      {
+        entity_id: "media_player.box",
+        state: "idle",
+        attributes: { supported_features: 16437 | 512 },
+      },
+      { entity_id: "media_player.legacy", state: "idle", attributes: {} },
+    ]);
+    assert.deepEqual(players.map((p: { entityId: string }) => p.entityId).sort(), [
+      "media_player.box",
+      "media_player.legacy",
+    ]);
+  });
+});

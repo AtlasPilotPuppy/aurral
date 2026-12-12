@@ -74,12 +74,17 @@ const stateSchema = v.looseObject({
   attributes: v.optional(v.record(v.string(), v.unknown()), {}),
 });
 
+const PLAY_MEDIA_FEATURE = 512;
+
 export function playersFromStates(states: unknown): HaPlayer[] {
   const players: HaPlayer[] = [];
   for (const item of Array.isArray(states) ? states : []) {
     const parsed = v.safeParse(stateSchema, item);
     if (!parsed.success || !parsed.output.entity_id.startsWith("media_player.")) continue;
     const { entity_id: entityId, state, attributes } = parsed.output;
+    // Only players that accept play_media can be driven; e.g. a Tesla remote cannot.
+    const features = attributes.supported_features;
+    if (typeof features === "number" && (features & PLAY_MEDIA_FEATURE) === 0) continue;
     const friendly = attributes.friendly_name;
     players.push({
       entityId,
