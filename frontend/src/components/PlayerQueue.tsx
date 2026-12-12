@@ -16,6 +16,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { SortableList } from "./SortableList";
 import { GripVertical, ListMusic, Music, Plus, X } from "./icons";
 import {
+  useAudioConnect,
   useAudioQueue,
   useAudioQueueActions,
   type AudioQueueValue,
@@ -399,15 +400,54 @@ function savableTracks(
   ];
 }
 
+function AutoplaySection({
+  entries,
+  enabled,
+  onToggle,
+  onReorder,
+}: {
+  entries: QueueEntry[];
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onReorder: (entryIds: string[]) => void;
+}) {
+  const headingId = useId();
+  const toggleId = useId();
+  return (
+    <section className="player-queue__section" aria-labelledby={headingId}>
+      <div className="player-queue__section-header player-queue__autoplay-row">
+        <h3 id={headingId} className="player-queue__heading">
+          <label className="player-queue__autoplay-label" htmlFor={toggleId}>
+            Autoplay
+          </label>
+        </h3>
+        <PillToggle
+          id={toggleId}
+          className="player-queue__autoplay-toggle"
+          checked={enabled}
+          onChange={(event) => onToggle(event.target.checked)}
+          aria-label="Autoplay similar music when the queue ends"
+        />
+      </div>
+      {entries.length > 0 ? (
+        <QueueList
+          entries={entries}
+          className="player-queue__list--autoplay"
+          onReorder={onReorder}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 export function UpNextQueue({ className = "" }: { className?: string }) {
   const audio = useAudioQueue();
   const { upcoming, reorderUpcoming, clearUpcoming, autoplayEnabled, setAutoplayEnabled } = audio;
   const { lounge, role } = useLounge();
   const { hasPermission } = useAuth();
   const { addToast } = useToast();
+  const hosted = useAudioConnect().controlledDevice?.hosted !== undefined;
   const headingId = useId();
-  const autoplayHeadingId = useId();
-  const autoplayToggleId = useId();
   const queued = useMemo(() => upcoming.filter(({ track }) => !isAutoplayEntry(track)), [upcoming]);
   const autoplayed = useMemo(
     () => upcoming.filter(({ track }) => isAutoplayEntry(track)),
@@ -443,7 +483,9 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
   }
 
   return (
-    <div className={`player-queue__upcoming ${className}`.trim()}>
+    <div
+      className={`player-queue__upcoming${hosted ? " player-queue__upcoming--hosted" : ""} ${className}`.trim()}
+    >
       {lounge ? (
         <Suspense fallback={null}>
           <LoungeQueuePanelHeader />
@@ -458,7 +500,7 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
             {savable.length > 0 && hasPermission("accessPlaylists") ? (
               <SaveQueueButton tracks={savable} />
             ) : null}
-            {queued.length > 0 ? (
+            {queued.length > 0 && !hosted ? (
               <button
                 type="button"
                 className="btn btn-ghost btn-xs player-queue__clear"
@@ -475,29 +517,14 @@ export function UpNextQueue({ className = "" }: { className?: string }) {
           <QueueList entries={queued} onReorder={reorderQueued} />
         )}
       </section>
-      <section className="player-queue__section" aria-labelledby={autoplayHeadingId}>
-        <div className="player-queue__section-header player-queue__autoplay-row">
-          <h3 id={autoplayHeadingId} className="player-queue__heading">
-            <label className="player-queue__autoplay-label" htmlFor={autoplayToggleId}>
-              Autoplay
-            </label>
-          </h3>
-          <PillToggle
-            id={autoplayToggleId}
-            className="player-queue__autoplay-toggle"
-            checked={autoplayEnabled}
-            onChange={(event) => setAutoplayEnabled(event.target.checked)}
-            aria-label="Autoplay similar music when the queue ends"
-          />
-        </div>
-        {autoplayed.length > 0 ? (
-          <QueueList
-            entries={autoplayed}
-            className="player-queue__list--autoplay"
-            onReorder={reorderAutoplayed}
-          />
-        ) : null}
-      </section>
+      {hosted ? null : (
+        <AutoplaySection
+          entries={autoplayed}
+          enabled={autoplayEnabled}
+          onToggle={setAutoplayEnabled}
+          onReorder={reorderAutoplayed}
+        />
+      )}
     </div>
   );
 }

@@ -50,6 +50,7 @@ const SECTION_COMPONENTS: Record<SettingsSectionId, LazyExoticComponent<Componen
   library: lazySection(() => import("./sections/LibrarySection"), "LibrarySection"),
   downloads: lazySection(() => import("./sections/DownloadsSection"), "DownloadsSection"),
   connect: lazySection(() => import("./sections/ConnectSection"), "ConnectSection"),
+  speakers: lazySection(() => import("./sections/SpeakersSection"), "SpeakersSection"),
   users: lazySection(() => import("./sections/UsersSection"), "UsersSection"),
   notifications: lazySection(
     () => import("./sections/NotificationsSection"),

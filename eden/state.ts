@@ -22,6 +22,8 @@ export const paths = {
   devPid: path.join(STATE_DIR, "dev.pid"),
   hub: path.join(STATE_DIR, "hub"),
   hubPid: path.join(STATE_DIR, "hub.pid"),
+  hass: path.join(STATE_DIR, "hass"),
+  hassPid: path.join(STATE_DIR, "hass.pid"),
 };
 
 export const LOGIN = { username: "test", password: "password" } as const;
@@ -51,6 +53,7 @@ const UNASSIGNED_PORTS = {
   lidarr: 0,
   oidc: 0,
   hub: 0,
+  hass: 0,
 };
 export type Ports = typeof UNASSIGNED_PORTS;
 

@@ -17,6 +17,7 @@ import { syncSchedules } from "./services/jobs/schedules.ts";
 import { initializeAppRuntime } from "./services/appRuntime.ts";
 import { registerShutdownHandler, shutdownJobWorkers } from "./services/jobs/worker.ts";
 import { stopConnect, syncConnect } from "./services/connect/connectClient.ts";
+import { stopSpeakers, syncSpeakers } from "./services/speakers/speakerRuntime.ts";
 import { stopManagedSlskd, syncManagedSlskd } from "./services/managedSlskd.ts";
 import { stopShareListener, syncShareListener } from "./services/shareLinks/shareListener.ts";
 import { loungeService } from "./services/loungeService.ts";
@@ -100,6 +101,7 @@ const gracefulShutdown = async (signal: NodeJS.Signals | "disconnect") => {
   stopAllPlugins();
   loungeService.clear();
   await Promise.all([shutdownJobWorkers({ timeoutMs: 5000 }), stopManagedSlskd()]);
+  stopSpeakers();
   await stopConnect();
   await stopShareListener();
   await new Promise<void>((resolve) => {
@@ -139,6 +141,7 @@ httpServer.listen({ port: Number(PORT), host: process.env.AURRAL_HOST || undefin
   syncSchedules();
   initializeAppRuntime();
   void syncConnect();
+  void syncSpeakers();
   void syncShareListener();
   void syncManagedSlskd();
   refreshInstalledPlugins().catch((error) =>
