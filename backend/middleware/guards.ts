@@ -13,6 +13,7 @@ import {
   resolveTokenUser,
 } from "../services/auth.ts";
 import { reauthRequiredPayload } from "../services/authMethods.ts";
+import { resolveSignedMediaUser } from "../services/speakers/signedUrl.ts";
 import type { AppEnv, RequestUser } from "./requestUser.ts";
 
 type SignedIn = AppEnv & { Variables: { user: RequestUser } };
@@ -145,7 +146,7 @@ const acceptsLinkToken = (method: string, path: string) =>
   tokenPaths.some((pattern) => pattern.test(path)) ||
   (method === "GET" && tokenArtworkPaths.some((pattern) => pattern.test(path)));
 
-export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
+const authenticateCredentials = createMiddleware<AppEnv>(async (c, next) => {
   const { method, path } = c.req;
   if (!path.startsWith("/api") || isOpen(method, path)) return next();
   const credentials = requestCredentials(c);
@@ -163,6 +164,24 @@ export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
     c.res.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   } else if (crossSite || !linkToken) return unauthorized(c);
   return next();
+});
+
+const acceptSignedMedia = (c: Context<AppEnv>) => {
+  const { method, path } = c.req;
+  const query = c.req.query();
+  const user =
+    (method === "GET" || method === "HEAD") && query.sig
+      ? resolveSignedMediaUser(path, query)
+      : null;
+  if (!user) return false;
+  c.set("user", user);
+  c.res.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+  return true;
+};
+
+export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
+  if (acceptSignedMedia(c)) return next();
+  return authenticateCredentials(c, next);
 });
 
 export const authenticateConnect = createMiddleware<AppEnv>(async (c, next) => {

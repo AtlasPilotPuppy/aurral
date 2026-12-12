@@ -1,0 +1,38 @@
+---
+title: Home Assistant speakers
+description: Play your Library on speakers around the house through Home Assistant and Music Assistant, with Aurral's player as the remote.
+---
+
+[Home Assistant](https://www.home-assistant.io/) speakers are optional and off by default. They add rooms, like "Kitchen" or "Whole home", to the **Devices** menu in Aurral's player. Pick one and it plays your Library there, in sync if the speakers are grouped.
+
+Aurral doesn't talk to the speakers itself. Home Assistant runs [Music Assistant](https://music-assistant.io/) to drive them, and Aurral controls the result through Home Assistant. Anything Music Assistant can play to works, such as WiiM, Chromecast, and AirPlay devices.
+
+## Before you start
+
+- Home Assistant with the **Music Assistant** integration, and your speakers added to Music Assistant. They show up in Home Assistant as `media_player` entities.
+- A [long-lived access token](https://www.home-assistant.io/docs/authentication/#your-account-profile) from a Home Assistant user. A dedicated user is a good idea. Aurral only uses it to read and control the speakers you pick.
+- The speakers and Music Assistant must be able to reach Aurral directly on your home network. They fetch music from it, so the address can't be one that only works through a tunnel or a login page.
+
+## Set it up
+
+1. Open **Settings > Speakers**.
+2. Enter the **Home Assistant address**, for example `http://192.168.1.20:8123`, and paste the **Access token**. The token stays on your server and is never shown again.
+3. Enter the **Aurral address for speakers**, for example `http://192.168.1.20:3001`. This is how your speakers reach this server.
+4. Select **Find speakers**, then switch on the speakers and groups you want in the Devices menu. Pick a group such as "Whole home" for the synced option.
+5. Turn on **Play on speakers**.
+
+Everyone on your server sees the same speakers. Only an admin can change the settings.
+
+## Play on a speaker
+
+Open **Devices** in the player and choose a speaker. From then on, Play, Play next, and Add to queue in any menu go to that speaker, and the player shows what it's playing with its own controls. Choose **This device** to stop controlling it, or move the queue back and forth between a speaker and your phone or browser.
+
+A speaker queue is a plain list. You can add tracks, play next, skip, seek, and change the volume. These aren't available on speakers: reordering or removing tracks, clearing the queue, shuffle, autoplay, and radio.
+
+Plays on a speaker count toward the listening history of whoever queued the track, the same as playing in the browser.
+
+## Good to know
+
+- Speakers play from signed links that expire after twelve hours and only work for the one track. Home Assistant can see these links and keeps them in its history.
+- If Home Assistant or a speaker is unreachable, the speaker shows as **Unavailable** in the Devices menu and the reason appears in **Settings > Speakers**. Playing in the browser is never affected.
+- Aurral keeps the queue it sent only while it's running. After a restart, the speaker keeps playing the current track and Aurral picks up from there.

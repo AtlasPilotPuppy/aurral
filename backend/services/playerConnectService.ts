@@ -217,7 +217,7 @@ const playerCommandResultSchema = v.object({
   snapshot: v.optional(transferPayloadSchema),
 });
 
-const connectMessageSchema = v.variant("type", [
+export const connectMessageSchema = v.variant("type", [
   playerHelloSchema,
   playerStateMsgSchema,
   playerAttachSchema,
