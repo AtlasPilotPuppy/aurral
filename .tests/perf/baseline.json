@@ -333,6 +333,14 @@
     "bytes": 34,
     "scans": []
   },
+  "speakers settings": {
+    "queries": {
+      "cold": 6,
+      "warm": 6
+    },
+    "bytes": 118,
+    "scans": []
+  },
   "aurral.org account": {
     "queries": {
       "cold": 5,
