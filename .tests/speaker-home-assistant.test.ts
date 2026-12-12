@@ -153,6 +153,34 @@ describe("Home Assistant entities", () => {
     );
   });
 
+  test("a Music Assistant player reports our link wrapped as builtin://track/<url>", () => {
+    const at = Date.UTC(2026, 11, 12, 17, 0, 0);
+    const wrapped = snapshotOf(
+      {
+        entityId: KITCHEN,
+        state: "playing",
+        updatedAt: at,
+        attributes: {
+          media_content_id:
+            "builtin://track/http://192.168.0.12:3001/api/library/stream/4142/5216?uid=1&exp=2&sig=abc",
+        },
+      },
+      true,
+    );
+    assert.equal(wrapped.mediaPath, "/api/library/stream/4142/5216");
+
+    const foreign = snapshotOf(
+      {
+        entityId: KITCHEN,
+        state: "playing",
+        updatedAt: at,
+        attributes: { media_content_id: "builtin://track/http://other.lan/music/song.flac" },
+      },
+      true,
+    );
+    assert.equal(foreign.mediaPath, null);
+  });
+
   test("the link asks Home Assistant only for the chosen speakers and follows their changes", async () => {
     const link = open([KITCHEN, STUDY]);
     await connected(link);

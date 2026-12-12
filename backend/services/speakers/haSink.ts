@@ -21,10 +21,13 @@ const isRepeat = (value: unknown): value is ConnectRepeatMode =>
 const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
+// Music Assistant reports a plain URL it was given as "builtin://track/<url>".
+const WRAPPED_URL = /^builtin:\/\/[a-z]+\/(https?:\/\/.+)$/i;
+
 function mediaPathOf(value: unknown) {
   if (typeof value !== "string") return null;
   try {
-    const { pathname } = new URL(value, "http://aurral.invalid");
+    const { pathname } = new URL(value.match(WRAPPED_URL)?.[1] ?? value, "http://aurral.invalid");
     return pathname.startsWith("/api/") ? pathname : null;
   } catch {
     return null;
