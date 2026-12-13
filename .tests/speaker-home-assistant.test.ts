@@ -162,7 +162,7 @@ describe("Home Assistant entities", () => {
         updatedAt: at,
         attributes: {
           media_content_id:
-            "builtin://track/http://192.168.0.12:3001/api/library/stream/4142/5216?uid=1&exp=2&sig=abc",
+            "builtin://track/http://192.168.1.20:3001/api/library/stream/4142/5216?uid=1&exp=2&sig=abc",
         },
       },
       true,
