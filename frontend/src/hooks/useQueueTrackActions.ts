@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { ListEnd, ListStart, Radio } from "../components/icons";
 import { useAudioQueueActions } from "../contexts/audioQueueContext";
+import { useLounge } from "../contexts/LoungeContext";
 import { useToast } from "../contexts/ToastContext";
 import {
   normalizeQueueTrack,
@@ -42,8 +43,11 @@ function buildRadioContext(track: QueueTrackInput | QueueTrackInput[]) {
 
 export function useQueueTrackActions() {
   const { queueNext, addToQueue } = useAudioQueueActions();
+  const { lounge, role } = useLounge();
   const { showSuccess } = useToast();
   const startRadio = useStartRadio();
+  const isLoungeListener = role === "listener";
+  const loungeLocked = isLoungeListener && !lounge?.guestQueueEnabled;
 
   return useCallback(
     (
@@ -64,6 +68,17 @@ export function useQueueTrackActions() {
         () => {
           if (insert(track, { source }) === "queued") showSuccess(message);
         };
+      if (isLoungeListener) {
+        return [
+          {
+            id: "queue-add",
+            label: "Add to Lounge",
+            icon: ListEnd,
+            disabled: disabled || loungeLocked,
+            onSelect: run(addToQueue, "Added to Lounge"),
+          },
+        ];
+      }
       const { tracks, label, single } = buildRadioContext(track);
       const radio = () => startRadio(radioSeedFor(tracks), { label, first: single });
       return [
@@ -90,6 +105,53 @@ export function useQueueTrackActions() {
         },
       ];
     },
-    [addToQueue, queueNext, showSuccess, startRadio],
+    [addToQueue, isLoungeListener, loungeLocked, queueNext, showSuccess, startRadio],
   );
+}
+
+export function useCollectionQueueItems() {
+  const { lounge, role: loungeRole } = useLounge();
+  const startRadio = useStartRadio();
+  return (
+    queue: (position: "next" | "end") => unknown,
+    disabled = false,
+    radio?: { seed: RadioSeed; label: string },
+  ) =>
+    loungeRole === "listener"
+      ? [
+          {
+            id: "queue-add",
+            label: "Add to Lounge",
+            icon: ListEnd,
+            disabled: disabled || !lounge?.guestQueueEnabled,
+            onSelect: () => queue("end"),
+          },
+        ]
+      : [
+          {
+            id: "queue-next",
+            label: "Play next",
+            icon: ListStart,
+            disabled,
+            onSelect: () => queue("next"),
+          },
+          {
+            id: "queue-add",
+            label: "Add to queue",
+            icon: ListEnd,
+            disabled,
+            onSelect: () => queue("end"),
+          },
+          ...(radio
+            ? [
+                {
+                  id: "radio",
+                  label: "Start radio",
+                  icon: Radio,
+                  disabled,
+                  onSelect: () => startRadio(radio.seed, { label: radio.label }),
+                },
+              ]
+            : []),
+        ];
 }

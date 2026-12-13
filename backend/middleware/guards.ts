@@ -13,6 +13,7 @@ import {
   resolveTokenUser,
 } from "../services/auth.ts";
 import { resolveSignedMediaUser } from "../services/speakers/signedUrl.ts";
+import { reauthRequiredPayload } from "../services/authMethods.ts";
 import type { AppEnv, RequestUser } from "./requestUser.ts";
 
 type SignedIn = AppEnv & { Variables: { user: RequestUser } };
@@ -62,12 +63,10 @@ export const requirePermission = (permission: Permission) =>
 
 export const requireRecentAuth = (maxAgeMinutes?: number) =>
   createMiddleware<SignedIn>(async (c, next) => {
-    if (!readContextUser(c)) return unauthorized(c);
+    const user = readContextUser(c);
+    if (!user) return unauthorized(c);
     if (!isRecentlyAuthenticated(c.req.header("authorization"), maxAgeMinutes)) {
-      return c.json(
-        { error: "reauth_required", message: "Please confirm your credentials to continue" },
-        401,
-      );
+      return c.json(reauthRequiredPayload(user.id), 401);
     }
     await next();
   });
@@ -125,6 +124,7 @@ const isConnectOpen = (method: string, path: string) =>
 const tokenPaths = [
   /^\/api\/library\/stream\/[^/]+\/[^/]+$/i,
   /^\/api\/library\/file-stream\/[^/]+\/[^/]+$/i,
+  /^\/api\/lounge\/[^/]+\/stream\/[^/]+$/i,
   /^\/api\/playlists\/stream\/[^/]+$/i,
   /^\/api\/playlists\/staging-stream\/[^/]+$/i,
   /^\/api\/deezer\/preview$/i,

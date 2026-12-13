@@ -4,6 +4,7 @@ import type {
   LibraryQueueSpec,
   QueueEntry,
   QueueSource,
+  QueueTrack,
   QueueTrackInput,
   RadioSeed,
   RepeatMode,
@@ -59,6 +60,7 @@ export type AudioQueueActionsValue = Pick<
   | "getBufferedEnd"
   | "subscribeSeek"
   | "seek"
+  | "setPlaybackRate"
   | "setVolume"
   | "setMuted"
   | "toggleMute"
@@ -86,6 +88,12 @@ export type AudioQueueActionsValue = Pick<
 >;
 
 export type AudioQueueValue = {
+  preview?: {
+    start: (track: QueueTrack) => void;
+    end: () => void;
+    active: boolean;
+    interrupted: { track: QueueEntry; position: number } | null;
+  };
   queue: QueueEntry[];
   upcoming: { index: number; track: QueueEntry }[];
   currentTrack: QueueEntry | null;
@@ -94,6 +102,7 @@ export type AudioQueueValue = {
   activeSource: QueueSource | null;
   playbackError: string | null;
   isActive: boolean;
+  isHydrated: boolean;
   isPlaying: boolean;
   isLoading: boolean;
   isStarting: boolean;
@@ -102,6 +111,7 @@ export type AudioQueueValue = {
   getBufferedEnd: () => number;
   subscribeSeek: (listener: () => void) => () => void;
   seek: (position: number) => void;
+  setPlaybackRate: (rate: number) => void;
   setVolume: (volume: number) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;

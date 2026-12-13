@@ -16,6 +16,8 @@ export type Scenario = {
   random?: true;
   writes?: true;
   activeJobs?: number;
+  method?: "POST";
+  expectedStatus?: number;
   requests: (context: PerfContext) => string[];
 };
 
@@ -106,19 +108,15 @@ export const scenarios: Scenario[] = [
   },
   {
     name: "favorites",
-    requests: () =>
-      (["artists", "albums", "tracks"] as const).map((kind) =>
-        library({
-          kind,
-          page: 1,
-          pageSize: 100,
-          sort: "favorited",
-          favorite: true,
-          ...(kind === "tracks" && { availableOnly: true }),
-        }),
-      ),
+    requests: () => ["/api/library/favorites/page?type=all&page=1&pageSize=100&direction=asc"],
   },
   { name: "search", requests: () => ["/api/search/library?q=perf%20track%20001&limit=20"] },
+  {
+    name: "track favorites",
+    requests: ({ trackId }) => [
+      `/api/library/favorites/tracks?ids=${trackId},${trackId + 1},${trackId + 2}`,
+    ],
+  },
   {
     name: "missing track Library file search",
     requests: ({ missingTrackJobId }) => [
@@ -154,6 +152,10 @@ export const scenarios: Scenario[] = [
   {
     name: "artist release archive",
     requests: () => [`/api/artists/${DISCOVER_ARTIST}/archive?page=2`],
+  },
+  {
+    name: "discover related artists",
+    requests: () => [`/api/discover/explore?seeds=${DISCOVER_ARTIST}`],
   },
   { name: "discover album", requests: () => [`/api/artists/release-group/${DISCOVER_ALBUM}`] },
   {
@@ -243,6 +245,12 @@ export const scenarios: Scenario[] = [
     },
   },
   {
+    name: "album Re-search eligibility",
+    method: "POST",
+    expectedStatus: 404,
+    requests: ({ albumId }) => [`/api/library/albums/${albumId}/research`],
+  },
+  {
     name: "album match",
     requests: ({ albumId }) => [`/api/library/albums/${albumId}/matches`],
   },
@@ -258,5 +266,28 @@ export const scenarios: Scenario[] = [
     name: "subsonic getSimilarSongs",
     random: true,
     requests: ({ trackId }) => [`/rest/getSimilarSongs?id=song:${trackId}&count=50`],
+  },
+  {
+    name: "discover recently added albums",
+    requests: () => [
+      library({
+        kind: "albums",
+        page: 1,
+        pageSize: 20,
+        sort: "newest",
+        source: "all",
+        compact: true,
+      }),
+    ],
+  },
+  {
+    name: "discover mixes and artists",
+    requests: () => [
+      "/api/discover",
+      "/api/discover/playlists/made-for-you",
+      "/api/discover/feedback",
+      "/api/discover/favorites",
+      "/api/discover/status",
+    ],
   },
 ];

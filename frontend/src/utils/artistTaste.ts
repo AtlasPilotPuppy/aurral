@@ -22,6 +22,17 @@ type ArtistRecordFields<Id> = {
   foreignArtistId?: string | null;
 };
 
+export function getCatalogArtistId(
+  artist?:
+    | (ArtistRecordFields<string | number> & {
+        navigateTo?: string | null;
+      })
+    | null,
+) {
+  const id = artist?.navigateTo || artist?.mbid || artist?.foreignArtistId || artist?.id;
+  return id && id !== "undefined" && id !== "null" ? String(id) : null;
+}
+
 export function getArtistRecordId(
   artist: ArtistRecordFields<string> | null | undefined,
 ): string | null | undefined;
@@ -74,7 +85,11 @@ export const buildArtistFeedbackPayload = (
   artistId: getArtistRecordId(artist),
   artistName: artist?.name || artist?.artistName || null,
   action,
-  sourceContext: options.sourceContext || artist?.sourceType || artist?.discoveryTier || null,
-  tagContext: collectTagContext(artist),
-  seedContext: collectSeedContext(artist, options.seedArtistName),
+  ...(action === "less_like_this"
+    ? { sourceContext: "dont_recommend", tagContext: [], seedContext: [] }
+    : {
+        sourceContext: options.sourceContext || artist?.sourceType || artist?.discoveryTier || null,
+        tagContext: collectTagContext(artist),
+        seedContext: collectSeedContext(artist, options.seedArtistName),
+      }),
 });

@@ -85,16 +85,8 @@ const ROUTES = [
       ];
     },
   },
-  { path: "/discover/news", module: routeModules.news },
+  { path: "/favorites", module: routeModules.favorites },
   { path: "/discover/releases", module: routeModules.releases },
-  {
-    path: "/discover/recommended/:view?",
-    module: routeModules.recommended,
-    queries: async (_params: Params<string>, { userId }: RouteContext) => {
-      const { discoveryQueryOptions } = await loadQueryOptions();
-      return [prefetchable(discoveryQueryOptions(userId))];
-    },
-  },
   {
     path: "/discover/trending/genres/:genreId",
     module: routeModules.trendingGenre,

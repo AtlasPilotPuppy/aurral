@@ -28,8 +28,15 @@ test("flow playback can opt out of listening history", () => {
   assert.equal(normalizePlaylistQueueTrack(track, { recordHistory: false }).recordHistory, false);
 });
 
-test("a Deezer preview in a playlist reaches the player as a preview", () => {
-  assert.equal(normalizePlaylistQueueTrack({ ...track, isPreview: true }).isPreview, true);
+test("playlist and saved Flow previews stay marked and out of listening history", () => {
+  for (const sample of [
+    { ...track, isPreview: true },
+    { ...track, status: "saved" as const },
+  ]) {
+    const queued = normalizePlaylistQueueTrack(sample, { recordHistory: true });
+    assert.equal(queued.isPreview, true);
+    assert.equal(queued.recordHistory, false);
+  }
   assert.equal(normalizePlaylistQueueTrack(track).isPreview, false);
 });
 
@@ -566,6 +573,26 @@ test("a missing track leaves the queue and the next one takes its place", () => 
   });
   assert.equal(empty.currentIndex, -1);
   assert.equal(empty.queue.length, 0);
+
+  const previews = queueReducer(initialQueueState, {
+    type: "PLAY_QUEUE",
+    tracks: queueTracks.slice(0, 4).map((track) => ({ ...track, isPreview: true })),
+  });
+  const firstMissing = queueReducer(previews, {
+    type: "REMOVE_MISSING",
+    entryId: entryOf(previews, "t0"),
+    autoplay: true,
+  });
+  assert.equal(currentId(firstMissing), "t1");
+  assert.equal(firstMissing.autoplay, true);
+  const secondMissing = queueReducer(firstMissing, {
+    type: "REMOVE_MISSING",
+    entryId: entryOf(firstMissing, "t1"),
+    autoplay: true,
+  });
+  assert.equal(currentId(secondMissing), "t2");
+  assert.equal(secondMissing.autoplay, false);
+  assert.equal(secondMissing.queue.length, 2);
 });
 
 test("clearing up next keeps the current track and undo brings the cleared tracks back", () => {
@@ -623,4 +650,40 @@ test("file names that match built-in object keys are not treated as known format
     resolveTrackStreamFormat({ finalPath: "/music/Artist/Album/01.constructor", quality: "FLAC" }),
     "flac",
   );
+});
+
+test("switching previews preserves the interrupted queue, position and playback intent", () => {
+  const original = queueReducer(initialQueueState, {
+    type: "PLAY_QUEUE",
+    tracks: [normalizeQueueTrack(track), normalizeQueueTrack({ ...track, id: "next" })],
+  });
+  const sample = normalizePreviewTrack({ title: "Clip", preview_url: "/clip" }, "Artist");
+  for (const playing of [true, false]) {
+    const first = queueReducer(original, {
+      type: "PREVIEW",
+      track: sample,
+      position: 102.5,
+      playing,
+    });
+    const second = queueReducer(first, {
+      type: "PREVIEW",
+      track: { ...sample, title: "Other" },
+      position: 3,
+      playing: true,
+    });
+    assert.equal(second.preview?.track.title, "Other");
+    assert.equal(second.preview?.position, 102.5);
+    const restored = queueReducer(second, { type: "END_PREVIEW" });
+    assert.equal(restored.autoplay, playing);
+    assert.equal(restored.queue, original.queue);
+    assert.equal(restored.playbackOrder, original.playbackOrder);
+    assert.equal(restored.currentIndex, original.currentIndex);
+    assert.equal(restored.preview, null);
+    const replacement = queueReducer(second, {
+      type: "PLAY_QUEUE",
+      tracks: [normalizeQueueTrack(track)],
+    });
+    assert.equal(replacement.preview, null);
+    assert.equal(queueReducer(replacement, { type: "END_PREVIEW" }), replacement);
+  }
 });

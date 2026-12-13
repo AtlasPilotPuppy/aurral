@@ -49,13 +49,13 @@ async function enqueueFetchedPlaylistImport(params: {
     externalId: params.playlist.id,
     externalUsername: params.playlist.externalUsername ?? params.externalUsername,
   };
-  // Only a synced import records where it came from, so only a synced import can repeat one: a one-time copy is its own editable playlist.
   const existing = syncEnabled ? findImportedPlaylist(params.userId, identity) : null;
   if (existing) return { success: true, alreadyAdded: true, playlistId: existing.id };
   const result = await enqueueImportedPlaylist({
     ownerUserId: params.userId,
     name: params.name,
     sourceName: params.list.label,
+    description: params.playlist.description,
     ...identity,
     externalName: (params.playlist.name || params.externalName || "").trim(),
     tracks: params.playlist.tracks,

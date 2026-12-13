@@ -1,10 +1,10 @@
 import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
 import {
-  countAvailableTracks,
-  countMissingTracks,
   getTrackAvailability,
   getTrackSearchAction,
+  playlistPlaybackCounts,
+  flowPlaybackCounts,
 } from "../../frontend/src/utils/trackAvailability.ts";
 
 test("availability counts playable completed tracks, including tracks reused from another playlist", () => {
@@ -18,9 +18,24 @@ test("availability counts playable completed tracks, including tracks reused fro
     { id: "track", status: "blocked" },
     { id: "track", status: "saved" },
   ];
-  assert.equal(countAvailableTracks(tracks), 2);
-  assert.equal(countMissingTracks(tracks), 2);
-  assert.equal(countAvailableTracks([]), 0);
+  assert.deepEqual(playlistPlaybackCounts(tracks), { full: 2, previews: 0, unavailable: 6 });
+  assert.deepEqual(playlistPlaybackCounts([]), { full: 0, previews: 0, unavailable: 0 });
+  assert.deepEqual(flowPlaybackCounts({ total: 10, done: 0, saved: 10 }), {
+    full: 0,
+    previews: 10,
+    unavailable: 0,
+  });
+  assert.deepEqual(flowPlaybackCounts({ total: 8, done: 2 }), playlistPlaybackCounts(tracks));
+  assert.deepEqual(
+    playlistPlaybackCounts([
+      ...tracks.slice(0, 2),
+      { id: "clip", status: "done", isPreview: true, streamUrl: "/p.mp3" },
+      { id: "saved", status: "saved", streamUrl: "/playlists/stream/1" },
+      { id: "unavailable", status: "done", isPreview: true },
+      { id: "pending", status: "pending", streamUrl: "/not-ready" },
+    ]),
+    { full: 2, previews: 2, unavailable: 2 },
+  );
   assert.deepEqual(
     tracks.map((track) => getTrackAvailability(track).label),
     [
@@ -35,7 +50,7 @@ test("availability counts playable completed tracks, including tracks reused fro
     ],
   );
   tracks[3] = { id: "track", status: "done", streamUrl: "/stream/3" };
-  assert.equal(countAvailableTracks(tracks), 3);
+  assert.deepEqual(playlistPlaybackCounts(tracks), { full: 3, previews: 0, unavailable: 5 });
 });
 
 test("a Deezer track without a preview says so instead of looking queued", () => {
@@ -50,7 +65,7 @@ test("a Deezer track without a preview says so instead of looking queued", () =>
   );
 });
 
-test("completed tracks without a stream URL offer a fresh search when availability is enabled", () => {
+test("completed tracks without a stream URL offer a fresh search", () => {
   for (const streamUrl of [undefined, null, ""]) {
     for (const qualityState of ["preferred", "upgrade"]) {
       const track = {
@@ -61,58 +76,66 @@ test("completed tracks without a stream URL offer a fresh search when availabili
         qualityState,
       };
       assert.equal(getTrackAvailability(track).label, "Missing");
-      assert.equal(getTrackSearchAction(track, true), "research");
+      assert.equal(getTrackSearchAction(track), "research");
     }
   }
 });
 
-test("availability search actions exclude available, queued, downloading and review tracks", () => {
-  assert.equal(getTrackSearchAction({ id: "track", status: "failed" }, true), "research");
+test("playlist search actions preserve upgrades and skip previews and active jobs", () => {
+  assert.equal(getTrackSearchAction({ id: "track", status: "failed" }), "research");
+  assert.equal(getTrackSearchAction({ id: "track", status: "done", isPreview: true }), null);
+  assert.equal(getTrackSearchAction({ id: "track", status: "cancelled" }), "research");
   for (const status of ["pending", "downloading", "blocked"] as const) {
-    assert.equal(getTrackSearchAction({ id: "track", status }, true), null);
+    assert.equal(getTrackSearchAction({ id: "track", status }), null);
   }
   assert.equal(
-    getTrackSearchAction(
-      {
-        id: "track",
-        status: "done",
-        streamUrl: "/stream/1",
-        qualityOwned: true,
-        qualityState: "upgrade",
-      },
-      true,
-    ),
-    null,
+    getTrackSearchAction({
+      id: "track",
+      status: "done",
+      streamUrl: "/stream/1",
+      qualityOwned: true,
+      qualityState: "upgrade",
+    }),
+    "upgrade",
   );
 });
 
 test("existing flow searches retain their upgrade eligibility rules", () => {
   assert.equal(getTrackSearchAction({ id: "track", status: "failed" }), "research");
   assert.equal(
-    getTrackSearchAction({
-      id: "track",
-      status: "done",
-      qualityOwned: true,
-      qualityState: "upgrade",
-    }),
+    getTrackSearchAction(
+      {
+        id: "track",
+        status: "done",
+        qualityOwned: true,
+        qualityState: "upgrade",
+      },
+      "flow",
+    ),
     "upgrade",
   );
   assert.equal(
-    getTrackSearchAction({
-      id: "track",
-      status: "done",
-      qualityOwned: true,
-      qualityState: "preferred",
-    }),
+    getTrackSearchAction(
+      {
+        id: "track",
+        status: "done",
+        qualityOwned: true,
+        qualityState: "preferred",
+      },
+      "flow",
+    ),
     null,
   );
   assert.equal(
-    getTrackSearchAction({
-      id: "track",
-      status: "done",
-      qualityOwned: false,
-      qualityState: "upgrade",
-    }),
+    getTrackSearchAction(
+      {
+        id: "track",
+        status: "done",
+        qualityOwned: false,
+        qualityState: "upgrade",
+      },
+      "flow",
+    ),
     null,
   );
 });

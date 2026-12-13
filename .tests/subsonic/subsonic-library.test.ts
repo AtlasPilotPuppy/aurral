@@ -542,6 +542,9 @@ test("resolves playlist descriptors to library tracks in bulk", () => {
         trackName: "Retagged Song",
         artistName: "Artist B feat. Guest",
         albumName: "Mbid Album",
+        libraryTrackId: retagged.id,
+        libraryAlbumId: album.id,
+        libraryArtistId: artistB.id,
       },
     },
   );
@@ -891,6 +894,10 @@ test("playlist entries resolve a featured library track by its performer or albu
 
   const storedId = idFor("shared-song", `${playlistId}:${jobIds[0]}`);
   assert.equal(await starMany(user, [storedId]), true);
+  const favorite = (viewer: typeof user) =>
+    subsonic.getTrackFavorites(viewer, [libraryTrack.id])[libraryTrack.id];
+  assert.deepEqual(favorite(user), { id: idFor("song", libraryTrack.identityKey), active: true });
+  assert.equal(favorite(createTestUser("subsonic-other-listener"))?.active, false);
   assert.deepEqual(
     subsonic.getStarredWithLibrary(user).songIds.sort(),
     [idFor("song", libraryTrack.identityKey), storedId].sort(),
@@ -901,6 +908,50 @@ test("playlist entries resolve a featured library track by its performer or albu
   assert.deepEqual(subsonic.getStarredWithLibrary(user).songIds, [
     idFor("song", libraryTrack.identityKey),
   ]);
+});
+
+test("a flow song keeps its Subsonic id when the next flow run replaces its job", async () => {
+  const { downloadTracker } =
+    await import("../../backend/services/downloadJobs/downloadTracker.ts");
+  const { flowPlaylistConfig } =
+    await import("../../backend/services/playlists/flowPlaylistConfig.ts");
+  const user = createTestUser("subsonic-flow-stable-id", "admin");
+  const flow = flowPlaylistConfig.createFlow({
+    name: "Stable Id Flow",
+    size: 1,
+    ownerUserId: user.id,
+  });
+  flowPlaylistConfig.setEnabled(flow.id, true);
+  const runWith = (filePath: string) => {
+    const jobId = requireFixture(
+      downloadTracker.addJob(
+        {
+          artistName: "Stable Artist",
+          albumName: "Stable Album",
+          trackName: "Stable Song",
+          trackMbid: "5f3f2d1a-1f14-4e2b-9c3a-6d1a2f6a0c11",
+        },
+        flow.id,
+      ),
+    );
+    downloadTracker.setDone(jobId, filePath, "Stable Album");
+    return jobId;
+  };
+
+  const firstJobId = runWith("/flows/stable-first.flac");
+  const firstEntry = subsonic.getSubsonicPlaylist(`flow:${flow.id}`, user)?.entry[0];
+  assert.ok(firstEntry != null);
+  assert.equal(subsonic.getSong(firstEntry.id, user)?.title, "Stable Song");
+
+  // The next run picks the same song again and replaces the run's jobs.
+  runWith("/flows/stable-second.flac");
+  downloadTracker.removeJob(firstJobId);
+  assert.ok(downloadTracker.getJob(firstJobId) == null);
+
+  const secondEntry = subsonic.getSubsonicPlaylist(`flow:${flow.id}`, user)?.entry[0];
+  assert.ok(secondEntry != null);
+  assert.equal(secondEntry.id, firstEntry.id);
+  assert.equal(subsonic.getSong(firstEntry.id, user)?.title, "Stable Song");
 });
 
 test("keeping a flow track moves its file into the Library, even under another playlist's locks", async () => {
@@ -2147,6 +2198,9 @@ test("Subsonic compilation songs resolve the performer's real artist ID and play
       trackName: "AHH YEA",
       artistName: "Playboi Carti",
       albumName: "GTA VI Soundtrack",
+      libraryTrackId: track.id,
+      libraryAlbumId: comp.id,
+      libraryArtistId: va.id,
       artistMbid: cartiMbid,
       artistMbids: [cartiMbid],
     },
@@ -2154,6 +2208,9 @@ test("Subsonic compilation songs resolve the performer's real artist ID and play
       trackName: "Untagged Cut",
       artistName: "Mystery Performer",
       albumName: "GTA VI Soundtrack",
+      libraryTrackId: untagged.id,
+      libraryAlbumId: comp.id,
+      libraryArtistId: va.id,
       artistMbid: null,
     },
   });

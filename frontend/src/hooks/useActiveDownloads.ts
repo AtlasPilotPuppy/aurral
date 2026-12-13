@@ -1,19 +1,21 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { parseResponse } from "hono/client";
-import { queryKeys } from "../queryClient.ts";
+import { queryClient, queryKeys } from "../queryClient.ts";
 import { libraryDownloadsClient } from "../utils/api/clients/libraryDownloads.ts";
 import type { ActiveDownloadTrack } from "../utils/activeDownloads.ts";
 import {
+  ACTIVE_DOWNLOAD_POLL_MS,
+  activeDownloadsPollInterval,
   hasActiveDownloads,
   indexActiveDownloads,
   isAlbumDownloading,
   isArtistDownloading,
   isTrackDownloading,
   normalizeActiveDownloads,
+  shouldRefetchActiveDownloads,
 } from "../utils/activeDownloads.ts";
-
-const ACTIVE_POLL_MS = 5_000;
+import { useWebSocketStatus } from "./useWebSocket.ts";
 
 const fetchActiveDownloads = async ({ signal }: { signal: AbortSignal }) =>
   normalizeActiveDownloads(
@@ -33,12 +35,22 @@ const sharedIndex = (data: Parameters<typeof indexActiveDownloads>[0]) => {
   return index;
 };
 
+export const refetchActiveDownloads = () => {
+  if (typeof document !== "undefined" && !shouldRefetchActiveDownloads(document.visibilityState)) {
+    return;
+  }
+  void queryClient.invalidateQueries({ queryKey: queryKeys.activeDownloads });
+};
+
 export function useActiveDownloads() {
+  const isConnected = useWebSocketStatus();
+
   const { data } = useQuery({
     queryKey: queryKeys.activeDownloads,
     queryFn: fetchActiveDownloads,
-    staleTime: ACTIVE_POLL_MS,
-    refetchInterval: (query) => (hasActiveDownloads(query.state.data) ? ACTIVE_POLL_MS : false),
+    staleTime: ACTIVE_DOWNLOAD_POLL_MS,
+    refetchInterval: (query) =>
+      activeDownloadsPollInterval(isConnected, hasActiveDownloads(query.state.data)),
   });
   return useMemo(() => {
     const index = sharedIndex(data);

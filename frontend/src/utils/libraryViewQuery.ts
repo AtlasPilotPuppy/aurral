@@ -19,7 +19,6 @@ import {
   LIBRARY_VIEWS,
   type LibraryViewId,
 } from "../navigation/libraryNavConfig";
-import { libraryPreviewData, libraryPreviewFavorites } from "./libraryPreviewData";
 import { queryKeys } from "../queryClient.ts";
 import {
   isLibraryStatus,
@@ -44,7 +43,6 @@ const SORTS = [
 const ARTIST_SORTS = SORTS.filter((sort) => sort.value !== "artist");
 
 const LIBRARY_SORT_OPTIONS: Partial<Record<LibraryViewId, SelectOption<string>[]>> = {
-  favorites: [{ value: "favorited", label: "Date favorited" }, ...SORTS],
   albums: SORTS,
   tracks: SORTS,
   artists: ARTIST_SORTS,
@@ -138,7 +136,7 @@ const FAVORITE_KIND_MAP = {
   tracks: "song",
 } as const;
 
-const favoriteIdsFromPages = (pages: LibraryPage[]) =>
+export const favoriteIdsFromPages = (pages: LibraryPage[]) =>
   new Set(
     (["artists", "albums", "tracks"] as const).flatMap((kind) =>
       pages
@@ -177,7 +175,6 @@ const fetchLibraryPages = async (
   {
     section,
     albumId,
-    artistId,
     pageIndex,
     pageSize: listPageSize = LIBRARY_PAGE_SIZE,
     query,
@@ -207,26 +204,6 @@ const fetchLibraryPages = async (
       { signal },
     );
   }
-  if (artistId) {
-    return Promise.all([
-      fetchLibraryPage({ kind: "albums", artistId, page: 1, pageSize }, { signal }),
-      fetchLibraryPage(
-        { kind: "tracks", artistId, page: 1, pageSize, availableOnly: true },
-        { signal },
-      ),
-      fetchLibraryPage(
-        {
-          kind: "tracks",
-          artistId,
-          page: 1,
-          pageSize: ARTIST_TOP_TRACKS,
-          sort: "plays",
-          availableOnly: true,
-        },
-        { signal },
-      ),
-    ]);
-  }
   if (section === "home") {
     return Promise.all([
       ...HOME_ALBUM_RAILS.map((rail) =>
@@ -255,28 +232,6 @@ const fetchLibraryPages = async (
       ),
     ]);
   }
-  if (section === "favorites") {
-    return Promise.all(
-      (["artists", "albums", "tracks"] as const).map((kind) =>
-        fetchLibraryPage(
-          {
-            kind,
-            page: pageIndex,
-            pageSize: listPageSize,
-            query,
-            genre,
-            status,
-            sort,
-            direction,
-            source: sourceParam,
-            favorite: true,
-            availableOnly: kind === "tracks" ? true : undefined,
-          },
-          { signal },
-        ),
-      ),
-    );
-  }
   return fetchLibraryPage(
     {
       kind: tab,
@@ -301,71 +256,58 @@ export type LibraryViewLibrary = ReturnType<typeof normalizeLibraryPages>;
 
 export type LibraryViewData = {
   homeData?: LibraryHomeResponse;
+  artistTracks?: { total: number; topTrackIds: number[] };
   nextData?: LibraryPageResponse | LibraryPageResponse[];
   pageResults?: (LibraryPage & { total?: number })[];
-  isPreview?: boolean;
   library?: LibraryViewLibrary;
   favoriteIds?: Set<string>;
 };
 
-const finishLibraryHomeView = (
-  source: string | undefined,
-  home: LibraryHomeResponse,
-): LibraryViewData => {
+async function fetchLibraryArtistView(
+  artistId: string,
+  signal: AbortSignal,
+): Promise<LibraryViewData> {
+  const pageSize = LIBRARY_PAGE_SIZE;
+  const pages = await Promise.all([
+    fetchLibraryPage({ kind: "albums", artistId, page: 1, pageSize }, { signal }),
+    fetchLibraryPage(
+      { kind: "tracks", artistId, page: 1, pageSize, availableOnly: true },
+      { signal },
+    ),
+    fetchLibraryPage(
+      {
+        kind: "tracks",
+        artistId,
+        page: 1,
+        pageSize: ARTIST_TOP_TRACKS,
+        sort: "plays",
+        availableOnly: true,
+      },
+      { signal },
+    ),
+  ]);
+  const [, available, mostPlayed] = pages;
+  return {
+    library: normalizeLibraryPages(pages),
+    favoriteIds: favoriteIdsFromPages(pages),
+    artistTracks: {
+      total: available.total,
+      topTrackIds: mostPlayed.tracks.map((track) => track.id),
+    },
+  };
+}
+
+const finishLibraryHomeView = (home: LibraryHomeResponse): LibraryViewData => {
   const library: LibraryViewLibrary = {
     artists: home.artists,
     albums: home.albums,
     tracks: [],
     genres: home.genres,
   };
-  const usePreview =
-    import.meta.env.DEV &&
-    !home.hasItems &&
-    !source &&
-    library.artists.length === 0 &&
-    library.albums.length === 0;
   return {
     homeData: home,
-    isPreview: usePreview,
-    library: usePreview ? libraryPreviewData : library,
-    favoriteIds: usePreview
-      ? new Set(libraryPreviewFavorites)
-      : favoriteIdsFromPages([{ artists: home.artists, albums: home.albums, tracks: [] }]),
-  };
-};
-
-const finishLibraryView = (
-  {
-    query,
-    genre,
-    status,
-    artist,
-    source,
-  }: Pick<LibraryViewRequest, "query" | "genre" | "status" | "artist" | "source">,
-  {
-    nextData,
-    pageResults,
     library,
-    favoriteIds,
-  }: Required<Omit<LibraryViewData, "isPreview" | "homeData">>,
-): LibraryViewData => {
-  const usePreview =
-    import.meta.env.DEV &&
-    pageResults.every((page) => Number(page.total || 0) === 0) &&
-    !query &&
-    !genre &&
-    !status &&
-    !artist &&
-    !source &&
-    library.artists.length === 0 &&
-    library.albums.length === 0 &&
-    library.tracks.length === 0;
-  return {
-    nextData,
-    pageResults,
-    isPreview: usePreview,
-    library: usePreview ? libraryPreviewData : library,
-    favoriteIds: usePreview ? new Set(libraryPreviewFavorites) : favoriteIds,
+    favoriteIds: favoriteIdsFromPages([{ artists: home.artists, albums: home.albums, tracks: [] }]),
   };
 };
 
@@ -426,18 +368,19 @@ export function libraryViewQueryOptions(input: LibraryViewQueryInput = {}) {
     enabled: !view.preview,
     staleTime: 15_000,
     ...(initialHome && {
-      initialData: finishLibraryHomeView(view.source, initialHome),
+      initialData: finishLibraryHomeView(initialHome),
       initialDataUpdatedAt: Date.now(),
     }),
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<LibraryViewData> => {
       if (isHome) {
         const home = await fetchLibraryHome(
           { source: view.source || undefined, limit: HOME_RAIL_SIZE },
           { signal },
         );
-        return finishLibraryHomeView(view.source, home);
+        return finishLibraryHomeView(home);
       }
-      const needsGenres = !view.albumId && !view.artistId;
+      if (view.artistId) return fetchLibraryArtistView(view.artistId, signal);
+      const needsGenres = !view.albumId;
       const [nextData, genres] = await Promise.all([
         fetchLibraryPages(view, signal),
         needsGenres
@@ -450,12 +393,12 @@ export function libraryViewQueryOptions(input: LibraryViewQueryInput = {}) {
           : Promise.resolve(null),
       ]);
       const pageResults = Array.isArray(nextData) ? nextData : [nextData];
-      return finishLibraryView(view, {
+      return {
         nextData,
         pageResults,
         library: normalizeLibraryPages(genres ? [...pageResults, genres] : pageResults),
         favoriteIds: favoriteIdsFromPages(pageResults),
-      });
+      };
     },
   });
 }

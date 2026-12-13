@@ -36,6 +36,8 @@ const {
 } = libraryStore;
 
 let user: NonNullable<ReturnType<typeof userOps.getUserById>>;
+let track: ReturnType<typeof upsertLibraryTrack>;
+let otherTrack: ReturnType<typeof upsertLibraryTrack>;
 let artist: import("../../backend/db/rows.ts").LibraryArtistsRow;
 
 beforeAll(() => {
@@ -65,7 +67,7 @@ beforeAll(() => {
       },
     },
   });
-  const track = upsertLibraryTrack({
+  track = upsertLibraryTrack({
     identityKey: "favorite-track",
     mbid: "33333333-3333-4333-8333-333333333333",
     title: "Favorite Track",
@@ -105,7 +107,7 @@ beforeAll(() => {
     title: "Other Album",
     albumArtist: otherArtist.name,
   });
-  const otherTrack = upsertLibraryTrack({
+  otherTrack = upsertLibraryTrack({
     identityKey: "other-track",
     title: "Other Track",
     artistName: otherArtist.name,
@@ -177,6 +179,14 @@ test("native favorites include only the favorited library entities", async () =>
     ["Favorite Track"],
   ]);
   assert.deepEqual(favorites.songIds, [song]);
+  const lookup = await library(user).request(
+    `/library/favorites/tracks?ids=${track.id},${otherTrack.id},${track.id},999999`,
+  );
+  assert.equal(lookup.status, 200);
+  assert.deepEqual(await lookup.json(), {
+    [track.id]: { id: song, active: true },
+    [otherTrack.id]: { id: "song:other-track", active: false },
+  });
   assert.equal(
     "path" in requireFixture(requireFixture(favorites.library.tracks[0]).files[0]),
     false,
@@ -252,6 +262,10 @@ test("native favorites rejects unknown targets without changing stars", async ()
 
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, "Invalid favorite target");
+  for (const ids of ["1e1", "1,2.1", "1,0", "9007199254740993", Array(251).fill("1").join(",")]) {
+    const lookup = await library(user).request(`/library/favorites/tracks?ids=${ids}`);
+    assert.equal(lookup.status, 400, ids);
+  }
   assert.equal(libraryService.getStarred(user).artist.length, 1);
 });
 
@@ -308,4 +322,73 @@ test("unfavoriting returns the removed stars so restoring keeps their original t
 
   await postLibrary("/favorites", { ids: [first, second], starred: false });
   assert.deepEqual(storedSongs(), []);
+});
+
+test("Favorites pages interleave saves with playable music before paging and isolate each listener", async () => {
+  const listener = userOps.getUserById(userOps.createUser("mixed", "hash")!.id)!;
+  const app = library(listener);
+  const playlist = { kind: "playlist", provider: "deezer", id: "123", name: "Saved mix" } as const;
+  const save = async (starred: boolean, starredAt?: number) => {
+    const response = await app.request("/discover/favorites", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item: playlist, starred, starredAt }),
+    });
+    assert.equal(response.status, 200);
+    const result: { starredAt?: number } = await response.json();
+    return result.starredAt;
+  };
+  await save(true);
+  await app.request("/library/favorites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ids: [
+        "artist:favorite-artist",
+        "song:favorite-track",
+        "song:favorite-track-two",
+        "album:favorite-album",
+      ],
+      starred: true,
+    }),
+  });
+  db.prepare(
+    "UPDATE subsonic_stars SET created_at=CASE entity_kind WHEN 'artist' THEN 1 WHEN 'playlist' THEN 3 WHEN 'song' THEN 4 ELSE 2 END WHERE user_id=?",
+  ).run(listener.id);
+  async function page(query: string, client = app) {
+    const response = await client.request("/library/favorites/page?" + query);
+    assert.equal(response.status, 200);
+    const data: InferResponseType<LibraryRoutes["favorites"]["page"]["$get"], 200> =
+      await response.json();
+    return data;
+  }
+  const first = await page("pageSize=2");
+  assert.equal(first.total, 4);
+  assert.equal(first.trackTotal, 1);
+  assert.deepEqual(
+    first.entries.map((row) => row.kind),
+    ["tracks", "catalog"],
+  );
+  assert.deepEqual(first.entries[1], {
+    kind: "catalog",
+    item: { ...playlist, artworkUrl: "https://api.deezer.com/playlist/123/image?size=big" },
+  });
+  assert.equal(first.pages.flatMap((p) => p.tracks).length, 1);
+  assert.deepEqual(
+    (await page("pageSize=2&page=2")).entries.map((row) => row.kind),
+    ["albums", "artists"],
+  );
+  assert.deepEqual(
+    (await page("type=tracks")).entries.map((row) => row.kind),
+    ["tracks"],
+  );
+  assert.deepEqual(
+    (await page("direction=desc&type=all&pageSize=1")).entries.map((row) => row.kind),
+    ["artists"],
+  );
+  const originalTime = await save(false);
+  await save(true, originalTime);
+  assert.deepEqual((await page("pageSize=2")).entries, first.entries);
+  assert.equal(libraryService.getStarred(listener).song.length, 1);
+  assert.equal((await page("type=playlists", library(user))).total, 0);
 });

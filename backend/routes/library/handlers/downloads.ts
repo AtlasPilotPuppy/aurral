@@ -1,5 +1,7 @@
+import { planLibraryAlbumResearch } from "../../../services/libraryAlbumResearchService.ts";
 import { Hono } from "hono";
 import * as v from "valibot";
+import { getDatabaseRevision } from "../../../config/db-sqlite.ts";
 import { libraryManager } from "../../../services/libraryManager.ts";
 import { noCache } from "../../../middleware/cacheHeaders.ts";
 import { requireAuth, requirePermission } from "../../../middleware/guards.ts";
@@ -19,10 +21,23 @@ import { asAppError } from "../../../../lib/errors.ts";
 import { isErrorStatus, isFailure } from "../../shared/errorStatus.ts";
 import { invalidateRequestsCache } from "../../requests.ts";
 
-export const getActiveLibraryDownloads = () => {
+let activeDownloadsCache: {
+  revision: string;
+  payload: {
+    albums: string[];
+    artists: string[];
+    tracks: { mbid: string | null; artistName: string; trackName: string }[];
+  };
+} | null = null;
+
+export function getActiveLibraryDownloads() {
+  const revision = getDatabaseRevision();
+  if (activeDownloadsCache && activeDownloadsCache.revision === revision) {
+    return activeDownloadsCache.payload;
+  }
   const albums = new Set<string>();
   const artists = new Set<string>();
-  const tracks = [];
+  const tracks: { mbid: string | null; artistName: string; trackName: string }[] = [];
   for (const row of downloadTracker.getActiveLibraryRefs()) {
     tracks.push({
       mbid: row.track_mbid || null,
@@ -33,8 +48,10 @@ export const getActiveLibraryDownloads = () => {
     if (row.album_mbid) albums.add(row.album_mbid);
     if (row.artist_mbid) artists.add(row.artist_mbid);
   }
-  return { albums: [...albums], artists: [...artists], tracks };
-};
+  const payload = { albums: [...albums], artists: [...artists], tracks };
+  activeDownloadsCache = { revision, payload };
+  return payload;
+}
 
 const id = v.union([v.string(), v.number()]);
 const text = v.optional(v.nullable(v.string()));
@@ -89,6 +106,53 @@ const statusQuery = v.object({
 
 export default new Hono<AppEnv>()
   .basePath("/library")
+  .post("/albums/:albumId/research", requireAuth, requirePermission("addAlbum"), async (c) => {
+    const albumId = Number(c.req.param("albumId"));
+    const plan = planLibraryAlbumResearch(albumId);
+    if (!plan.owned) return c.json({ error: "Album has no available Aurral-managed tracks" }, 404);
+    if (plan.skippedReasons.alreadySearching === plan.owned)
+      return c.json({ error: "A search for every track of this album is already running" }, 409);
+    if (!isAnyDownloadSourceConfigured()) {
+      const message = getDownloadSourceNotConfiguredMessage();
+      return c.json({ error: message, message }, 400);
+    }
+    if (!plan.queued) {
+      return c.json(
+        {
+          success: true,
+          operationId: null,
+          queued: 0,
+          skipped: plan.skipped,
+          skippedReasons: plan.skippedReasons,
+        },
+        200,
+      );
+    }
+    try {
+      const result = await playlistOperationQueue.enqueuePayload(
+        {
+          kind: "library-album-research",
+          label: `library-album-research:${albumId}`,
+          albumId,
+        },
+        { dedupeKey: `library-album-research:${albumId}` },
+      );
+      return c.json(
+        {
+          success: true,
+          operationId: result.operationId,
+          queued: plan.queued,
+          skipped: plan.skipped,
+          skippedReasons: plan.skippedReasons,
+        },
+        202,
+      );
+    } catch (error) {
+      const failure = asAppError(error);
+      logger.error("library", "Failed to queue album replacement search", failure?.message);
+      return c.json({ error: "Failed to queue album replacement search" }, 500);
+    }
+  })
   .post(
     "/downloads/tracks/:trackId/research",
     requireAuth,
@@ -201,7 +265,7 @@ export default new Hono<AppEnv>()
       );
     }
   })
-  .get("/downloads/active", noCache, async (c) => {
+  .get("/downloads/active", noCache, (c) => {
     try {
       return c.json(getActiveLibraryDownloads(), 200);
     } catch (error) {

@@ -81,29 +81,31 @@ export function usePlaylistCategories() {
 
 export function useImportClaims() {
   const { user } = useAuth();
-  const { data: claims } = useQuery({
+  const { data: playlists } = useQuery({
     ...playlistStatusQueryOptions(),
     enabled: false,
-    select: (status) =>
-      new Map(
-        status.staticPlaylists.flatMap(({ ownerUserId, importSource }) =>
-          ownerUserId === user?.id && importSource?.syncEnabled && importSource.externalId
-            ? [[`${importSource.provider}:${importSource.externalId}`, "synced"] as const]
-            : [],
-        ),
-      ),
+    select: (status) => status.staticPlaylists,
   });
+  const ids = useMemo(() => {
+    const result = new Map<string, string>();
+    for (const { id, ownerUserId, importSource } of playlists ?? []) {
+      if (ownerUserId === user?.id && importSource?.syncEnabled && importSource.externalId) {
+        result.set(`${importSource.provider}:${importSource.externalId}`, id);
+      }
+    }
+    return result;
+  }, [playlists, user?.id]);
   return useCallback(
-    (provider: string, externalId: string) => claims?.get(`${provider}:${externalId}`),
-    [claims],
+    (provider: string, externalId: string) => ids.get(`${provider}:${externalId}`),
+    [ids],
   );
 }
 
-export function usePlaylistClaims() {
+export function useSyncedPlaylistIds() {
   const claimOf = useImportClaims();
   return useCallback(
-    (playlist: { provider: BrowseProvider; id: string }) =>
-      claimOf(BROWSE_IMPORT_PROVIDERS[playlist.provider], playlist.id),
+    ({ provider, id }: { provider: BrowseProvider; id: string }) =>
+      claimOf(BROWSE_IMPORT_PROVIDERS[provider], id),
     [claimOf],
   );
 }

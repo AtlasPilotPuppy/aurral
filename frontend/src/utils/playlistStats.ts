@@ -11,6 +11,7 @@ export interface StaticPlaylist {
   artworkRevision?: number;
   id: string;
   name: string;
+  description?: string | null;
   ownerUserId: number | null;
   ownerUsername: string | null;
   members?: { id: number; username: string; handle: string | null }[];
@@ -20,7 +21,6 @@ export interface StaticPlaylist {
   createdAt: number;
   updatedAt: number;
   recordHistory: boolean;
-  showTrackAvailability: boolean;
   importSource: PlaylistStatusSnapshot["staticPlaylists"][number]["importSource"];
 }
 
@@ -29,15 +29,6 @@ export type PlaylistStatus = Omit<PlaylistStatusSnapshot, "staticPlaylists"> & {
 };
 
 const statCount = (value: number | null | undefined) => Number(value || 0);
-
-export const getFlowDisplayTrackCount = (
-  flow: Partial<Flow> | null | undefined,
-  stats: PlaylistStats | null | undefined,
-  trackListLength = 0,
-) => {
-  const found = Math.max(statCount(trackListLength), statCount(stats?.total));
-  return found > 0 ? found : statCount(flow?.size);
-};
 
 export const getStaticPlaylistTrackCount = (
   playlist: Partial<StaticPlaylist> | null | undefined,

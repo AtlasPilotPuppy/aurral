@@ -1,5 +1,7 @@
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 
+export const MODAL_INITIAL_FOCUS_ATTRIBUTE = "data-modal-initial-focus";
+
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -100,7 +102,13 @@ function isolateDialogBackground(dialog: HTMLElement) {
 
   if (branch.parentElement === document.body) {
     for (const sibling of document.body.children) {
-      if (sibling === branch || sibling.contains(dialog)) continue;
+      if (
+        sibling === branch ||
+        sibling.contains(dialog) ||
+        sibling.classList.contains("app-toast-container")
+      ) {
+        continue;
+      }
       isolateElement(sibling);
       isolated.push(sibling);
     }
@@ -119,7 +127,11 @@ interface ModalDialogOptions {
 }
 
 function trapFocusInDialog(dialog: HTMLElement, event: KeyboardEvent) {
-  const focusable = getFocusableElements(dialog);
+  const toastContainer = document.querySelector<HTMLElement>(".app-toast-container");
+  const focusable = [
+    ...getFocusableElements(dialog),
+    ...(toastContainer ? getFocusableElements(toastContainer) : []),
+  ];
   const first = focusable[0];
   const last = focusable.at(-1);
   if (!first || !last) {
@@ -127,15 +139,16 @@ function trapFocusInDialog(dialog: HTMLElement, event: KeyboardEvent) {
     dialog.focus({ preventScroll: true });
     return;
   }
-  const activeElement = document.activeElement;
-  const outside = !dialog.contains(activeElement);
-  if (event.shiftKey && (activeElement === first || outside)) {
-    event.preventDefault();
-    last.focus({ preventScroll: true });
-  } else if (!event.shiftKey && (activeElement === last || outside)) {
-    event.preventDefault();
-    first.focus({ preventScroll: true });
+  const activeElement =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const activeIndex = activeElement ? focusable.indexOf(activeElement) : -1;
+  event.preventDefault();
+  if (activeIndex < 0) {
+    (event.shiftKey ? last : first).focus();
+    return;
   }
+  const nextIndex = (activeIndex + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+  focusable[nextIndex]?.focus();
 }
 
 export function useModalDialog({
@@ -169,7 +182,10 @@ export function useModalDialog({
       const preferredFocus =
         initialFocusRef?.current || dialog.querySelector<HTMLElement>("[autofocus]");
       const nextFocus = preferredFocus || getFocusableElements(dialog)[0] || dialog;
+      // The initial focus is programmatic, so a tooltip trigger must not open its tooltip.
+      nextFocus.setAttribute(MODAL_INITIAL_FOCUS_ATTRIBUTE, "");
       nextFocus.focus({ preventScroll: true });
+      nextFocus.removeAttribute(MODAL_INITIAL_FOCUS_ATTRIBUTE);
       restoreBackground = isolateDialogBackground(dialog);
     }, 0);
 

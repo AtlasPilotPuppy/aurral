@@ -1,3 +1,4 @@
+import { getStarsChangedStmt, touchStars } from "./starChanges.ts";
 import * as v from "valibot";
 import { lenientCount, lenientText } from "./integrationData.ts";
 import { audioContentType } from "./audioFileStream.ts";
@@ -67,7 +68,6 @@ import type {
   LibraryArtistsRow,
   LibraryTracksRow,
   SubsonicRatingsRow,
-  SubsonicStarChangesRow,
   SubsonicStarsRow,
 } from "../db/rows.ts";
 import { libraryNameKey, subsonicId as idFor } from "./libraryMediaStore.ts";
@@ -926,6 +926,28 @@ const playlistSongCoverArt = (
   return trimmed ? idFor("album", `release-group:${trimmed}`) : undefined;
 };
 
+// A flow replaces its download jobs on every run, so an id keyed on the job would
+// stop resolving the next morning. Key a flow song on the song the flow picked.
+// A static playlist keeps its entries, so there its job id still stands.
+const flowSongIdentity = (job: DownloadJob) => {
+  const recording = String(job.trackMbid || "")
+    .trim()
+    .toLocaleLowerCase();
+  if (recording) return `recording:${recording}`;
+  const name = (value: unknown) =>
+    String(value || "")
+      .trim()
+      .toLocaleLowerCase()
+      .replace(/\s+/g, " ");
+  return `title:${name(job.artistName)}|${name(job.trackName)}`;
+};
+
+const playlistSongKey = (songKind: string, playlistId: string, job: DownloadJob) =>
+  `${playlistId}:${songKind === "flow-song" ? flowSongIdentity(job) : job.id}`;
+
+const playlistSongId = (songKind: string, playlistId: string, job: DownloadJob) =>
+  idFor(songKind, playlistSongKey(songKind, playlistId, job));
+
 function buildUnmatchedPlaylistSong(
   playlist: PlaylistOwner,
   kind: string,
@@ -936,7 +958,7 @@ function buildUnmatchedPlaylistSong(
   const artist = protocolArtist(null, job.artistName || "Unknown Artist");
   const format = jobAudioFormat(job.finalPath);
   const songKind = kind === "flow" ? "flow-song" : "shared-song";
-  const id = idFor(songKind, `${playlist.id}:${job.id}`);
+  const id = playlistSongId(songKind, playlist.id, job);
   const song: SubsonicSong = {
     id,
     isDir: false,
@@ -951,7 +973,10 @@ function buildUnmatchedPlaylistSong(
     contentType: audioContentType(format),
     created: isoDate(job.createdAt),
     // Stars on unmatched playlist songs stay keyed by the playlist song, not a library track.
-    starred: viewer.starredAt?.get(`${songKind}:${playlist.id}:${job.id}`),
+    // A star written before flow song ids named the song still sits under the job id.
+    starred:
+      viewer.starredAt?.get(`${songKind}:${playlistSongKey(songKind, playlist.id, job)}`) ??
+      viewer.starredAt?.get(`${songKind}:${playlist.id}:${job.id}`),
     track: job.trackNumber || 0,
     discNumber: job.discNumber || 1,
     duration: seconds(job.durationMs),
@@ -1008,6 +1033,15 @@ function playlistOwnsJob(
   );
 }
 
+// A flow song id names the song, not the job that downloaded it, so look through
+// the flow's current jobs as well. Ids a client still holds from before are the
+// job id, and resolve directly for as long as that job exists.
+function jobForPlaylistSongKey(playlist: PlaylistOwner, songKind: string, key: string) {
+  const direct = downloadTracker.getJob(key);
+  if (direct || songKind !== "flow-song") return direct ?? null;
+  return playlistJobs(playlist).find((job) => flowSongIdentity(job) === key) ?? null;
+}
+
 function playlistJobFromId(user: SubsonicUser, value: string) {
   const parsed = parseId(value);
   if (!parsed || !["flow-song", "shared-song"].includes(parsed.kind)) return null;
@@ -1016,7 +1050,7 @@ function playlistJobFromId(user: SubsonicUser, value: string) {
   const kind = parsed.kind === "flow-song" ? "flow" : "shared";
   const playlist = playlistFromId(user, idFor(kind, parsed.key.slice(0, separator)));
   if (!playlist) return null;
-  const job = downloadTracker.getJob(parsed.key.slice(separator + 1));
+  const job = jobForPlaylistSongKey(playlist, parsed.kind, parsed.key.slice(separator + 1));
   return job && playlistOwnsJob(playlist, job) && job.status === "done"
     ? { kind, playlist, job }
     : null;
@@ -1491,14 +1525,6 @@ const addStarStmt = db.prepare(
 const removeStarStmt = db.prepare(
   "DELETE FROM subsonic_stars WHERE user_id = ? AND entity_kind = ? AND entity_key = ?",
 );
-const touchStarsStmt = db.prepare(
-  `INSERT INTO subsonic_star_changes (user_id, changed_at) VALUES (?, ?)
-   ON CONFLICT(user_id) DO UPDATE SET changed_at = excluded.changed_at`,
-);
-const getStarsChangedStmt = db.prepare<[number], Pick<SubsonicStarChangesRow, "changed_at">>(
-  "SELECT changed_at FROM subsonic_star_changes WHERE user_id = ?",
-);
-
 function getPlayedAlbums(
   type: "frequent" | "recent",
   user: SubsonicUser,
@@ -1512,14 +1538,6 @@ function getPlayedAlbums(
     viewerFor(user),
   );
 }
-
-// Clients compare lastModified for equality/greater-than, so a star change must land strictly after
-// both the previous star timestamp and the library timestamp even on a fast clock.
-const touchStars = (userId: number) => {
-  const previous = Number(getStarsChangedStmt.get(userId)?.changed_at) || 0;
-  const floor = Math.max(previous, getLibraryIndexLastModified() ?? 0);
-  touchStarsStmt.run(userId, Math.max(Date.now(), floor + 1));
-};
 
 const trackFromJob = (job: DownloadJob | null | undefined) => {
   if (!job) return null;
@@ -1555,7 +1573,7 @@ const resolvePlaylistSong = (user: SubsonicUser, value: string) => {
   const kind = parsed.kind === "flow-song" ? "flow" : "shared";
   const playlist = playlistFromId(user, idFor(kind, parsed.key.slice(0, separator)));
   if (!playlist) return null;
-  const job = downloadTracker.getJob(parsed.key.slice(separator + 1));
+  const job = jobForPlaylistSongKey(playlist, parsed.kind, parsed.key.slice(separator + 1));
   if (!playlistOwnsJob(playlist, job) && job?.playlistType !== "library") return null;
   const track = trackFromJob(job);
   return track ? { kind, playlist, job, track } : null;
@@ -1635,7 +1653,7 @@ export function playlistTrackFavoriteIds(playlistId: string, jobs: DownloadJob[]
     const libraryTrack = owned[index]?.track;
     return libraryTrack
       ? idFor("song", libraryTrack.identityKey)
-      : idFor(kind, `${playlistId}:${job.id}`);
+      : playlistSongId(kind, playlistId, job);
   });
 }
 
@@ -1658,9 +1676,11 @@ export function keepPlaylistStarsInLibrary(playlistId: string) {
     jobs.forEach((job, index) => {
       const identityKey = owned[index]?.track.identityKey;
       if (!identityKey) return;
-      const key = `${playlistId}:${job.id}`;
-      copyPlaylistSongStarsStmt.run(identityKey, kind, key);
-      deletePlaylistSongStarsStmt.run(kind, key);
+      // A star written before flow song ids named the song still sits under the job id.
+      for (const key of [playlistSongKey(kind, playlistId, job), `${playlistId}:${job.id}`]) {
+        copyPlaylistSongStarsStmt.run(identityKey, kind, key);
+        deletePlaylistSongStarsStmt.run(kind, key);
+      }
     });
   })();
 }
@@ -2215,6 +2235,35 @@ export function getLibraryStars(user: SubsonicUser) {
   return { keys, favorites };
 }
 
+const favoriteTrackKeys = db.prepare<
+  [number, string],
+  Pick<LibraryTracksRow, "id" | "identity_key"> & { starred: number }
+>(`
+  SELECT t.id, t.identity_key, s.user_id IS NOT NULL AS starred
+  FROM library_tracks t
+  LEFT JOIN subsonic_stars s ON s.user_id = ? AND s.entity_kind = 'song' AND s.entity_key = t.identity_key
+  WHERE t.id IN (SELECT value FROM json_each(?))
+`);
+
+const playlistSongStars = db.prepare<[number], StarKey>(
+  "SELECT entity_kind, entity_key FROM subsonic_stars WHERE user_id=? AND entity_kind IN ('flow-song', 'shared-song')",
+);
+
+export function getTrackFavorites(user: RequestUser, ids: number[]) {
+  const playlistStars = libraryStarRows(user, playlistSongStars.all(user.id));
+  const songs = new Set(
+    playlistStars.filter((row) => row.entity_kind === "song").map((row) => row.entity_key),
+  );
+  return Object.fromEntries(
+    favoriteTrackKeys
+      .all(user.id, JSON.stringify(ids))
+      .map(({ id, identity_key, starred }) => [
+        id,
+        { id: idFor("song", identity_key), active: !!starred || songs.has(identity_key) },
+      ]),
+  );
+}
+
 const appendStarredPlaylistSong = (
   starred: StarredResult,
   library: IndexedLibrary,
@@ -2225,8 +2274,9 @@ const appendStarredPlaylistSong = (
   if (separator <= 0) return;
   const kind = parsed.kind === "flow-song" ? "flow" : "shared";
   const playlist = playlistFromId(user, idFor(kind, parsed.key.slice(0, separator)));
-  const job = downloadTracker.getJob(parsed.key.slice(separator + 1));
-  if (!playlist || !job || !playlistOwnsJob(playlist, job)) return;
+  if (!playlist) return;
+  const job = jobForPlaylistSongKey(playlist, parsed.kind, parsed.key.slice(separator + 1));
+  if (!job || !playlistOwnsJob(playlist, job)) return;
   // Rows still flagged as playlist songs did not resolve to a library track above.
   const updatedAt = getCustomArtworkMap("playlist-track", [job.id]).get(String(job.id));
   starred.song.push(toPlaylistSong(playlist, kind, job, library, null, updatedAt || null));
@@ -2368,21 +2418,46 @@ export function getTopSongs(
   return library.tracks.map((track) => toSong(library, track));
 }
 
+function ownerUsernameLookup(ownerIds: (number | null | undefined)[]) {
+  const names = new Map<number, string>();
+  for (const rawId of ownerIds) {
+    const id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id <= 0 || names.has(id)) continue;
+    names.set(id, userOps.getUserById(id)?.username || "");
+  }
+  return (rawId: number | null | undefined) => names.get(Number(rawId)) || "";
+}
+
 export function getSubsonicPlaylists(user: SubsonicUser) {
   const artworkRevision = getCustomArtworkRevision("playlist-track");
   const coverRevisions = getPlaylistArtworkRevisions();
-  const flows = visibleFlows(user).map((flow) => {
-    const jobs = visiblePlaylistJobs(flow);
-    const artworkChangedAt = latestArtworkChange(
-      getCustomArtworkMap(
-        "playlist-track",
-        jobs.map((job) => job.id),
-      ),
-    );
+  const userFlows = visibleFlows(user);
+  const userStatic = flowPlaylistConfig.getStaticPlaylistsForUser(user);
+  const ownerOf = ownerUsernameLookup([
+    ...userFlows.map((flow) => flow.ownerUserId),
+    ...userStatic.map((playlist) => playlist.ownerUserId),
+  ]);
+  const flowJobs = userFlows.map((flow) => visiblePlaylistJobs(flow));
+  const staticJobs = userStatic.map((playlist) =>
+    visiblePlaylistJobs(playlist, { includePending: true }),
+  );
+  const allJobIds = [...flowJobs, ...staticJobs].flatMap((jobs) => jobs.map((job) => job.id));
+  const customArtwork = getCustomArtworkMap("playlist-track", allJobIds);
+  const latestChangedFor = (jobs: DownloadJob[]) => {
+    let latest = 0;
+    for (const job of jobs) {
+      const changed = customArtwork.get(String(job.id)) || 0;
+      if (changed > latest) latest = changed;
+    }
+    return latest;
+  };
+  const flows = userFlows.map((flow, index) => {
+    const jobs = flowJobs[index] ?? [];
+    const artworkChangedAt = latestChangedFor(jobs);
     const playlist: SubsonicPlaylist = {
       id: idFor("flow", flow.id),
       name: flow.name,
-      owner: userOps.getUserById(flow.ownerUserId)?.username || "",
+      owner: ownerOf(flow.ownerUserId),
       coverArt: playlistCoverArt("flow", flow.id, coverRevisions.get(flow.id)),
       songCount: jobs.length,
       duration: jobs.reduce((total, job) => total + seconds(job.durationMs), 0),
@@ -2400,18 +2475,13 @@ export function getSubsonicPlaylists(user: SubsonicUser) {
     if (flow.description) playlist.comment = flow.description;
     return playlist;
   });
-  const staticPlaylists = flowPlaylistConfig.getStaticPlaylistsForUser(user).map((playlist) => {
-    const jobs = visiblePlaylistJobs(playlist, { includePending: true });
-    const artworkChangedAt = latestArtworkChange(
-      getCustomArtworkMap(
-        "playlist-track",
-        jobs.map((job) => job.id),
-      ),
-    );
+  const staticPlaylists = userStatic.map((playlist, index) => {
+    const jobs = staticJobs[index] ?? [];
+    const artworkChangedAt = latestChangedFor(jobs);
     const value: SubsonicPlaylist = {
       id: idFor("shared", playlist.id),
       name: playlist.name,
-      owner: userOps.getUserById(playlist.ownerUserId)?.username || "",
+      owner: ownerOf(playlist.ownerUserId),
       ...(playlist.memberUserIds && { allowedUser: allowedUsers(playlist) }),
       coverArt: playlistCoverArt("shared", playlist.id, coverRevisions.get(playlist.id)),
       songCount: jobs.length,

@@ -1,28 +1,25 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
-import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { InfiniteData, QueryKey } from "@tanstack/react-query";
 import type { ApiError } from "../utils/api/core.ts";
 import { getApiErrorMessage, getApiErrorText } from "../utils/api/errors.ts";
 import {
-  LIBRARY_LOOKUP_BATCH_SIZE,
-  libraryLookupBatchQuery,
   lookupAlbumsInLibraryBatch,
   requestAlbumFromSearch,
-  type ArtistsInLibrary,
 } from "../utils/api/endpoints/library.ts";
-import { parseResponse } from "hono/client";
-import { staticPlaylistsClient } from "../utils/api/clients/staticPlaylists.ts";
 import { DotLoader } from "../components/DotLoader";
 import { SkeletonSearchResults, SkeletonStatus } from "../components/Skeletons";
 import {
+  labelSearchQuery,
   librarySearchQuery,
   playlistSearchQuery,
   searchCatalog,
   unifiedSearchQuery,
+  type LabelSearchItem,
 } from "../utils/api/endpoints/search.ts";
 import SearchAlbumResults, { isSearchAlbum } from "../components/SearchAlbumResults";
 import SearchArtistResults from "../components/SearchArtistResults";
-import { TrackPlaylistMenu, type QueueMenuItem } from "../components/TrackPlaylistMenu";
+import SearchLabelResults from "../components/SearchLabelResults";
 import { buildSearchSections, type SearchItem } from "../utils/searchNavigation";
 import SearchUnifiedResults, { hasUnifiedResults } from "./SearchUnifiedResults";
 import { useCollectionTint } from "../hooks/useCollectionTint.ts";
@@ -35,8 +32,6 @@ import { useArtistTasteFeedback } from "../hooks/useArtistTasteFeedback";
 import { useBlockedGenres } from "../hooks/useBlockedGenres";
 import type { ArtistFeedbackAction, ArtistFeedbackSource } from "../utils/artistTaste";
 import { queryKeys } from "../queryClient.ts";
-import { useStaticPlaylists } from "../hooks/useStaticPlaylists";
-import { getArtistRecordId } from "../utils/artistTaste";
 import { describeAlbumRequestResult } from "../utils/albumAddAction";
 import {
   PAGE_SIZE,
@@ -48,11 +43,10 @@ import {
   dedupeArtists,
   dedupeAlbums,
   readUnifiedFilter,
-  searchTrackPayload,
   type UnifiedFilter,
 } from "./searchPageUtils";
+import { LegacyRecommendationsRedirect } from "../navigation/discoverRoute";
 import { Navigate, useSearchParams } from "react-router";
-import { RECOMMENDED_PATH, recommendedListPath } from "../navigation/recommendedPath.ts";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import {
   Ban,
@@ -68,6 +62,7 @@ import {
 import TooltipButton from "../components/TooltipButton";
 import Tooltip from "../components/Tooltip";
 import StatePanel from "../components/StatePanel";
+import "./LabelPage.css";
 
 type CatalogSearchPage = Awaited<ReturnType<typeof searchCatalog>>;
 type SearchResultItem = SearchItem & {
@@ -78,7 +73,6 @@ type AlbumActionTarget = Pick<
   SearchResultItem,
   "id" | "title" | "artistMbid" | "artistName" | "inLibrary" | "monitored"
 > & { status?: string | null };
-type PlaylistTarget = { mode: "new"; name: string } | { mode: "existing"; playlistId: string };
 type AlbumLibraryState =
   | boolean
   | {
@@ -90,8 +84,6 @@ type AlbumLibraryState =
     };
 
 const EMPTY_SEARCH_PAGES: CatalogSearchPage[] = [];
-const combineLibraryLookup = (queries: { data?: ArtistsInLibrary }[]): ArtistsInLibrary =>
-  queries.reduce<ArtistsInLibrary>((merged, query) => ({ ...merged, ...query.data }), {});
 const LIBRARY_RESULT_LIMIT = 6;
 const UNIFIED_RESULT_LIMIT = 20;
 const PLAYLISTS_UNAVAILABLE = "Deezer did not answer. Try again in a moment.";
@@ -102,6 +94,7 @@ const UNIFIED_SKELETON_MODES = {
   singles: "albums",
   artists: "round-artists",
   playlists: "albums",
+  labels: "artist-list",
 } as const;
 
 const getArtistName = (artist: SearchResultItem | null | undefined) =>
@@ -175,19 +168,24 @@ function resolveSearchSkeletonMode({
 
 function resolveSearchLoading({
   isPlaylistTab,
+  isLabelTab,
   isUnifiedSearch,
   libraryLoading,
   playlistsLoading,
+  labelsLoading,
   unifiedLoading,
   catalogLoading,
 }: {
   isPlaylistTab: boolean;
+  isLabelTab: boolean;
   isUnifiedSearch: boolean;
   libraryLoading: boolean;
   playlistsLoading: boolean;
+  labelsLoading: boolean;
   unifiedLoading: boolean;
   catalogLoading: boolean;
 }) {
+  if (isLabelTab) return labelsLoading;
   if (isPlaylistTab) return libraryLoading || playlistsLoading;
   if (isUnifiedSearch) return unifiedLoading || libraryLoading;
   return catalogLoading;
@@ -195,17 +193,24 @@ function resolveSearchLoading({
 
 function resolveSearchError({
   isPlaylistTab,
+  isLabelTab,
   isUnifiedSearch,
   playlistsIsError,
   playlistsCount,
+  labelsError,
   catalogError,
 }: {
   isPlaylistTab: boolean;
+  isLabelTab: boolean;
   isUnifiedSearch: boolean;
   playlistsIsError: boolean;
   playlistsCount: number;
+  labelsError: ApiError | null;
   catalogError: ApiError | null;
 }) {
+  if (isLabelTab) {
+    return getApiErrorText(labelsError, "message") || labelsError?.message || null;
+  }
   if (isPlaylistTab) {
     return playlistsIsError && playlistsCount === 0 ? PLAYLISTS_UNAVAILABLE : null;
   }
@@ -227,6 +232,7 @@ function useSearchRouteParams() {
   const isAlbumSearch = normalizedType === "album";
   const isUnifiedSearch = normalizedType === "unified" && Boolean(trimmedQuery);
   const isPlaylistTab = isUnifiedSearch && activeFilter === "playlists";
+  const isLabelTab = isUnifiedSearch && activeFilter === "labels";
   const pageTitle = useMemo(
     () => resolveSearchPageTitle(isTagSearch, isAlbumSearch, trimmedQuery),
     [isTagSearch, isAlbumSearch, trimmedQuery],
@@ -272,6 +278,7 @@ function useSearchRouteParams() {
     isAlbumSearch,
     isUnifiedSearch,
     isPlaylistTab,
+    isLabelTab,
     pageTitle,
     albumSort,
     tagName,
@@ -381,100 +388,6 @@ function useSearchAlbumLibraryStatus({
   return { pendingAlbumIds, withAlbumLibraryState, handleAlbumAction };
 }
 
-function useSearchSongMenu() {
-  const { showSuccess, showError } = useToast();
-  const {
-    staticPlaylists,
-    setStaticPlaylists,
-    playlistsLoading: playlistModalLoading,
-    playlistsError: playlistModalError,
-    setPlaylistsError: setPlaylistModalError,
-    loadStaticPlaylists,
-  } = useStaticPlaylists();
-  const [playlistMenuSavingKey, setPlaylistMenuSavingKey] = useState("");
-
-  const handleSearchTrackAdd = useCallback(
-    async (track: SearchItem, target: PlaylistTarget) => {
-      const payload = searchTrackPayload(track);
-      if (!payload.artistName || !payload.trackName) {
-        showError("Track details are incomplete");
-        return;
-      }
-      const savingKey = String(track.id ?? track.trackMbid ?? "");
-      setPlaylistModalError("");
-      setPlaylistMenuSavingKey(savingKey);
-      try {
-        if (target.mode === "new") {
-          const name = String(target.name || "").trim() || "Playlist";
-          await parseResponse(
-            staticPlaylistsClient["static-playlists"].$post({ json: { name, tracks: [payload] } }),
-          );
-          showSuccess(`Track saved to ${name}`);
-        } else {
-          const targetPlaylist = staticPlaylists.find(
-            (playlist) => playlist.id === target.playlistId,
-          );
-          await parseResponse(
-            staticPlaylistsClient["static-playlists"][":playlistId"].tracks.$post({
-              param: { playlistId: encodeURIComponent(target.playlistId) },
-              json: { tracks: [payload] },
-            }),
-          );
-          showSuccess(`Track added to ${targetPlaylist?.name || "playlist"}`);
-        }
-        const nextPlaylists = await loadStaticPlaylists();
-        if (nextPlaylists) setStaticPlaylists(nextPlaylists);
-      } catch (err) {
-        const message = getApiErrorMessage(err, "Failed to save track to playlist");
-        setPlaylistModalError(message);
-        showError(message);
-      } finally {
-        setPlaylistMenuSavingKey("");
-      }
-    },
-    [
-      loadStaticPlaylists,
-      setPlaylistModalError,
-      setStaticPlaylists,
-      staticPlaylists,
-      showError,
-      showSuccess,
-    ],
-  );
-
-  return useCallback(
-    (song: SearchItem, queueItems: QueueMenuItem[]) => {
-      const savingKey = String(
-        song.id ?? song.trackMbid ?? `${song.artistName || ""}:${song.title || ""}`,
-      );
-      return (
-        <TrackPlaylistMenu
-          track={song}
-          queueItems={queueItems}
-          triggerVariant={queueItems.length ? "kebab" : "expand"}
-          triggerLabel="Add to playlist"
-          playlists={staticPlaylists}
-          loading={playlistModalLoading}
-          saving={playlistMenuSavingKey === savingKey}
-          error={playlistModalError}
-          defaultNewPlaylistName={`${song.artistName || "Artist"} Picks`}
-          menuVariant="search-suggestion"
-          onLoadPlaylists={loadStaticPlaylists}
-          onSelect={(target: PlaylistTarget) => handleSearchTrackAdd(song, target)}
-        />
-      );
-    },
-    [
-      handleSearchTrackAdd,
-      loadStaticPlaylists,
-      playlistMenuSavingKey,
-      playlistModalError,
-      playlistModalLoading,
-      staticPlaylists,
-    ],
-  );
-}
-
 function useSearchQueries(route: ReturnType<typeof useSearchRouteParams>) {
   const {
     trimmedQuery,
@@ -498,7 +411,7 @@ function useSearchQueries(route: ReturnType<typeof useSearchRouteParams>) {
 
   const unifiedQuery = useQuery({
     ...unifiedSearchQuery(trimmedQuery, UNIFIED_RESULT_LIMIT),
-    enabled: isUnifiedSearch,
+    enabled: isUnifiedSearch && !route.isLabelTab,
   });
   const catalogQuery = useInfiniteQuery<
     CatalogSearchPage,
@@ -539,11 +452,15 @@ function useSearchQueries(route: ReturnType<typeof useSearchRouteParams>) {
   });
   const libraryQuery = useQuery({
     ...librarySearchQuery(trimmedQuery, LIBRARY_RESULT_LIMIT),
-    enabled: isUnifiedSearch,
+    enabled: isUnifiedSearch && !route.isLabelTab,
   });
   const playlistsQuery = useQuery({
     ...playlistSearchQuery(trimmedQuery),
     enabled: isUnifiedSearch && (activeFilter === "all" || isPlaylistTab),
+  });
+  const labelsQuery = useQuery({
+    ...labelSearchQuery(trimmedQuery),
+    enabled: route.isLabelTab,
   });
 
   const searchPages = catalogQuery.data?.pages || EMPTY_SEARCH_PAGES;
@@ -567,32 +484,11 @@ function useSearchQueries(route: ReturnType<typeof useSearchRouteParams>) {
     catalogQuery,
     libraryQuery,
     playlistsQuery,
+    labelsQuery,
     rawUnifiedResults,
     rawResults,
     statusAlbums,
   };
-}
-
-function useSearchLibraryLookup(
-  isAlbumSearch: boolean,
-  isUnifiedSearch: boolean,
-  results: SearchResultItem[],
-) {
-  const batches = useMemo(() => {
-    if (isAlbumSearch || isUnifiedSearch) return [];
-    const ids = results.map((artist) => getArtistRecordId(artist));
-    const uniqueIds = [...new Set<string>(ids.filter((id): id is string => Boolean(id)))];
-    const chunks = [];
-    for (let index = 0; index < uniqueIds.length; index += LIBRARY_LOOKUP_BATCH_SIZE) {
-      chunks.push(uniqueIds.slice(index, index + LIBRARY_LOOKUP_BATCH_SIZE));
-    }
-    return chunks;
-  }, [isAlbumSearch, isUnifiedSearch, results]);
-
-  return useQueries({
-    queries: batches.map((ids) => libraryLookupBatchQuery(ids)),
-    combine: combineLibraryLookup,
-  });
 }
 
 function SearchGenreMenu({
@@ -985,21 +881,21 @@ function SearchResultsBody({
   catalogFailed,
   emptyMessage,
   isUnifiedSearch,
+  isLabelTab,
   isAlbumSearch,
   isTagSearch,
   sections,
+  labels,
   activeFilter,
   trimmedQuery,
   filterPath,
   canAddAlbum,
   pendingAlbumIds,
   onAlbumAction,
-  renderSongMenu,
   onArtistFeedback,
   artistFeedbackLookup,
   displayedResults,
   albumViewMode,
-  libraryLookup,
   tagViewMode,
   tagGridColumns,
   showLoadMore,
@@ -1009,16 +905,17 @@ function SearchResultsBody({
   catalogFailed: boolean;
   emptyMessage: string;
   isUnifiedSearch: boolean;
+  isLabelTab: boolean;
   isAlbumSearch: boolean;
   isTagSearch: boolean;
   sections: ReturnType<typeof buildSearchSections<SearchResultItem>>;
+  labels: LabelSearchItem[];
   activeFilter: UnifiedFilter;
   trimmedQuery: string;
   filterPath: (filter: UnifiedFilter) => string;
   canAddAlbum: boolean;
   pendingAlbumIds: Record<string, boolean>;
   onAlbumAction: (album: AlbumActionTarget) => Promise<void>;
-  renderSongMenu: (song: SearchItem, queueItems: QueueMenuItem[]) => ReactNode;
   onArtistFeedback: (
     artist: ArtistFeedbackSource,
     action: ArtistFeedbackAction,
@@ -1027,7 +924,6 @@ function SearchResultsBody({
   artistFeedbackLookup: ReturnType<typeof useArtistTasteFeedback>["lookup"];
   displayedResults: SearchResultItem[];
   albumViewMode: "grid" | "list";
-  libraryLookup: ArtistsInLibrary;
   tagViewMode: string;
   tagGridColumns: number;
   showLoadMore: boolean;
@@ -1045,7 +941,9 @@ function SearchResultsBody({
   }
 
   let resultsContent: ReactNode;
-  if (isUnifiedSearch) {
+  if (isLabelTab) {
+    resultsContent = <SearchLabelResults labels={labels} />;
+  } else if (isUnifiedSearch) {
     resultsContent = (
       <div className="search-page__unified">
         <SearchUnifiedResults
@@ -1056,7 +954,6 @@ function SearchResultsBody({
           canAddAlbum={canAddAlbum}
           pendingAlbumIds={pendingAlbumIds}
           onAlbumAction={onAlbumAction}
-          renderSongMenu={renderSongMenu}
           onArtistFeedback={onArtistFeedback}
           artistFeedbackLookup={artistFeedbackLookup}
         />
@@ -1076,7 +973,6 @@ function SearchResultsBody({
     resultsContent = (
       <SearchArtistResults
         artists={displayedResults}
-        libraryLookup={libraryLookup}
         onArtistFeedback={onArtistFeedback}
         artistFeedbackLookup={artistFeedbackLookup}
         variant={isTagSearch ? tagViewMode : "square"}
@@ -1253,6 +1149,35 @@ function useSearchViewState(trimmedQuery: string, isAlbumSearch: boolean) {
   };
 }
 
+function resolveSearchIsEmpty({
+  route,
+  sections,
+  labelCount,
+  displayedCount,
+}: {
+  route: ReturnType<typeof useSearchRouteParams>;
+  sections: ReturnType<typeof buildSearchSections<SearchResultItem>>;
+  labelCount: number;
+  displayedCount: number;
+}) {
+  if (route.isLabelTab) return labelCount === 0;
+  if (route.isUnifiedSearch) return !hasUnifiedResults(sections, route.activeFilter);
+  return displayedCount === 0;
+}
+
+function isCatalogFailed(
+  route: ReturnType<typeof useSearchRouteParams>,
+  unifiedIsError: boolean,
+  catalogUnavailable: boolean,
+) {
+  return (
+    route.isUnifiedSearch &&
+    !route.isPlaylistTab &&
+    !route.isLabelTab &&
+    (unifiedIsError || catalogUnavailable)
+  );
+}
+
 function deriveSearchStatus({
   route,
   queries,
@@ -1269,28 +1194,32 @@ function deriveSearchStatus({
   const searchUpdating = !route.isUnifiedSearch && queries.catalogQuery.isPlaceholderData;
   const loading = resolveSearchLoading({
     isPlaylistTab: route.isPlaylistTab,
+    isLabelTab: route.isLabelTab,
     isUnifiedSearch: route.isUnifiedSearch,
     libraryLoading: queries.libraryQuery.isLoading,
     playlistsLoading: queries.playlistsQuery.isLoading,
+    labelsLoading: queries.labelsQuery.isLoading,
     unifiedLoading: queries.unifiedQuery.isLoading,
     catalogLoading: queries.catalogQuery.isLoading,
   });
-  const catalogFailed =
-    route.isUnifiedSearch &&
-    !route.isPlaylistTab &&
-    (queries.unifiedQuery.isError || catalogUnavailable);
+  const catalogFailed = isCatalogFailed(route, queries.unifiedQuery.isError, catalogUnavailable);
   const error = resolveSearchError({
     isPlaylistTab: route.isPlaylistTab,
+    isLabelTab: route.isLabelTab,
     isUnifiedSearch: route.isUnifiedSearch,
     playlistsIsError: queries.playlistsQuery.isError,
     playlistsCount: sections.playlists.length,
+    labelsError: queries.labelsQuery.error,
     catalogError: queries.catalogQuery.error,
   });
   const hasMore = !searchUpdating && queries.catalogQuery.hasNextPage === true;
-  const showContent = !loading && Boolean(route.query);
-  const isEmpty = route.isUnifiedSearch
-    ? !hasUnifiedResults(sections, route.activeFilter)
-    : displayedCount === 0;
+  const showContent = !loading && Boolean(route.query) && !(route.isLabelTab && error);
+  const isEmpty = resolveSearchIsEmpty({
+    route,
+    sections,
+    labelCount: queries.labelsQuery.data?.items.length ?? 0,
+    displayedCount,
+  });
   const showLoadMore = hasMore && (route.isTagSearch || displayedCount >= PAGE_SIZE);
   const pageSubtitle = resolveSearchPageSubtitle({
     isUnifiedSearch: route.isUnifiedSearch,
@@ -1317,24 +1246,23 @@ function SearchResultsMain({
   view,
   status,
   sections,
+  labels,
   canAddAlbum,
   pendingAlbumIds,
   onAlbumAction,
-  renderSongMenu,
   onArtistFeedback,
   artistFeedbackLookup,
   displayedResults,
-  libraryLookup,
   sentinelRef,
 }: {
   route: ReturnType<typeof useSearchRouteParams>;
   view: ReturnType<typeof useSearchViewState>;
   status: ReturnType<typeof deriveSearchStatus>;
   sections: ReturnType<typeof buildSearchSections<SearchResultItem>>;
+  labels: LabelSearchItem[];
   canAddAlbum: boolean;
   pendingAlbumIds: Record<string, boolean>;
   onAlbumAction: (album: AlbumActionTarget) => Promise<void>;
-  renderSongMenu: (song: SearchItem, queueItems: QueueMenuItem[]) => ReactNode;
   onArtistFeedback: (
     artist: ArtistFeedbackSource,
     action: ArtistFeedbackAction,
@@ -1342,7 +1270,6 @@ function SearchResultsMain({
   ) => Promise<boolean>;
   artistFeedbackLookup: ReturnType<typeof useArtistTasteFeedback>["lookup"];
   displayedResults: SearchResultItem[];
-  libraryLookup: ArtistsInLibrary;
   sentinelRef: { current: HTMLDivElement | null };
 }) {
   const tagGridCols =
@@ -1388,21 +1315,21 @@ function SearchResultsMain({
               route.trimmedQuery,
             )}
             isUnifiedSearch={route.isUnifiedSearch}
+            isLabelTab={route.isLabelTab}
             isAlbumSearch={route.isAlbumSearch}
             isTagSearch={route.isTagSearch}
             sections={sections}
+            labels={labels}
             activeFilter={route.activeFilter}
             trimmedQuery={route.trimmedQuery}
             filterPath={route.filterPath}
             canAddAlbum={canAddAlbum}
             pendingAlbumIds={pendingAlbumIds}
             onAlbumAction={onAlbumAction}
-            renderSongMenu={renderSongMenu}
             onArtistFeedback={onArtistFeedback}
             artistFeedbackLookup={artistFeedbackLookup}
             displayedResults={displayedResults}
             albumViewMode={view.albumViewMode}
-            libraryLookup={libraryLookup}
             tagViewMode={view.tagViewMode}
             tagGridColumns={view.tagGridColumns}
             showLoadMore={status.showLoadMore}
@@ -1442,7 +1369,6 @@ function SearchResults() {
       route.isAlbumSearch ? queries.rawResults.map(withAlbumLibraryState) : queries.rawResults,
     [route.isAlbumSearch, queries.rawResults, withAlbumLibraryState],
   );
-  const libraryLookup = useSearchLibraryLookup(route.isAlbumSearch, route.isUnifiedSearch, results);
   const displayedResults = useSearchDisplayResults({
     isAlbumSearch: route.isAlbumSearch,
     isTagSearch: route.isTagSearch,
@@ -1450,7 +1376,6 @@ function SearchResults() {
     albumReleaseTab: view.albumReleaseTab,
     tagFilterTerm: view.tagFilterTerm,
   });
-  const renderSongMenu = useSearchSongMenu();
   const handleArtistFeedback = useCallback(
     (
       artist: ArtistFeedbackSource,
@@ -1518,14 +1443,13 @@ function SearchResults() {
         view={view}
         status={status}
         sections={sections}
+        labels={queries.labelsQuery.data?.items ?? []}
         canAddAlbum={hasPermission("addAlbum")}
         pendingAlbumIds={pendingAlbumIds}
         onAlbumAction={handleAlbumAction}
-        renderSongMenu={renderSongMenu}
         onArtistFeedback={handleArtistFeedback}
         artistFeedbackLookup={artistFeedbackLookup}
         displayedResults={displayedResults}
-        libraryLookup={libraryLookup}
         sentinelRef={sentinelRef}
       />
     </div>
@@ -1536,9 +1460,6 @@ export default function SearchResultsPage() {
   const [searchParams] = useSearchParams();
   const type = searchParams.get("type");
   if (type === "trending") return <Navigate to="/discover/trending" replace />;
-  if (type === "recommended") {
-    const tag = searchParams.get("tag");
-    return <Navigate to={tag ? recommendedListPath({ genre: tag }) : RECOMMENDED_PATH} replace />;
-  }
+  if (type === "recommended") return <LegacyRecommendationsRedirect />;
   return <SearchResults />;
 }

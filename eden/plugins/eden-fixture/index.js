@@ -20,6 +20,10 @@ const action = (target) => async (input) => {
     user: input.user,
     [target]: input[target] ?? input.tracks,
   });
+  if (target === "artist") {
+    const { name, mbid } = input.artist;
+    return { message: name, links: [{ title: name, url: `https://eden.test/artists/${mbid}` }] };
+  }
   return { message: `Eden Fixture noted the ${target}` };
 };
 
@@ -54,7 +58,7 @@ export default {
   },
   downloadSource: {
     async search(input) {
-      await note(input, "search", { track: input.track });
+      await note(input, "search", { track: input.track, input: input.input });
       const found = (await releases(input.settings)).flatMap((release) =>
         same(release.artist, input.track.artist)
           ? release.files

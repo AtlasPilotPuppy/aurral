@@ -402,6 +402,7 @@ test("YouTube Music preview and import trust the refetched source title", async 
       id: "PLabcdefghij_123",
       artworkUrl: "https://images.example.test/playlist.jpg",
       name: "Refetched source title",
+      description: "From the source",
       tracks: sourceTracks,
       stats: { sourceItems: 3, unavailable: 1, podcast: 0, incomplete: 0, duplicate: 0 },
       excluded: [{ position: 3, reason: "unavailable" }],
@@ -441,6 +442,7 @@ test("YouTube Music preview and import trust the refetched source title", async 
   assert.partialDeepStrictEqual(queued, {
     sourceName: "YouTube Music",
     downloadMissing: false,
+    description: "From the source",
     importSource: {
       provider: "youtube-music-playlist",
       externalId: "PLabcdefghij_123",

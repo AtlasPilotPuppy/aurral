@@ -1,21 +1,21 @@
 import {
-  Ban,
+  Minus,
   Library,
   MoreHorizontal,
-  Pause,
   Pencil,
-  Play,
   RefreshCw,
   Share,
   Shuffle,
-  ThumbsDown,
-  ThumbsUp,
 } from "../../../components/icons";
 import { DotLoader } from "../../../components/DotLoader";
-import { getDiscoveryFeedbackLabel } from "../../../utils/discoveryFeedback";
-import TooltipButton from "../../../components/TooltipButton";
+import { CatalogFavoriteButton } from "../../../components/CatalogFavoriteButton";
+import { CollectionPlayButtons } from "../../../components/CollectionHeader";
 import { ArtistMonitoringButtons } from "../../../components/ArtistMonitoringButtons";
-import { LibraryItemMenu, type LibraryMenuItem } from "../../../components/LibraryItemMenu";
+import {
+  groupMenuItems,
+  LibraryItemMenu,
+  type LibraryMenuItem,
+} from "../../../components/LibraryItemMenu";
 import { useShareAction } from "../../../hooks/useShareAction";
 import { useMediaQuery } from "../../../hooks/useMediaQuery.ts";
 import RouteLink from "../../../components/RouteLink";
@@ -52,7 +52,6 @@ function LibrarySummaryLink({ summary }: { summary: ArtistLibrarySummary }) {
 const ACTION_BAR_DEFAULTS = {
   artistName: "",
   librarySummary: null as ArtistLibrarySummary | null,
-  buildingQueue: false,
   missingDownloads: null as { count: number; pending: boolean; onFind: () => void } | null,
   tasteFeedbackUsed: {} as Partial<Record<ArtistFeedbackAction, boolean>>,
   tasteActionPending: null as ArtistFeedbackAction | null,
@@ -95,67 +94,60 @@ function buildArtistMoreItems({
     disabled: !!tasteActionPending,
     onSelect: () => onTasteFeedback?.(action),
   });
-  const items: LibraryMenuItem[] = [];
-  if (narrow) {
-    items.push({
-      id: "shuffle",
-      label: "Shuffle",
-      icon: Shuffle,
-      disabled: !canPlayPreviews,
-      onSelect: handlePreviewShuffle,
-    });
-    if (missingDownloads) {
-      items.push({
-        id: "find-missing",
-        label: `Find ${missingDownloads.count} missing album${missingDownloads.count === 1 ? "" : "s"}`,
-        icon: RefreshCw,
-        disabled: missingDownloads.pending,
-        onSelect: missingDownloads.onFind,
-      });
-    }
-  }
-  items.push({
-    id: "share",
-    label: "Share artist",
-    icon: Share,
-    disabled: !artistName,
-    separatorBefore: narrow,
-    onSelect: () => share({ kind: "artist", artistMbid: mbid, artistName }, artistName),
-  });
-  if (onTasteFeedback) {
-    items.push(
-      {
-        ...feedbackItem("more_like_this", ThumbsUp, getDiscoveryFeedbackLabel("more_like_this")),
-        separatorBefore: true,
-      },
-      feedbackItem("less_like_this", ThumbsDown, getDiscoveryFeedbackLabel("less_like_this")),
-      {
-        ...feedbackItem(
-          "block_artist",
-          Ban,
-          tasteFeedbackUsed.block_artist
-            ? "Unblock artist"
-            : getDiscoveryFeedbackLabel("block_artist"),
+  const narrowItems: LibraryMenuItem[] = narrow
+    ? [
+        {
+          id: "shuffle",
+          label: "Shuffle",
+          icon: Shuffle,
+          disabled: !canPlayPreviews,
+          onSelect: handlePreviewShuffle,
+        },
+        ...(missingDownloads
+          ? [
+              {
+                id: "find-missing",
+                label: `Find ${missingDownloads.count} missing album${missingDownloads.count === 1 ? "" : "s"}`,
+                icon: RefreshCw,
+                disabled: missingDownloads.pending,
+                onSelect: missingDownloads.onFind,
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const feedbackItems: LibraryMenuItem[] = onTasteFeedback
+    ? [
+        feedbackItem(
+          "less_like_this",
+          Minus,
+          tasteFeedbackUsed.less_like_this ? "Recommend again" : "Don’t recommend",
         ),
-        checked: undefined,
+      ]
+    : [];
+  return groupMenuItems(
+    narrowItems,
+    [
+      {
+        id: "share",
+        label: "Share",
+        icon: Share,
+        disabled: !artistName,
+        onSelect: () => share({ kind: "artist", artistMbid: mbid, artistName }, artistName),
       },
-    );
-  }
-  if (onEditIds) {
-    items.push({
-      id: "edit-ids",
-      label: "Edit IDs",
-      icon: Pencil,
-      separatorBefore: true,
-      onSelect: onEditIds,
-    });
-  }
-  return items;
-}
-
-function PlayButtonIcon({ buildingQueue, playing }: { buildingQueue: boolean; playing: boolean }) {
-  if (buildingQueue) return <DotLoader size="md" label={null} />;
-  return playing ? <Pause className="artist-icon-md" /> : <Play className="artist-icon-md" />;
+    ],
+    feedbackItems,
+    [
+      onEditIds
+        ? {
+            id: "edit-ids",
+            label: "Edit IDs",
+            icon: Pencil,
+            onSelect: onEditIds,
+          }
+        : null,
+    ],
+  );
 }
 
 export function ArtistDetailsActionBar(rawProps: {
@@ -167,7 +159,7 @@ export function ArtistDetailsActionBar(rawProps: {
   loadingLibrary: boolean;
   canChangeMonitoring: boolean;
   canAddArtist: boolean;
-  buildingQueue?: boolean;
+  previewOnly: boolean;
   isArtistPlaybackActive: boolean;
   handlePreviewPlayAll: () => void;
   handlePreviewShuffle: () => void;
@@ -187,7 +179,7 @@ export function ArtistDetailsActionBar(rawProps: {
     loadingLibrary,
     canChangeMonitoring,
     canAddArtist,
-    buildingQueue,
+    previewOnly,
     isArtistPlaybackActive,
     handlePreviewPlayAll,
     handlePreviewShuffle,
@@ -200,7 +192,6 @@ export function ArtistDetailsActionBar(rawProps: {
   } = { ...ACTION_BAR_DEFAULTS, ...rawProps };
   const narrow = useMediaQuery("(max-width: 359px)");
   const share = useShareAction();
-  const isPreviewPlaying = isArtistPlaybackActive;
 
   const moreItems = buildArtistMoreItems({
     narrow,
@@ -218,24 +209,15 @@ export function ArtistDetailsActionBar(rawProps: {
 
   return (
     <div className="artist-actions">
-      <TooltipButton
-        type="button"
-        onClick={handlePreviewPlayAll}
-        disabled={buildingQueue || !canPlayPreviews}
-        className="btn btn-accent btn-round-lg artist-actions__play"
-        label={isPreviewPlaying ? `Pause ${artistName}` : `Play ${artistName}`}
-      >
-        <PlayButtonIcon buildingQueue={buildingQueue} playing={isPreviewPlaying} />
-      </TooltipButton>
-      <TooltipButton
-        type="button"
-        onClick={handlePreviewShuffle}
+      <CollectionPlayButtons
+        label={artistName}
+        previewOnly={previewOnly}
         disabled={!canPlayPreviews}
-        className="btn btn-ghost btn-icon-square artist-actions__shuffle"
-        label={`Shuffle ${artistName}`}
-      >
-        <Shuffle aria-hidden="true" />
-      </TooltipButton>
+        isPlaying={isArtistPlaybackActive}
+        onPlay={handlePreviewPlayAll}
+        onShuffle={narrow ? undefined : handlePreviewShuffle}
+      />
+      <CatalogFavoriteButton item={{ kind: "artist", id: mbid, name: artistName }} />
       {loadingLibrary ? (
         <div className="btn btn-secondary btn-min-h">
           <DotLoader size="sm" label={null} />

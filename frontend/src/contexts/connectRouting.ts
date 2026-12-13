@@ -33,6 +33,7 @@ type RoutingInput = {
   };
   localActions: AudioQueueActionsValue;
   localState: {
+    preview: AudioQueueValue["preview"];
     queue: QueueEntry[];
     upcoming: { index: number; track: QueueEntry }[];
     currentTrack: QueueEntry | null;
@@ -41,6 +42,7 @@ type RoutingInput = {
     activeSource: QueueSource | null;
     playbackError: string | null;
     isActive: boolean;
+    isHydrated: boolean;
     isPlaying: boolean;
     isLoading: boolean;
     isStarting: boolean;
@@ -151,6 +153,7 @@ function buildRemoteAudioQueueValue(
     activeSource: view.activeSource,
     playbackError: view.playbackError,
     isActive: view.isActive,
+    isHydrated: localState.isHydrated,
     isPlaying: view.isPlaying,
     isLoading: view.isLoading,
     isStarting: view.isStarting,
@@ -528,6 +531,7 @@ export function useRoutedAudioValues(input: RoutingInput) {
       getBufferedEnd: isControllingRemote ? getRemoteBufferedEnd : localActions.getBufferedEnd,
       subscribeSeek: isControllingRemote ? subscribeRemoteSeek : localActions.subscribeSeek,
       seek,
+      setPlaybackRate: localActions.setPlaybackRate,
       setVolume,
       setMuted,
       toggleMute,

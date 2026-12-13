@@ -5,6 +5,7 @@ import {
   Navigate,
   Outlet,
   Route,
+  useLocation,
   useOutletContext,
 } from "react-router";
 import { RouterProvider } from "react-router/dom";
@@ -30,15 +31,22 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "./queryClient";
 import { DiscoverRecentProvider } from "./contexts/DiscoverRecentProvider";
 import { AudioQueueProvider } from "./contexts/AudioQueueProvider";
+import { LoungeProvider } from "./contexts/LoungeContext";
 import { ShareProvider } from "./contexts/ShareContext";
 import { AlertTriangle, XCircle } from "./components/icons";
 import { DotLoader } from "./components/DotLoader";
 import { useDiscoveryStatus } from "./hooks/useDiscoveryStatus";
 import { useWebSocketChannel } from "./hooks/useWebSocket";
+import { refetchActiveDownloads } from "./hooks/useActiveDownloads.ts";
 import { handleScanMessage } from "./utils/libraryScanRefresh.ts";
-import { usePluginActionResults } from "./hooks/usePluginActions.ts";
+import {
+  PluginLinksContext,
+  type PluginLinks,
+  usePluginActionResults,
+} from "./hooks/usePluginActions.ts";
 import { buildActivityPath, DEFAULT_ACTIVITY_VIEW } from "./navigation/activityNavConfig";
 import { routeModules, type TrackedModule } from "./navigation/routeModules.ts";
+import { LegacyRecommendationsRedirect } from "./navigation/discoverRoute";
 import { LegacyAlbumRedirect } from "./navigation/albumRoute.tsx";
 import { getBootstrapPollIntervalMs } from "./utils/requestScheduling.ts";
 import { useLanternPreview, useWrappedSeason } from "./hooks/useWrapped.ts";
@@ -68,6 +76,11 @@ const Welcome = lazy(() => import("./pages/Welcome"));
 const SearchResultsPage = eagerLazy(routeModules.search);
 const DiscoverPage = eagerLazy(routeModules.discover);
 const ShowsPage = eagerLazy(routeModules.shows);
+const FavoritesPage = eagerLazy(routeModules.favorites);
+function LegacyFavoritesRedirect() {
+  const { search, hash } = useLocation();
+  return <Navigate replace to={{ pathname: "/favorites", search, hash }} />;
+}
 const LibraryPage = eagerLazy(routeModules.library);
 const WrappedPage = eagerLazy(routeModules.wrapped);
 const FriendPage = eagerLazy(routeModules.friend);
@@ -83,6 +96,7 @@ const StarPrompt = lazy(() => import("./components/StarPrompt"));
 const ArtistDetailsPage = eagerLazy(routeModules.artist);
 const ArtistReleaseListPage = eagerLazy(routeModules.artistReleases);
 const AlbumPage = eagerLazy(routeModules.album);
+const LabelPage = eagerLazy(routeModules.label);
 const ActivityPage = eagerLazy(routeModules.activity);
 const PlaylistsPage = eagerLazy(routeModules.playlists);
 const PlaylistDetailPage = eagerLazy(routeModules.playlist);
@@ -91,11 +105,9 @@ const FlowDetailPage = eagerLazy(routeModules.flow);
 const PlaylistRedirect = eagerLazy(routeModules.playlistRedirect);
 const DiscoverPlaylistsPage = eagerLazy(routeModules.discoverPlaylists);
 const DiscoverPlaylistCategoryPage = eagerLazy(routeModules.discoverPlaylistCategory);
-const RecommendedPage = eagerLazy(routeModules.recommended);
 const TrendingPage = eagerLazy(routeModules.trending);
 const TrendingGenrePage = eagerLazy(routeModules.trendingGenre);
 const BrowsePlaylistDetailPage = eagerLazy(routeModules.browsePlaylist);
-const NewsPage = eagerLazy(routeModules.news);
 const ReleasesPage = eagerLazy(routeModules.releases);
 const ResolveLinkPage = eagerLazy(routeModules.resolveLink);
 const ShareImportPage = eagerLazy(routeModules.shareImport);
@@ -168,12 +180,36 @@ function AppContent() {
   const { status: discoveryStatus, isConnected: appSocketConnected } = useDiscoveryStatus({
     enabled: isAuthenticated && afterPaint,
   });
-  useWebSocketChannel("library", handleScanMessage, { enabled: isAuthenticated });
+  const { isConnected: librarySocketConnected } = useWebSocketChannel(
+    "library",
+    (message) => {
+      handleScanMessage(message);
+      if (message.type === "library_downloads_changed") {
+        refetchActiveDownloads();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.labelPrefix });
+      }
+    },
+    { enabled: isAuthenticated },
+  );
+  const wasLibrarySocketConnectedRef = useRef(librarySocketConnected);
+  useEffect(() => {
+    if (!wasLibrarySocketConnectedRef.current && librarySocketConnected) {
+      refetchActiveDownloads();
+    }
+    wasLibrarySocketConnectedRef.current = librarySocketConnected;
+  }, [librarySocketConnected]);
   useWebSocketChannel(
     "discovery",
     (message) => {
-      if (message.type !== "discovery_update" || message.phase !== "completed") return;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.madeForYou(user?.id) });
+      if (message.type !== "discovery_update") return;
+      if (message.phase === "playlists_completed") {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.madeForYou(user?.id) });
+      } else if (message.phase === "personalized") {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.discovery(user?.id),
+          refetchType: "none",
+        });
+      }
     },
     { enabled: isAuthenticated },
   );
@@ -284,7 +320,10 @@ function ProtectedLayoutBanners({
   );
 }
 
+const PluginLinksDialog = lazy(() => import("./components/PluginLinksDialog"));
+
 function ProtectedLayout() {
+  const [links, setLinks] = useState<PluginLinks | null>(null);
   useLanternPreview();
   usePluginActionResults();
   const afterPaint = useAfterPaint();
@@ -293,54 +332,61 @@ function ProtectedLayout() {
   const { user, bootstrap } = useAuth();
 
   return (
-    <DiscoverRecentProvider>
-      <PlaylistBulkActionsProvider>
-        <Layout
-          headerActions={
-            afterPaint ? (
-              <Suspense fallback={null}>
-                <UpdateIndicator visible={!user || user.role === "admin"} />
-              </Suspense>
-            ) : null
-          }
-        >
-          <ProtectedLayoutBanners
-            afterPaint={afterPaint}
-            wrappedSeason={Boolean(wrappedSeason)}
-            lidarrConversion={Boolean(bootstrap?.lidarrConversion)}
-          />
-          {healthIssue === "degraded" && (
-            <div className="app-status-banner app-status-banner--warning">
-              <AlertTriangle className="app-status-banner__icon app-status-banner__icon--warning" />
-              <p className="app-status-banner__text app-status-banner__text--warning">
-                Aurral is responding slowly. Try again in a minute.
-              </p>
-            </div>
-          )}
+    <PluginLinksContext value={setLinks}>
+      <DiscoverRecentProvider>
+        <PlaylistBulkActionsProvider>
+          <Layout
+            headerActions={
+              afterPaint ? (
+                <Suspense fallback={null}>
+                  <UpdateIndicator visible={!user || user.role === "admin"} />
+                </Suspense>
+              ) : null
+            }
+          >
+            <ProtectedLayoutBanners
+              afterPaint={afterPaint}
+              wrappedSeason={Boolean(wrappedSeason)}
+              lidarrConversion={Boolean(bootstrap?.lidarrConversion)}
+            />
+            {healthIssue === "degraded" && (
+              <div className="app-status-banner app-status-banner--warning">
+                <AlertTriangle className="app-status-banner__icon app-status-banner__icon--warning" />
+                <p className="app-status-banner__text app-status-banner__text--warning">
+                  Aurral is responding slowly. Try again in a minute.
+                </p>
+              </div>
+            )}
 
-          {healthIssue === "backend" && isHealthy === false && (
-            <div className="app-status-banner app-status-banner--error">
-              <XCircle className="app-status-banner__icon app-status-banner__icon--error" />
-              <p className="app-status-banner__text app-status-banner__text--error">
-                Cannot reach Aurral. Check the server connection.
-              </p>
-            </div>
-          )}
+            {healthIssue === "backend" && isHealthy === false && (
+              <div className="app-status-banner app-status-banner--error">
+                <XCircle className="app-status-banner__icon app-status-banner__icon--error" />
+                <p className="app-status-banner__text app-status-banner__text--error">
+                  Cannot reach Aurral. Check the server connection.
+                </p>
+              </div>
+            )}
 
-          {isHealthy && !rootFolderConfigured && (
-            <div className="app-status-banner app-status-banner--warning">
-              <AlertTriangle className="app-status-banner__icon app-status-banner__icon--warning" />
-              <p className="app-status-banner__text app-status-banner__text--warning">
-                Choose a Library folder in Settings → Library.
-              </p>
-            </div>
-          )}
-          <Suspense fallback={<PageLoader />}>
-            <Outlet />
-          </Suspense>
-        </Layout>
-      </PlaylistBulkActionsProvider>
-    </DiscoverRecentProvider>
+            {isHealthy && !rootFolderConfigured && (
+              <div className="app-status-banner app-status-banner--warning">
+                <AlertTriangle className="app-status-banner__icon app-status-banner__icon--warning" />
+                <p className="app-status-banner__text app-status-banner__text--warning">
+                  Choose a Library folder in Settings → Library.
+                </p>
+              </div>
+            )}
+            <Suspense fallback={<PageLoader />}>
+              <Outlet />
+            </Suspense>
+          </Layout>
+        </PlaylistBulkActionsProvider>
+      </DiscoverRecentProvider>
+      {links && (
+        <Suspense fallback={null}>
+          <PluginLinksDialog result={links} onClose={() => setLinks(null)} />
+        </Suspense>
+      )}
+    </PluginLinksContext>
   );
 }
 
@@ -383,9 +429,8 @@ const appRoutes = createRoutesFromElements(
         />
         <Route path="/discover/playlists" element={<DiscoverPlaylistsPage />} />
         <Route path="/discover/playlists/:categoryId" element={<DiscoverPlaylistCategoryPage />} />
-        <Route path="/discover/news" element={<NewsPage />} />
         <Route path="/discover/releases" element={<ReleasesPage />} />
-        <Route path="/discover/recommended/:view?" element={<RecommendedPage />} />
+        <Route path="/discover/recommended/:view?" element={<LegacyRecommendationsRedirect />} />
         <Route path="/discover/trending" element={<TrendingPage />} />
         <Route path="/discover/trending/genres/:genreId" element={<TrendingGenrePage />} />
         <Route
@@ -407,6 +452,8 @@ const appRoutes = createRoutesFromElements(
         <Route path="/album/:ref" element={<AlbumPage />} />
         <Route path="/library/album/:ref" element={<LegacyAlbumRedirect />} />
         <Route path="/library/artist/:artistId" element={<LibraryPage />} />
+        <Route path="/favorites" element={<FavoritesPage />} />
+        <Route path="/library/favorites" element={<LegacyFavoritesRedirect />} />
         <Route path="/library/:section?" element={<LibraryPage />} />
         <Route
           path="/flows"
@@ -441,6 +488,7 @@ const appRoutes = createRoutesFromElements(
           element={<ArtistReleaseListPage mode="appearsOn" />}
         />
         <Route path="/artist/:mbid" element={<ArtistDetailsPage />} />
+        <Route path="/label/:mbid" element={<LabelPage />} />
         <Route path="/wrapped" element={<WrappedPage />} />
         <Route path="/friends/:handle" element={<FriendPage />} />
         <Route path="/people/:username" element={<PersonPage />} />
@@ -475,10 +523,12 @@ function App() {
       <ToastProvider>
         <AuthProvider>
           <AudioQueueProvider>
-            <ShareProvider>
-              <RouterProvider router={appRouter} />
-              <DeferredAppChrome />
-            </ShareProvider>
+            <LoungeProvider>
+              <ShareProvider>
+                <RouterProvider router={appRouter} />
+                <DeferredAppChrome />
+              </ShareProvider>
+            </LoungeProvider>
           </AudioQueueProvider>
         </AuthProvider>
       </ToastProvider>

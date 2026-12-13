@@ -13,8 +13,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { MODAL_INITIAL_FOCUS_ATTRIBUTE } from "../hooks/useModalDialog.ts";
 import { getTooltipDescribedBy, hasAccessibleTextContent } from "./tooltip-accessibility.ts";
-import { createTooltipInteractionState } from "./tooltip-interaction.ts";
+import { createTooltipInteractionState, isHoverPointer } from "./tooltip-interaction.ts";
 
 type TooltipPlacement = "side" | "top";
 type TooltipSource = "focus" | "pointer";
@@ -239,7 +240,11 @@ export default function Tooltip({
         }}
         onFocus={(event) => {
           children.props.onFocus?.(event);
-          if (event.target.matches(":focus-visible")) showTooltip(event.currentTarget, "focus");
+          if (
+            !event.currentTarget.hasAttribute(MODAL_INITIAL_FOCUS_ATTRIBUTE) &&
+            event.target.matches(":focus-visible")
+          )
+            showTooltip(event.currentTarget, "focus");
         }}
         onPointerDown={(event) => {
           children.props.onPointerDown?.(event);
@@ -247,6 +252,7 @@ export default function Tooltip({
         }}
         onPointerEnter={(event) => {
           children.props.onPointerEnter?.(event);
+          if (!isHoverPointer(event.pointerType)) return;
           scheduleShowTooltip(event.currentTarget);
         }}
         onPointerLeave={(event) => {

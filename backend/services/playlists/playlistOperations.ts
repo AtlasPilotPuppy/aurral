@@ -1,3 +1,4 @@
+import { researchLibraryAlbum } from "../libraryAlbumResearchService.ts";
 import { db } from "../../config/db-sqlite.ts";
 import { DEFAULT_FLOW_SIZE } from "../../../lib/flows.ts";
 import { randomUUID } from "crypto";
@@ -308,6 +309,7 @@ async function runFlowSeed({
   };
   const preparedPlan = await flowSeedingWorker().prepareFlowRunPlan(spec, {
     size: effectiveSize,
+    lastRunArtists: downloadTracker.getByPlaylistType(safeFlowId),
   });
 
   const result = await withPlaylistOperationLock(() =>
@@ -715,6 +717,8 @@ function assertStaticPlaylistUpdateAllowed(
 async function applyStaticPlaylistUpdateInsideLock({
   safePlaylistId,
   safeName,
+  description,
+  recordHistory,
   normalizedTracks,
   hasNameUpdate,
   hasTracksUpdate,
@@ -725,6 +729,8 @@ async function applyStaticPlaylistUpdateInsideLock({
 }: {
   safePlaylistId: string;
   safeName: string;
+  description?: string | null;
+  recordHistory?: boolean;
   normalizedTracks: PlaylistTrack[];
   hasNameUpdate: boolean;
   hasTracksUpdate: boolean;
@@ -737,12 +743,15 @@ async function applyStaticPlaylistUpdateInsideLock({
   if (!lockedPlaylist) return null;
   if (mergeImportSource && !isSyncedStaticPlaylist(lockedPlaylist)) return null;
   const lockedImportSource = lockedPlaylist.importSource;
-  const metadata = buildStaticPlaylistMetadataPatch(lockedImportSource, safeName, {
-    hasNameUpdate,
-    hasImportSourceUpdate,
-    mergeImportSource,
-    importSourcePatch,
-  });
+  const metadata = {
+    ...buildStaticPlaylistMetadataPatch(lockedImportSource, safeName, {
+      hasNameUpdate,
+      hasImportSourceUpdate,
+      mergeImportSource,
+      importSourcePatch,
+    }),
+    ...(mergeImportSource ? { sourceDescription: description } : { description, recordHistory }),
+  };
   assertStaticPlaylistUpdateAllowed(lockedPlaylist, metadata, {
     hasTracksUpdate,
     hasImportSourceUpdate,
@@ -842,6 +851,8 @@ async function updateStaticPlaylistLocked(payload: OperationPayload = {}) {
     applyStaticPlaylistUpdateInsideLock({
       safePlaylistId,
       safeName,
+      description: v.parse(v.nullish(v.string()), payload.description),
+      recordHistory: v.parse(v.optional(v.boolean()), payload.recordHistory),
       normalizedTracks,
       hasNameUpdate,
       hasTracksUpdate,
@@ -1095,6 +1106,8 @@ const lockedPlaylistOperationHandlers = {
     deleteStaticPlaylistTrack(payload),
   "static-playlist-research-track": (payload: v.InferOutput<typeof playlistOperationSchema>) =>
     researchPlaylistTrack(payload),
+  "library-album-research": (payload: v.InferOutput<typeof playlistOperationSchema>) =>
+    researchLibraryAlbum(payload.albumId),
   "library-track-research": (payload: v.InferOutput<typeof playlistOperationSchema>) =>
     researchLibraryTrack(payload),
   "research-missing": (payload: v.InferOutput<typeof playlistOperationSchema>) =>

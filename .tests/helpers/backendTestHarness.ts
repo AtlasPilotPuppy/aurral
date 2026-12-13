@@ -34,8 +34,6 @@ const RESET_TABLES = [
   "friend_library_downloads",
   "friend_library_grants",
   "connected_friend_libraries",
-  "inbox_items",
-  "news_articles",
   "trending_chart_days",
   "trending_charts",
   "users",
@@ -90,6 +88,10 @@ export async function cleanupIsolatedState(paths: IsolatedStatePaths) {
   try {
     const { shutdownJobWorkers } = await import("../../backend/services/jobs/worker.ts");
     await shutdownJobWorkers({ timeoutMs: 5000 });
+  } catch {}
+  try {
+    const { closeFilePublication } = await import("../../backend/services/downloadUtils.ts");
+    await closeFilePublication();
   } catch {}
   try {
     const { db } = await import("../../backend/config/db-sqlite.ts");

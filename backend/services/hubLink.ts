@@ -14,6 +14,7 @@ import { hideAllFriendLibraryMedia } from "./libraryMediaStore.ts";
 import { rebuildLibrarySearchIndex } from "./librarySearchIndex.ts";
 import { getShareInstance, SHARE_ORIGIN } from "./shareLinks/store.ts";
 import { websocketService } from "./websocketService.ts";
+import { logger } from "./logger.ts";
 
 const HUB_TIMEOUT_MS = 5000;
 const REVOKE_ATTEMPTS = 30;
@@ -96,10 +97,6 @@ export function queueHubTokenRevoke(origin: string, token: string) {
   );
 }
 
-const forgetFriendNotices = db.prepare<[number]>(
-  "DELETE FROM inbox_items WHERE user_id = ? AND kind = 'friend'",
-);
-
 function finishFriendLibraryLinkCleanup(cleanup: {
   grantsRemoved: number;
   mediaHidden: number;
@@ -124,7 +121,6 @@ const markLinkBrokenTx = db.transaction((userId: number) => {
   db.prepare<[number]>("UPDATE hub_links SET broken = 1 WHERE user_id = ?").run(userId);
   db.prepare<[number]>("DELETE FROM hub_publications WHERE user_id = ?").run(userId);
   db.prepare<[number]>("DELETE FROM hub_friend_tracks WHERE user_id = ?").run(userId);
-  forgetFriendNotices.run(userId);
   if (!wasOwner && serverFriendHubOwnerUserId() !== null) {
     return { grantsRemoved: 0, mediaHidden: 0, librariesMarkedOffline: 0 };
   }
@@ -163,7 +159,6 @@ const forgetHubLinkTx = db.transaction((userId: number, options?: { force?: bool
   const wasOwner = serverFriendHubOwnerUserId() === userId;
   queueHubTokenRevoke(link.origin, link.token);
   deleteLink.run(userId);
-  forgetFriendNotices.run(userId);
   if (!wasOwner && serverFriendHubOwnerUserId() !== null) {
     return { grantsRemoved: 0, mediaHidden: 0, librariesMarkedOffline: 0 };
   }
@@ -183,13 +178,26 @@ export async function startHubLink(user: { id: number; username: string }) {
   assertCanDropHubSignIn(user.id, selectLink.get(user.id));
   const token = randomBytes(32).toString("base64url");
   const { id: instanceId, secret } = getShareInstance();
+  let fetchError: unknown = null;
   const response = await hubRequest(SHARE_ORIGIN, "/v1/links", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ instanceId, secret, token, userName: user.username }),
-  }).catch(() => null);
-  const started = response?.ok ? v.safeParse(startedSchema, await response.json()) : null;
-  if (!started?.success) throw new HubLinkError("Couldn't reach aurral.org. Try again.");
+  }).catch((error: unknown) => {
+    fetchError = error;
+    return null;
+  });
+  const started = response?.ok
+    ? v.safeParse(startedSchema, await response.json().catch(() => null))
+    : null;
+  if (!started?.success) {
+    logger.warn("hubLink", "Failed to start hub link", {
+      origin: SHARE_ORIGIN,
+      status: response?.status ?? null,
+      error: fetchError instanceof Error ? fetchError.message : undefined,
+    });
+    throw new HubLinkError("Couldn't reach aurral.org. Try again.");
+  }
   const cleanup = db.transaction(() => {
     const existing = selectLink.get(user.id);
     assertCanDropHubSignIn(user.id, existing);

@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState, type SyntheticEvent } from "react";
-import { useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseResponse } from "hono/client";
+import { useLocation } from "react-router";
 import RouteLink from "./RouteLink";
 import { LibraryItemMenu } from "./LibraryItemMenu";
-import { Heart, RotateCcw } from "./icons";
+import { ChevronRight, ListMusic, Plus, RotateCcw } from "./icons";
+import TooltipButton from "./TooltipButton";
 import { flowPath, playlistPath } from "../navigation/playlistPaths.ts";
 import type { PlaylistStatus } from "../utils/playlistStats.ts";
 import { applyCustomOrder } from "../utils/playlistOrder.ts";
@@ -14,22 +15,20 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 
 const SidebarSortablePlaylists = lazy(() => import("./SidebarSortablePlaylists"));
+const CreatePlaylistModal = lazy(() => import("./CreatePlaylistModal"));
 
 type SidebarPlaylistsProps = {
   status: PlaylistStatus | undefined;
-  hasPlaylistAccess: boolean;
   iconsOnly: boolean;
   onTooltip?: (event: SyntheticEvent<HTMLElement>) => void;
 };
 
-const FAVORITES_PATH = "/library/favorites";
-
-function usePlaylistOrder(enabled: boolean) {
+function usePlaylistOrder() {
   const { user } = useAuth();
   const { showError } = useToast();
   const queryClient = useQueryClient();
   const options = playlistOrderQueryOptions(user?.id);
-  const { data, isLoading } = useQuery({ ...options, enabled });
+  const { data, isLoading } = useQuery(options);
   const [dropped, setDropped] = useState<string[]>();
   const { mutate } = useMutation({
     scope: { id: "playlist-order" },
@@ -50,48 +49,12 @@ function usePlaylistOrder(enabled: boolean) {
   return { order: dropped ?? data?.ids ?? [], isLoading, saveOrder };
 }
 
-function SidebarFavoritesRow({
-  iconsOnly,
-  onTooltip,
-}: {
-  iconsOnly: boolean;
-  onTooltip?: SidebarPlaylistsProps["onTooltip"];
-}) {
-  const { pathname } = useLocation();
-  const active = pathname === FAVORITES_PATH;
-  return (
-    <RouteLink
-      to={FAVORITES_PATH}
-      className={`sidebar-link sidebar-link--${iconsOnly ? "icons" : "full"} sidebar-playlist${active ? " is-active" : ""}`}
-      aria-current={active ? "page" : undefined}
-      aria-label={iconsOnly ? "Favorites" : undefined}
-      onMouseEnter={onTooltip}
-      onFocus={onTooltip}
-    >
-      <span className="sidebar-playlist__art sidebar-playlist__art--favorites" aria-hidden="true">
-        <Heart fill="currentColor" />
-      </span>
-      {iconsOnly ? (
-        <span className="sidebar-tooltip">Favorites</span>
-      ) : (
-        <span className="sidebar-player__copy">
-          <span className="sidebar-player__title">Favorites</span>
-          <span className="sidebar-player__subtitle">Library</span>
-        </span>
-      )}
-    </RouteLink>
-  );
-}
-
-function SidebarPlaylists({
-  status,
-  hasPlaylistAccess,
-  iconsOnly,
-  onTooltip,
-}: SidebarPlaylistsProps) {
-  const { order, isLoading, saveOrder } = usePlaylistOrder(hasPlaylistAccess);
+function SidebarPlaylists({ status, iconsOnly, onTooltip }: SidebarPlaylistsProps) {
+  const active = useLocation().pathname === "/library/playlists";
+  const { order, isLoading, saveOrder } = usePlaylistOrder();
+  const [creating, setCreating] = useState(false);
   const entries =
-    hasPlaylistAccess && status && !isLoading
+    status && !isLoading
       ? applyCustomOrder(
           [
             ...status.staticPlaylists.map(({ id, name }) => ({
@@ -108,10 +71,26 @@ function SidebarPlaylists({
 
   return (
     <nav className="sidebar-playlists" aria-label="Your playlists">
-      {iconsOnly || !hasPlaylistAccess ? null : (
+      {iconsOnly ? (
+        <RouteLink
+          to="/library/playlists"
+          className={`sidebar-link sidebar-link--icons${active ? " is-active" : ""}`}
+          aria-current={active ? "page" : undefined}
+          aria-label="Playlists"
+          onMouseEnter={onTooltip}
+          onFocus={onTooltip}
+        >
+          <ListMusic className="sidebar-link__icon" aria-hidden="true" />
+          <span className="sidebar-tooltip">Playlists</span>
+        </RouteLink>
+      ) : (
         <div className="sidebar-playlists__head-row" data-library-menu-target>
-          <RouteLink to="/library/playlists" className="sidebar-playlists__head">
-            Playlists
+          <RouteLink
+            to="/library/playlists"
+            className="sidebar-playlists__head"
+            aria-current={active ? "page" : undefined}
+          >
+            Playlists <ChevronRight aria-hidden="true" />
           </RouteLink>
           {order.length > 0 ? (
             <LibraryItemMenu
@@ -128,10 +107,21 @@ function SidebarPlaylists({
               ]}
             />
           ) : null}
+          <TooltipButton
+            label="New playlist"
+            className="btn btn-ghost btn-icon sidebar-playlists__create"
+            onClick={() => setCreating(true)}
+          >
+            <Plus aria-hidden="true" />
+          </TooltipButton>
         </div>
       )}
+      {creating ? (
+        <Suspense fallback={null}>
+          <CreatePlaylistModal onClose={() => setCreating(false)} />
+        </Suspense>
+      ) : null}
       <div className="sidebar-playlists__list">
-        <SidebarFavoritesRow iconsOnly={iconsOnly} onTooltip={onTooltip} />
         {entries.length > 0 ? (
           <Suspense fallback={null}>
             <SidebarSortablePlaylists

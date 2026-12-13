@@ -1,0 +1,68 @@
+.discover-home {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  padding-bottom: 2.5rem;
+}
+
+.discover-home__header .page-title,
+.discover-home .artist-discover-rail {
+  margin: 0;
+}
+
+.discover-home__genres {
+  display: flex;
+  overflow: clip;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+  padding-block: 0.25rem;
+}
+
+.discover-home__genres a:not([data-fits]) {
+  visibility: hidden;
+}
+
+.discover-home__genres a {
+  flex: none;
+  white-space: nowrap;
+  padding: 0.5rem 0.875rem;
+  background: var(--aurral-surface-raised);
+  border-radius: var(--aurral-radius-round);
+  font-size: var(--aurral-font-sm);
+  color: var(--aurral-text);
+  text-transform: capitalize;
+}
+
+.discover-home__genres a[aria-current] {
+  background: var(--aurral-accent);
+  color: var(--aurral-accent-contrast);
+}
+
+.discover-home > section > .artist-section-title--discover {
+  margin-bottom: 1.25rem;
+}
+
+.discover-home__mixes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 2rem;
+}
+
+.discover-home__artists .music-card__detail {
+  text-transform: capitalize;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .discover-home__genres a:not([aria-current]):hover {
+    background: var(--aurral-surface-hover);
+  }
+}
+
+@media (max-width: 767px) {
+  .discover-home {
+    gap: 1.5rem;
+  }
+  .discover-home__mixes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

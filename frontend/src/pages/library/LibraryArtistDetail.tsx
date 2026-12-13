@@ -3,14 +3,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { Info, Pause, Play, Shuffle, Sparkles } from "../../components/icons";
 import { useCollectionTint } from "../../hooks/useCollectionTint.ts";
-import { LibraryItemMenu, type LibraryMenuItem } from "../../components/LibraryItemMenu";
+import {
+  groupMenuItems,
+  LibraryItemMenu,
+  type LibraryMenuItem,
+} from "../../components/LibraryItemMenu";
 import { FavoriteButton, TrackList } from "../../components/TrackList";
 import TooltipButton from "../../components/TooltipButton";
 import RouteLink from "../../components/RouteLink";
 import { useSharedArtworkStyle } from "../../navigation/viewTransitions.ts";
 import { libraryArtistPlaysQueryOptions } from "../../utils/api/endpoints/library.ts";
 import {
-  firstAvailableFile,
   newestReleaseFirst,
   releaseTypeOf,
   type LibraryAlbum,
@@ -21,7 +24,8 @@ import {
   type LibraryActions,
   type LibraryCollection,
 } from "./useLibraryActions.tsx";
-import { Cover, EmptyState, hasMbid, type LibraryPageTrack } from "./libraryShared.tsx";
+import type { LibraryViewData } from "../../utils/libraryViewQuery.ts";
+import { Cover, EmptyState, hasMbid } from "./libraryShared.tsx";
 
 export type AlbumCardOptions = { showArtist?: boolean; showType?: boolean; showTotal?: boolean };
 
@@ -65,11 +69,9 @@ function ArtistDetailHero({
   name,
   meta,
   playable,
-  isCurrent,
-  isPlaying,
-  favorite,
   actions,
   menu,
+  addToPlaylistItem,
   menuItems,
   loadTracks,
   scanProgress,
@@ -78,16 +80,18 @@ function ArtistDetailHero({
   name: string;
   meta: string[];
   playable: boolean;
-  isCurrent: boolean;
-  isPlaying: boolean;
-  favorite: boolean;
   actions: LibraryActions;
   menu: Omit<ComponentProps<typeof LibraryItemMenu>, "label" | "items">;
+  addToPlaylistItem: LibraryMenuItem | null;
   menuItems: LibraryMenuItem[];
   loadTracks: () => Promise<LibraryCollection>;
   scanProgress?: ReactNode;
 }) {
   const artworkStyle = useSharedArtworkStyle();
+  const isCurrent =
+    actions.matchesSource(LIBRARY_SOURCE) &&
+    actions.albumsById.get(String(actions.currentTrack?.libraryAlbumId))?.artistId === artist.id;
+  const isPlaying = isCurrent && actions.isRunning;
   return (
     <div className="library-artist__hero" data-library-menu-target>
       <div className="library-artist__photo" style={artworkStyle}>
@@ -116,29 +120,27 @@ function ArtistDetailHero({
           >
             <Shuffle aria-hidden="true" />
           </TooltipButton>
-          <FavoriteButton
-            active={favorite}
-            pending={Boolean(actions.pendingFavorite)}
-            label={name}
-            onClick={() => actions.toggleFavorite("artist", artist)}
-          />
+          <FavoriteButton label={name} {...actions.favoriteFor("artist", artist)} />
           <LibraryItemMenu
             label={name}
             {...menu}
-            items={[
-              ...actions.collectionQueueItems(loadTracks, !playable, {
+            items={groupMenuItems(
+              actions.collectionQueueItems(loadTracks, !playable, {
                 seed: { artists: [{ id: String(artist.id) }] },
                 label: name,
               }),
-              actions.shareMenuItem({ kind: "artist", entity: artist }),
-              {
-                id: "info",
-                label: "View info",
-                icon: Info,
-                onSelect: () => actions.openLibraryInfo({ kind: "artist", entity: artist }),
-              },
-              ...menuItems,
-            ]}
+              [
+                addToPlaylistItem,
+                actions.shareMenuItem({ kind: "artist", entity: artist }),
+                {
+                  id: "info",
+                  label: "View info",
+                  icon: Info,
+                  onSelect: () => actions.openLibraryInfo({ kind: "artist", entity: artist }),
+                },
+              ],
+              menuItems,
+            )}
           />
           {hasMbid(artist) ? (
             <RouteLink
@@ -179,10 +181,10 @@ export function LibraryArtistDetail({
   modals,
   artist,
   albums,
-  topTracks,
-  favorite,
+  artistTracks,
   actions,
   menu,
+  addToPlaylistItem,
   menuItems,
   loadTracks,
   renderAlbumCard,
@@ -191,10 +193,10 @@ export function LibraryArtistDetail({
   modals?: ReactNode;
   artist: LibraryArtist;
   albums: LibraryAlbum[];
-  topTracks: LibraryPageTrack[] | null;
-  favorite: boolean;
+  artistTracks: LibraryViewData["artistTracks"];
   actions: LibraryActions;
   menu: Omit<ComponentProps<typeof LibraryItemMenu>, "label" | "items">;
+  addToPlaylistItem: LibraryMenuItem | null;
   menuItems: LibraryMenuItem[];
   loadTracks: () => Promise<LibraryCollection>;
   renderAlbumCard: RenderAlbumCard;
@@ -204,20 +206,17 @@ export function LibraryArtistDetail({
   const detailTint = useCollectionTint(artist.coverUrl);
   const { data: plays } = useQuery({
     ...libraryArtistPlaysQueryOptions(String(artist.id)),
-    enabled: topTracks !== null,
+    enabled: Boolean(artistTracks),
   });
   const name = artist.name || "Unknown Artist";
   const { owned, releases, sections } = buildArtistSections(artist, albums);
-  const tracks = owned.flatMap(actions.getAlbumTracks);
-  const playable = tracks.some((track) => firstAvailableFile(track));
-  const trackTotal = new Set(
-    tracks.filter((track) => firstAvailableFile(track)).map((track) => String(track.id)),
-  ).size;
-  const mostPlayed = (topTracks ?? tracks).slice(0, MOST_PLAYED);
-  const isCurrent =
-    actions.matchesSource(LIBRARY_SOURCE) &&
-    tracks.some((track) => String(track.id) === String(actions.currentTrack?.id));
-  const isPlaying = isCurrent && actions.isRunning;
+  const tracks = artistTracks
+    ? artistTracks.topTrackIds
+        .map((id) => actions.tracksById.get(String(id)))
+        .filter((track) => track !== undefined)
+    : owned.flatMap(actions.getAlbumTracks);
+  const trackTotal = artistTracks?.total ?? tracks.length;
+  const mostPlayed = tracks.slice(0, MOST_PLAYED);
   const meta = [
     releases.length ? count(releases.length, "album") : "",
     trackTotal ? count(trackTotal, "track") : "",
@@ -236,12 +235,10 @@ export function LibraryArtistDetail({
             artist={artist}
             name={name}
             meta={meta}
-            playable={playable}
-            isCurrent={isCurrent}
-            isPlaying={isPlaying}
-            favorite={favorite}
+            playable={trackTotal > 0}
             actions={actions}
             menu={menu}
+            addToPlaylistItem={addToPlaylistItem}
             menuItems={menuItems}
             loadTracks={loadTracks}
             scanProgress={scanProgress}

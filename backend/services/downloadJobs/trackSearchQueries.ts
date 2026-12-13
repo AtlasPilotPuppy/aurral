@@ -15,6 +15,8 @@ export interface TrackSearchContext {
   albumName?: string | null;
   trackName?: string | null;
   artistAliases?: string[] | null;
+  albumAliases?: string[] | null;
+  titleAliases?: string[] | null;
   compilation?: boolean;
   releaseYear?: string | number | null;
 }
@@ -55,6 +57,9 @@ export interface SoulseekFolder<Item extends SoulseekListing = SoulseekSearchIte
 interface SearchTier {
   name: string;
   queries: string[];
+  // Wildcarding the artist words dodges slskd's banned-word filter, so it only
+  // helps when a plain query came back empty. See shouldTryBypassQuery.
+  bypass?: boolean;
 }
 
 type ResolvedSearchContext = ReturnType<typeof readTrackSearchContext>;
@@ -197,6 +202,18 @@ function sameWords(left: string, right: string | null | undefined) {
   return Boolean(left) && left.toLowerCase() === String(right || "").toLowerCase();
 }
 
+function readAlbumAliases(aliases: string[] | null | undefined, albumName: string) {
+  return uniqueQueries((aliases || []).map(stripReleaseTypeSuffix).map(soulseekQueryText)).filter(
+    (alias) => !sameWords(alias, albumName),
+  );
+}
+
+function readTitleAliases(aliases: string[] | null | undefined, trackVariants: string[]) {
+  return uniqueQueries(
+    (aliases || []).flatMap(buildTrackQueryVariants).map(soulseekQueryText),
+  ).filter((alias) => !trackVariants.some((variant) => sameWords(variant, alias)));
+}
+
 function readTrackSearchContext(context: TrackSearchContext) {
   const rawArtist = String(context.artistName || "").trim();
   const compilation = context.compilation === true || isVariousArtistsCredit(rawArtist);
@@ -209,18 +226,25 @@ function readTrackSearchContext(context: TrackSearchContext) {
     .filter((alias) => !isVariousArtistsCredit(alias))
     .map(soulseekQueryText)
     .filter((alias) => alias && !sameWords(alias, artistName));
+  const trackVariants = uniqueQueries(
+    buildTrackQueryVariants(context.trackName).map(soulseekQueryText),
+  );
+  const albumAliases = readAlbumAliases(context.albumAliases, albumName);
+  const titleAliases = readTitleAliases(context.titleAliases, trackVariants);
   return {
     artistName,
     // A compilation track's job names the track's own artist as an alias.
     trackArtist: compilation ? aliases[0] || "" : artistName,
     albumName,
+    albumAliases,
     coreAlbumName: sameWords(coreAlbum, albumName) ? "" : coreAlbum,
     albumVariant: sameWords(albumVariant, albumName) ? "" : albumVariant,
     alias: compilation ? "" : aliases.find((alias) => alias.length >= 4) || "",
     releaseYear: getYear(context.releaseYear),
     selfTitled: sameWords(artistName, albumName),
     shortAlbum: albumName.length > 0 && albumName.length < 4,
-    trackVariants: uniqueQueries(buildTrackQueryVariants(context.trackName).map(soulseekQueryText)),
+    trackVariants,
+    titleAliases,
   };
 }
 
@@ -241,7 +265,9 @@ function artistAlbumQuery(
   { year = true } = {},
 ) {
   if (!artistName || !ctx.albumName) return "";
-  if (ctx.selfTitled) return year ? joinSearchParts(artistName, ctx.releaseYear) : "";
+  if (ctx.selfTitled) {
+    return year ? joinSearchParts(artistName, ctx.releaseYear) : "";
+  }
   return joinSearchParts(
     artistName,
     ctx.albumName,
@@ -250,8 +276,23 @@ function artistAlbumQuery(
 }
 
 function albumAloneQueries(ctx: ResolvedSearchContext) {
-  if (!ctx.albumName || ctx.selfTitled || ctx.shortAlbum) return [];
-  return [ctx.albumName];
+  if (ctx.selfTitled) return [];
+  const base = ctx.albumName && !ctx.shortAlbum ? [ctx.albumName] : [];
+  return [...base, ...ctx.albumAliases.filter((alias) => alias.length >= 4)];
+}
+
+function alternateAlbumQueries(ctx: ResolvedSearchContext) {
+  return ctx.albumAliases.map((alias) =>
+    ctx.artistName && !sameWords(ctx.artistName, alias)
+      ? joinSearchParts(ctx.artistName, alias)
+      : alias,
+  );
+}
+
+function alternateTrackQueries(ctx: ResolvedSearchContext) {
+  return ctx.trackArtist
+    ? ctx.titleAliases.slice(0, 3).map((alias) => joinSearchParts(ctx.trackArtist, alias))
+    : [];
 }
 
 // Keeps each query once, in the first tier that asks it, and numbers the
@@ -295,6 +336,7 @@ function releaseFallbackTiers(ctx: ResolvedSearchContext) {
     },
     {
       name: "wildcard_album",
+      bypass: true,
       queries: wildcard
         ? [
             artistAlbumQuery(ctx, wildcardArtist),
@@ -314,9 +356,16 @@ function releaseFallbackTiers(ctx: ResolvedSearchContext) {
 export function buildAlbumSearchTiers(context: TrackSearchContext) {
   const ctx = readTrackSearchContext(context);
   return orderTiers([
-    { name: "base_album", queries: [artistAlbumQuery(ctx) || ctx.albumName] },
+    {
+      name: "base_album",
+      queries: [artistAlbumQuery(ctx) || ctx.albumName],
+    },
+    { name: "alternate_album", queries: alternateAlbumQueries(ctx) },
     ...releaseFallbackTiers(ctx),
-    { name: "artist_only", queries: [ctx.selfTitled ? ctx.artistName : ""] },
+    {
+      name: "artist_only",
+      queries: [ctx.selfTitled ? ctx.artistName : ""],
+    },
     { name: "album_only", queries: albumAloneQueries(ctx) },
   ]);
 }
@@ -343,20 +392,43 @@ export function buildTrackSearchTiers(context: TrackSearchContext) {
             ]
           : [],
     },
+    { name: "alternate_album", queries: alternateAlbumQueries(ctx) },
+    { name: "alternate_track", queries: alternateTrackQueries(ctx) },
     ...releaseFallbackTiers(ctx),
     {
       name: "wildcard_track",
+      bypass: true,
       queries: [
         wildcardArtist !== ctx.trackArtist && track ? joinSearchParts(wildcardArtist, track) : "",
       ],
     },
-    { name: "alias_track", queries: [ctx.alias && track ? joinSearchParts(ctx.alias, track) : ""] },
+    {
+      name: "alias_track",
+      queries: [ctx.alias && track ? joinSearchParts(ctx.alias, track) : ""],
+    },
     {
       name: "album_track",
       queries: [ctx.albumName && track ? joinSearchParts(ctx.albumName, track) : ""],
     },
     { name: "album_only", queries: albumAloneQueries(ctx) },
   ]);
+}
+
+export function collectBypassQueries(tiers: SearchTier[]) {
+  return tiers.filter((tier) => tier.bypass === true).flatMap((tier) => tier.queries);
+}
+
+// A wildcard artist term exists to dodge a filter that drops banned words, so
+// it can only pay off when the plain queries found nothing. Once a plain query
+// returned files the artist was not filtered, and asking again wildcarded only
+// adds unrelated folders to a pile the matcher has to throw away. Hits from an
+// earlier wildcard tier prove nothing about the filter, so they never count.
+export function shouldTryBypassQuery(
+  query: string,
+  bypassQueries: ReadonlySet<string>,
+  plainResultCount: number,
+) {
+  return !bypassQueries.has(query) || plainResultCount === 0;
 }
 
 function getDirectoryKey(item: SoulseekListing) {

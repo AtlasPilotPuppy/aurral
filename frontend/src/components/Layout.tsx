@@ -12,12 +12,15 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { isPlaylistsPath } from "../navigation/playlistPaths";
 import RouteLink from "./RouteLink";
 import { useLocation, useNavigate, useNavigationType } from "react-router";
 import { useEdgeSwipeBack } from "../hooks/useEdgeSwipeBack.ts";
 import {
   Sparkles,
+  Heart,
   Library,
+  ListMusic,
   Activity,
   Ellipsis,
   Ticket,
@@ -26,18 +29,21 @@ import {
   User,
   LogOut,
   ChevronLeft,
-  Inbox,
+  LayoutBottom,
+  LayoutRight,
   Search,
 } from "./icons";
 import Sidebar from "./Sidebar";
 import DesktopHistoryButtons from "./DesktopHistoryButtons";
 import { desktop } from "../utils/desktop.ts";
 import { PlayerRail, usePlayerRail } from "./PlayerRailShell";
+import TooltipButton from "./TooltipButton";
 import UserProfileMenu from "./UserProfileMenu";
 import { useAfterPaint } from "../hooks/useAfterPaint.ts";
 import { useMyProfileLink } from "../hooks/useMyProfileLink.ts";
 import { useAuth } from "../contexts/AuthContext";
 import { useAudioActive } from "../contexts/audioQueueContext";
+import { useLounge } from "../contexts/LoungeContext";
 import { SettingsLink, readSettingsPath, withoutSettingsParam } from "../navigation/settingsRoute";
 import { useModalDialog } from "../hooks/useModalDialog.ts";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
@@ -58,7 +64,6 @@ const PLAYER_MINIMIZED_KEY = "playerMinimized";
 const SettingsModal = lazy(() => import("../pages/Settings/SettingsModal"));
 const GlobalPlayerBar = lazy(() => import("./GlobalPlayerBar"));
 const GlobalSearch = lazy(() => import("./GlobalSearch"));
-const InboxMenu = lazy(() => import("./InboxMenu"));
 
 const GlobalSearchPlaceholder = () => (
   <div className="global-search" aria-hidden="true">
@@ -81,14 +86,6 @@ const GlobalSearchPlaceholder = () => (
         </div>
       </div>
     </div>
-  </div>
-);
-
-const InboxMenuPlaceholder = () => (
-  <div className="app-inbox-menu" aria-hidden="true">
-    <span className="app-header-link app-inbox-menu__trigger">
-      <Inbox aria-hidden="true" />
-    </span>
   </div>
 );
 
@@ -115,46 +112,19 @@ function isEditableKeyboardTarget(target: EventTarget | null) {
   );
 }
 
-function hasInboxAccount(
-  inboxEnabled: boolean | undefined,
-  userId: string | number | null | undefined,
-) {
-  if (inboxEnabled === false || userId == null) return false;
-  const numeric = Number(userId);
-  return Number.isInteger(numeric) && numeric > 0;
-}
-
-function LayoutInboxControl({
-  afterPaint,
-  showInboxPlaceholder,
-}: {
-  afterPaint: boolean;
-  showInboxPlaceholder: boolean;
-}) {
-  const placeholder = showInboxPlaceholder ? <InboxMenuPlaceholder /> : null;
-  if (!afterPaint) return placeholder;
-  return (
-    <Suspense fallback={placeholder}>
-      <InboxMenu />
-    </Suspense>
-  );
-}
-
 function LayoutTopbar({
   hasSectionRoot,
   sectionNav,
   sidebarMode,
   afterPaint,
-  showInboxPlaceholder,
-  headerActions,
+  children,
   onMobileBack,
 }: {
   hasSectionRoot: boolean;
   sectionNav: ReturnType<typeof useSectionNav>;
   sidebarMode: "icons" | "full";
   afterPaint: boolean;
-  showInboxPlaceholder: boolean;
-  headerActions: ReactNode;
+  children: ReactNode;
   onMobileBack: () => void;
 }) {
   return (
@@ -174,7 +144,7 @@ function LayoutTopbar({
 
       {sectionNav ? (
         <nav className="app-topbar-tabs" aria-label={sectionNav.label}>
-          {sidebarMode === "icons" ? (
+          {sidebarMode === "icons" && sectionNav.id !== "discover" ? (
             <span className="app-topbar-tabs__title">{sectionNav.title}</span>
           ) : null}
           {sectionNav.items.map((item) => (
@@ -199,11 +169,7 @@ function LayoutTopbar({
         <GlobalSearchPlaceholder />
       )}
 
-      <div className="app-header-actions">
-        <LayoutInboxControl afterPaint={afterPaint} showInboxPlaceholder={showInboxPlaceholder} />
-        <UserProfileMenu />
-        {headerActions}
-      </div>
+      <div className="app-header-actions">{children}</div>
     </header>
   );
 }
@@ -341,7 +307,7 @@ function LayoutMobileNav({
                 main.scrollTo({ top: 0, behavior: "smooth" });
               }}
             >
-              <Icon aria-hidden="true" />
+              <Icon aria-hidden="true" fill={item.icon === Heart ? "currentColor" : undefined} />
               <span>{item.label}</span>
             </RouteLink>
           );
@@ -394,7 +360,12 @@ function LayoutSectionBar({
 }) {
   if (!sectionRoot) return null;
   return (
-    <nav ref={sectionBarRef} className="app-section-bar" aria-label={sectionRoot.label}>
+    <nav
+      ref={sectionBarRef}
+      className="app-section-bar"
+      data-section={sectionRoot.id}
+      aria-label={sectionRoot.label}
+    >
       {sectionRoot.items.map((item) => (
         <RouteLink
           key={item.id}
@@ -773,21 +744,29 @@ function useMainScrollbar(mainScrollRef: RefObject<HTMLElement | null>, contentD
   };
 }
 
-function usePlayerMinimizedState() {
-  const [playerMinimized, setPlayerMinimized] = useState(() => {
+function usePlayerLayout(desktop: boolean) {
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const { lounge } = useLounge();
+  const active = useAudioActive() || Boolean(lounge);
+  const [minimized, setMinimized] = useState(() => {
     try {
       return localStorage.getItem(PLAYER_MINIMIZED_KEY) === "true";
     } catch {
       return false;
     }
   });
-  const changePlayerMinimized = useCallback((minimized: boolean) => {
-    setPlayerMinimized(minimized);
+  const toggle = () => {
+    setMinimized(!minimized);
     try {
-      localStorage.setItem(PLAYER_MINIMIZED_KEY, String(minimized));
+      localStorage.setItem(PLAYER_MINIMIZED_KEY, String(!minimized));
     } catch {}
-  }, []);
-  return { playerMinimized, changePlayerMinimized };
+  };
+  const mode = minimized ? "floating" : "docked";
+  const restore = () => {
+    toggle();
+    toggleRef.current?.focus({ preventScroll: true });
+  };
+  return { active, mode: desktop ? mode : "mobile", toggleRef, toggle, restore } as const;
 }
 
 function useMainScrollRestoration({
@@ -840,26 +819,40 @@ function useMainScrollRestoration({
   return scrollPositionsRef;
 }
 
-function LayoutPlayerBar({
-  isPlayerActive,
-  playerMinimized,
-  changePlayerMinimized,
+function PlayerLayoutControls({
   rail,
+  player,
 }: {
-  isPlayerActive: boolean;
-  playerMinimized: boolean;
-  changePlayerMinimized: (minimized: boolean) => void;
   rail: ReturnType<typeof usePlayerRail>;
+  player: ReturnType<typeof usePlayerLayout>;
 }) {
-  if (!isPlayerActive) return null;
+  const docked = player.mode === "docked";
+  const playerAction = docked ? "Minimize player" : "Expand player";
   return (
-    <Suspense fallback={null}>
-      <GlobalPlayerBar
-        minimized={playerMinimized}
-        onMinimizedChange={changePlayerMinimized}
-        rail={rail}
-      />
-    </Suspense>
+    <>
+      <TooltipButton
+        ref={player.toggleRef}
+        className="app-header-link app-layout-toggle"
+        label={player.active ? playerAction : "Start playback to resize the player"}
+        aria-label="Bottom player"
+        aria-pressed={player.active && docked}
+        disabled={!player.active}
+        onClick={player.toggle}
+      >
+        <LayoutBottom />
+      </TooltipButton>
+      <TooltipButton
+        ref={rail.toggleRef}
+        className="app-header-link app-layout-toggle"
+        label={rail.open ? "Hide side panel" : "Show side panel"}
+        aria-label="Side panel"
+        aria-controls={rail.id}
+        aria-expanded={rail.open}
+        onClick={() => rail.setOpen(!rail.open)}
+      >
+        <LayoutRight />
+      </TooltipButton>
+    </>
   );
 }
 
@@ -895,11 +888,11 @@ function Layout({ children, headerActions }: LayoutProps) {
   const mobileMenuInitialFocusRef = useRef<HTMLAnchorElement>(null);
   const mobileMenuPresence = useMobileMenuPresence(isMobileMenuOpen);
   const sidebar = useSidebarState();
-  const { playerMinimized, changePlayerMinimized } = usePlayerMinimizedState();
+  const hasRail = useMediaQuery("(min-width: 768px)");
+  const player = usePlayerLayout(hasRail);
   const mainScrollbar = useMainScrollbar(mainScrollRef, children);
   const afterPaint = useAfterPaint();
   const rail = usePlayerRail();
-  const hasRail = useMediaQuery("(min-width: 768px)");
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
@@ -909,7 +902,6 @@ function Layout({ children, headerActions }: LayoutProps) {
   const sectionBarRef = useRef<HTMLElement>(null);
   const { authRequired, canLogOut, logout, user, bootstrap } = useAuth();
   const profileLink = useMyProfileLink(mobileMenuPresence !== "closed");
-  const isPlayerActive = useAudioActive();
   const isArtistDetailsRoute = /^\/artist\/[^/]+(\/(albums|appears-on))?$/.test(location.pathname);
   const settingsOpen = readSettingsPath(location.search) !== null;
   const pageSearch = withoutSettingsParam(location.search);
@@ -930,8 +922,10 @@ function Layout({ children, headerActions }: LayoutProps) {
 
   const isActive = useCallback(
     (path: string) => {
+      if (isPlaylistsPath(location.pathname)) return path === "/library/playlists";
+      if (sectionNav?.id === "favorites") return path === "/favorites";
       if (path === "/") {
-        return isDiscoverSectionActive || location.pathname === "/discover/news";
+        return isDiscoverSectionActive;
       }
       if (path.startsWith("/shows")) {
         return location.pathname.startsWith("/shows");
@@ -947,17 +941,24 @@ function Layout({ children, headerActions }: LayoutProps) {
       }
       return location.pathname === path;
     },
-    [isDiscoverSectionActive, location.pathname],
+    [isDiscoverSectionActive, location.pathname, sectionNav],
   );
 
   const mobilePrimaryItems: MobileNavItem[] = [
     { path: "/", label: "Discover", icon: Sparkles },
+    { path: "/favorites", label: "Favorites", icon: Heart },
     { path: "/library", label: "Library", icon: Library },
     { path: "/activity/queue", label: "Activity", icon: Activity },
   ];
 
   const mobileOverflowItems = useMemo(() => {
     const items = [
+      {
+        path: "/library/playlists",
+        label: "Playlists",
+        icon: ListMusic,
+        permission: "accessPlaylists",
+      },
       {
         path: "/flows",
         label: "Flows",
@@ -1002,27 +1003,24 @@ function Layout({ children, headerActions }: LayoutProps) {
     activeChip?.scrollIntoView({ block: "nearest", inline: "center" });
   }, [location.pathname, location.search, sectionRoot?.id]);
 
-  const showInboxPlaceholder = hasInboxAccount(bootstrap?.inboxEnabled, user?.id);
   const { contentClass, mainClass } = buildLayoutClassNames(
     sidebar.sidebarMode,
-    isPlayerActive,
+    player.active,
     isArtistDetailsRoute,
   );
-  const onRestorePlayer = playerMinimized ? () => changePlayerMinimized(false) : null;
 
   return (
     <div
       className="app-shell"
       data-sidebar-mode={sidebar.sidebarMode}
       data-resizing={boolDataAttr(sidebar.isResizing)}
-      data-player-docked={boolDataAttr(!playerMinimized)}
+      data-player={player.active ? player.mode : undefined}
       style={{ "--sidebar-width": `${sidebar.sidebarWidth}px` }}
     >
       <Sidebar
         mode={sidebar.sidebarMode}
         width={sidebar.sidebarWidth}
         onToggle={sidebar.toggleSidebarPin}
-        onRestorePlayer={onRestorePlayer}
       />
 
       <LayoutSidebarResizeHandle
@@ -1041,10 +1039,12 @@ function Layout({ children, headerActions }: LayoutProps) {
           sectionNav={sectionNav}
           sidebarMode={sidebar.sidebarMode}
           afterPaint={afterPaint}
-          showInboxPlaceholder={showInboxPlaceholder}
-          headerActions={headerActions}
           onMobileBack={handleMobileBack}
-        />
+        >
+          {hasRail && <PlayerLayoutControls rail={rail} player={player} />}
+          <UserProfileMenu />
+          {headerActions}
+        </LayoutTopbar>
 
         <LayoutSectionBar sectionRoot={sectionRoot} sectionBarRef={sectionBarRef} />
 
@@ -1079,12 +1079,11 @@ function Layout({ children, headerActions }: LayoutProps) {
           {hasRail ? <PlayerRail rail={rail} /> : null}
         </div>
 
-        <LayoutPlayerBar
-          isPlayerActive={isPlayerActive}
-          playerMinimized={playerMinimized}
-          changePlayerMinimized={changePlayerMinimized}
-          rail={rail}
-        />
+        {player.active && (
+          <Suspense fallback={null}>
+            <GlobalPlayerBar rail={rail} mode={player.mode} onRestore={player.restore} />
+          </Suspense>
+        )}
 
         <LayoutMobileMenu
           presence={mobileMenuPresence}

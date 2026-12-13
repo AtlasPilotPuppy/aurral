@@ -1390,6 +1390,59 @@ const storeLibraryScanReads: Migration = (db) =>
     );
   `);
 
+const favoriteOnboardingPicks: Migration = (db) => {
+  if (
+    !db.prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name='catalog_json'").get()
+  ) {
+    db.exec("ALTER TABLE subsonic_stars ADD COLUMN catalog_json TEXT");
+  }
+  const rows = db
+    .prepare<[], { id: number; key: string; value: string }>(`
+    SELECT users.id, settings.key, settings.value FROM users
+    JOIN settings ON settings.key = 'discoveryFeedback:' || users.id
+    WHERE json_valid(settings.value)
+  `)
+    .all();
+  const insert = db.prepare(`INSERT OR IGNORE INTO subsonic_stars
+    (user_id,entity_kind,entity_key,created_at,catalog_json) VALUES (?,'artist',?,?,?)`);
+  const update = db.prepare("UPDATE settings SET value=? WHERE key=?");
+  for (const row of rows) {
+    const feedback: unknown = JSON.parse(row.value);
+    if (!Array.isArray(feedback)) continue;
+    const remaining = feedback.filter((entry: unknown) => {
+      if (
+        !isRecord(entry) ||
+        entry.sourceContext !== "onboarding" ||
+        entry.action !== "more_like_this" ||
+        typeof entry.artistId !== "string" ||
+        typeof entry.artistName !== "string"
+      )
+        return true;
+      const item = { kind: "artist", id: entry.artistId.toLowerCase(), name: entry.artistName };
+      insert.run(
+        row.id,
+        "mbid:" + item.id,
+        Date.parse(String(entry.createdAt)) || Date.now(),
+        JSON.stringify(item),
+      );
+      return false;
+    });
+    if (remaining.length !== feedback.length) update.run(JSON.stringify(remaining), row.key);
+  }
+};
+
+const retireNewsAndInbox: Migration = (db) =>
+  db.exec(`
+    UPDATE settings SET value = json_remove(value, '$.news')
+    WHERE key = 'integrations' AND json_valid(value) AND json_type(value, '$.news') IS NOT NULL;
+    DELETE FROM settings WHERE key IN ('inbox', 'news:refreshState') OR key GLOB 'inboxRefresh:*';
+    DELETE FROM job_schedules WHERE kind IN ('news-refresh', 'inbox-refresh');
+    DELETE FROM job_locks WHERE name GLOB 'inbox-refresh:*';
+    DELETE FROM jobs WHERE kind IN ('news-refresh', 'inbox-refresh');
+    DROP TABLE IF EXISTS news_articles;
+    DROP TABLE IF EXISTS inbox_items;
+  `);
+
 export const migrations: Migration[] = [
   createAurral3Schema,
   indexFinishedDownloadNames,
@@ -1449,6 +1502,8 @@ export const migrations: Migration[] = [
   addJobClaimGeneration,
   indexLibraryUpdatedAt,
   storeLibraryScanReads,
+  favoriteOnboardingPicks,
+  retireNewsAndInbox,
 ];
 
 export function migrate(db: Database.Database, steps: readonly Migration[] = migrations) {

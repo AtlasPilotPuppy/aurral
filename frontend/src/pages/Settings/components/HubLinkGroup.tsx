@@ -38,7 +38,7 @@ function useHubLinkStatus() {
     status.data && "error" in status.data && status.data.error === "duplicate_account";
   useEffect(() => {
     if (duplicateError) {
-      showError("That aurral.org account is already linked to another user on this server.");
+      showError("That Aurral account is already linked to another user on this server.");
     }
   }, [duplicateError, showError]);
 
@@ -261,7 +261,7 @@ export function HubLinkGroup() {
         return await parseResponse(hubLinkClient["sign-in"].$put({ json: { allowSignIn: true } }));
       } catch (err) {
         if (!isReauthRequiredError(err)) throw err;
-        if (!(await promptReauth())) return null;
+        if (!(await promptReauth(err))) return null;
         return parseResponse(hubLinkClient["sign-in"].$put({ json: { allowSignIn: true } }));
       }
     },
@@ -299,7 +299,7 @@ export function HubLinkGroup() {
     <SettingsGroup title="Aurral account">
       <HubLinkStartRow
         label="Not linked"
-        help="Free and optional. Separate from your local server login — lets you sign in with Aurral, add friends, and turn on Aurral Connect."
+        help="Link a free Aurral account to sign in across servers, add friends, and share playlists."
       />
       {linkedLink ? (
         <HubLinkConnectedRows

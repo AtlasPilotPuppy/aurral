@@ -6,6 +6,7 @@ import {
 } from "./api/core.ts";
 import type { libraryRadioClient } from "./api/clients/libraryRadio.ts";
 import type { libraryTracksClient } from "./api/clients/libraryTracks.ts";
+import { isPlaylistPreview, type PlaylistTrackStatus } from "./trackAvailability.ts";
 import type { LibraryTrack } from "./libraryPageData.ts";
 import { shuffle } from "../../../lib/shuffle.ts";
 import type { buildStaticPlaylistTrackPayload } from "./staticPlaylists.ts";
@@ -53,6 +54,7 @@ export function withTrackParam(href: string, trackId: string | number) {
 export type RepeatMode = "off" | "all" | "one";
 
 export type QueueTrackInput = {
+  entryId?: string | null;
   id?: string | number | null;
   trackId?: string | number | null;
   mbid?: string | null;
@@ -181,6 +183,7 @@ export function normalizeQueueTrack(track: QueueTrackInput, overrides: QueueTrac
   const rawSrc = firstDefined(track.src, track.streamUrl, track.preview_url) ?? "";
   const src = rawSrc.startsWith("/api/") ? resolveApiPath(rawSrc) : rawSrc;
   const merged = {
+    entryId: trimmedOrNull(track.entryId, overrides.entryId) ?? undefined,
     id: id || `track-${crypto.randomUUID()}`,
     title: firstDefined(track.title, track.trackName, track.name) ?? "Unknown Track",
     artist: firstDefined(track.artist, track.artistName, overrides.artist) ?? "",
@@ -205,7 +208,14 @@ export function normalizeQueueTrack(track: QueueTrackInput, overrides: QueueTrac
   };
 }
 
-type QueueTrack = ReturnType<typeof normalizeQueueTrack>;
+export type QueueTrack = ReturnType<typeof normalizeQueueTrack>;
+
+export function playbackSubtitle(
+  track: QueueTrack | null,
+  ...parts: (string | null | undefined)[]
+) {
+  return [track?.isPreview ? "Preview" : "", ...parts].filter(Boolean).join(" · ");
+}
 
 export const normalizeStreamQueueTrack = ({
   streamPath,
@@ -220,32 +230,31 @@ export const normalizeStreamQueueTrack = ({
   });
 
 export function normalizePlaylistQueueTrack(
-  track: QueueTrackInput,
-  overrides: QueueTrackInput = {},
+  track: QueueTrackInput & { status?: PlaylistTrackStatus },
+  { recordHistory = track.recordHistory !== false } = {},
 ) {
-  return normalizeQueueTrack(
-    {
-      id: track.id,
-      title: track.trackName,
-      artist: track.artistName,
-      album: track.albumName,
-      artwork: track.artworkUrl || track.coverUrl || null,
-      artworkSource: track.customArtworkUrl ? "track" : "album",
-      src: track.streamUrl,
-      finalPath: track.finalPath,
-      streamFormat: track.streamFormat,
-      artistMbid: track.artistMbid,
-      albumMbid: track.albumMbid,
-      trackMbid: track.trackMbid || track.mbid,
-      durationMs: track.durationMs,
-      libraryTrackId: track.libraryTrackId,
-      libraryAlbumId: track.libraryAlbumId,
-      favoriteId: track.favoriteId,
-      recordHistory: track.recordHistory !== false,
-      isPreview: track.isPreview,
-    },
-    overrides,
-  );
+  const isPreview = isPlaylistPreview(track);
+  return normalizeQueueTrack({
+    id: track.id,
+    title: track.trackName,
+    artist: track.artistName,
+    album: track.albumName,
+    artwork: track.artworkUrl || track.coverUrl || null,
+    artworkSource: track.customArtworkUrl ? "track" : "album",
+    src: track.streamUrl,
+    finalPath: track.finalPath,
+    streamFormat: track.status === "saved" ? "mp3" : track.streamFormat,
+    artistMbid: track.artistMbid,
+    albumMbid: track.albumMbid,
+    trackMbid: track.trackMbid || track.mbid,
+    durationMs: track.durationMs,
+    libraryTrackId: track.libraryTrackId,
+    libraryAlbumId: track.libraryAlbumId,
+    libraryArtistId: track.libraryArtistId,
+    favoriteId: track.favoriteId,
+    recordHistory: recordHistory && !isPreview,
+    isPreview,
+  });
 }
 
 export function normalizePreviewTrack(
@@ -302,6 +311,7 @@ export const isAutoplayEntry = (entry: Pick<QueueEntry, "queueSource">) =>
   entry.queueSource?.type === AUTOPLAY_SOURCE.type;
 
 export type QueueState = {
+  preview: { track: QueueEntry; position: number; playing: boolean } | null;
   queue: QueueEntry[];
   currentIndex: number;
   source: QueueSource | null;
@@ -312,6 +322,7 @@ export type QueueState = {
   autoplay: boolean;
   queueRevision: number;
   nextEntryId: number;
+  missingStreak: number;
 };
 
 export type ArtworkTarget = {
@@ -321,6 +332,8 @@ export type ArtworkTarget = {
 };
 
 export type QueueAction =
+  | { type: "PREVIEW"; track: QueueTrack; position: number; playing: boolean }
+  | { type: "END_PREVIEW" }
   | {
       type: "PLAY_QUEUE";
       tracks: QueueTrack[];
@@ -402,11 +415,14 @@ function withEntryIds(
   tracks: QueueTrack[],
 ): [QueueEntry[], number] {
   let nextEntryId = state.nextEntryId;
-  const entries = tracks.map((track) => ({ ...track, entryId: `q${nextEntryId++}` }));
+  const entries = tracks.map((track) => ({
+    ...track,
+    entryId: track.entryId || `q${nextEntryId++}`,
+  }));
   return [entries, nextEntryId];
 }
 
-function entryAt(state: QueueState, position: number) {
+function entryAt(state: Pick<QueueState, "queue" | "playbackOrder">, position: number) {
   const queueIndex = state.playbackOrder[position];
   return queueIndex === undefined ? undefined : state.queue[queueIndex];
 }
@@ -422,7 +438,9 @@ function currentEntryId(state: QueueState) {
   return entryAt(state, state.currentIndex)?.entryId ?? null;
 }
 
-function upcomingPositions(state: QueueState) {
+function upcomingPositions(
+  state: Pick<QueueState, "currentIndex" | "playbackOrder" | "repeatMode">,
+) {
   if (state.currentIndex < 0) return [];
   const positions: number[] = [];
   for (let index = state.currentIndex + 1; index < state.playbackOrder.length; index += 1) {
@@ -434,7 +452,9 @@ function upcomingPositions(state: QueueState) {
   return positions;
 }
 
-export function getUpcomingTracks(state: QueueState) {
+export function getUpcomingTracks(
+  state: Pick<QueueState, "queue" | "currentIndex" | "playbackOrder" | "repeatMode">,
+) {
   return upcomingPositions(state).flatMap((index) => {
     const track = entryAt(state, index);
     return track ? [{ index, track }] : [];
@@ -475,13 +495,20 @@ function firstAutoplayAt(entries: QueueEntry[], from: number) {
   return index < 0 ? entries.length : index;
 }
 
-function playAt(state: QueueState, index: number, autoplay: boolean): QueueState {
+function playAt(
+  state: QueueState,
+  index: number,
+  autoplay: boolean,
+  missingStreak = 0,
+): QueueState {
   return {
     ...state,
     currentIndex: index,
+    preview: null,
     autoplay,
     error: null,
     queueRevision: state.queueRevision + 1,
+    missingStreak,
   };
 }
 
@@ -497,6 +524,7 @@ function shuffleFrom(state: QueueState, enabled: boolean): QueueState {
 }
 
 export const initialQueueState: QueueState = {
+  preview: null,
   queue: [],
   currentIndex: -1,
   source: null,
@@ -507,6 +535,7 @@ export const initialQueueState: QueueState = {
   autoplay: true,
   queueRevision: 0,
   nextEntryId: 0,
+  missingStreak: 0,
 };
 
 export function shouldRestartTrack(
@@ -678,14 +707,17 @@ function reduceRemoveMissing(
   if (at !== state.currentIndex) {
     return reduceRemoveEntry(state, { type: "REMOVE_ENTRY", entryId: action.entryId });
   }
+  const current = order[at];
   const keep = (track: QueueEntry) => track.entryId !== action.entryId;
   const playback = order.filter(keep);
   if (playback.length === 0) return reduceClearQueue(state);
   const wraps = at >= playback.length;
+  const missingStreak = current?.isPreview ? state.missingStreak + 1 : 0;
   return playAt(
     arrange(state, state.queue.filter(keep), playback),
     wraps ? 0 : at,
-    action.autoplay && (!wraps || state.repeatMode === "all"),
+    action.autoplay && (!wraps || state.repeatMode === "all") && missingStreak < 2,
+    missingStreak,
   );
 }
 
@@ -799,6 +831,17 @@ type QueueActionHandlers = {
 };
 
 const QUEUE_ACTION_HANDLERS: QueueActionHandlers = {
+  PREVIEW: (state, action) => ({
+    ...state,
+    preview: {
+      track: { ...action.track, entryId: `preview-${state.nextEntryId}`, queueSource: null },
+      position: state.preview?.position ?? action.position,
+      playing: state.preview?.playing ?? action.playing,
+    },
+    nextEntryId: state.nextEntryId + 1,
+  }),
+  END_PREVIEW: (state) =>
+    state.preview ? { ...state, autoplay: state.preview.playing, preview: null } : state,
   PLAY_QUEUE: reducePlayQueue,
   SET_ALBUM_ARTWORK: reduceSetAlbumArtwork,
   UPDATE_ARTWORK: reduceUpdateArtwork,
@@ -820,7 +863,7 @@ const QUEUE_ACTION_HANDLERS: QueueActionHandlers = {
   RESTORE_ORDER: reduceRestoreOrder,
   RESTORE_QUEUE: reduceRestoreQueue,
   SET_ERROR: (state, action) => ({ ...state, error: action.error }),
-  CLEAR_ERROR: (state) => ({ ...state, error: null }),
+  CLEAR_ERROR: (state) => ({ ...state, error: null, missingStreak: 0 }),
   SET_SHUFFLE: (state, action) =>
     state.queue.length === 0 || state.currentIndex < 0
       ? { ...state, isShuffleEnabled: action.enabled }

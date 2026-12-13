@@ -4,6 +4,8 @@ import type { ShelfScope } from "../../backend/services/importLists/deezerPlayli
 type MaybeId = string | number | null | undefined;
 type MaybeText = string | null | undefined;
 type LibraryViewOptions = {
+  type?: string;
+  userId?: number;
   preview?: boolean;
   section?: string;
   pageIndex?: number;
@@ -94,7 +96,6 @@ export const queryKeys = {
     "activity-requests",
     userId || null,
   ],
-  inbox: (userId: MaybeId): QueryKey => ["inbox", userId || null],
   shareLinks: (userId: MaybeId): QueryKey => ["share-links", userId || null],
   lyrics: (track: Record<string, string | undefined>): QueryKey => ["lyrics", track],
   trackPulse: (lookup: Record<string, string | undefined> | null): QueryKey => [
@@ -103,7 +104,9 @@ export const queryKeys = {
   ],
   listeningHistory: (userId: MaybeId): QueryKey => ["auth", "listening-history", userId || null],
   libraryPrefix: ["library"],
+  catalogFavorites: ["library", "catalog-favorites"],
   libraryFavorites: ["library", "favorites"],
+  trackFavorites: ["library", "favorites", "tracks"],
   libraryAlbumsPrefix: ["library", "albums"],
   libraryArtist: (mbid: MaybeText): QueryKey => ["library", "artist", mbid || null],
   libraryMatches: (
@@ -156,21 +159,12 @@ export const queryKeys = {
     zip || null,
     country || null,
   ],
-  recentlyAdded: (userId: MaybeId): QueryKey => ["library", "recently-added", userId || null],
   releases: (): QueryKey => ["library", "releases"],
-  recentReleases: (userId: MaybeId): QueryKey => ["library", "releases", "rail", userId || null],
   releaseFeed: (userId: MaybeId, when: string): QueryKey => [
     "library",
     "releases",
     when,
     userId || null,
-  ],
-  news: (userId: MaybeId, mode: string, limit: number): QueryKey => [
-    "news",
-    "library",
-    userId || null,
-    mode,
-    limit,
   ],
   playlistStatus: ["playlists", "status"],
   playlistsContaining: (track: object | null): QueryKey => ["playlists", "containing", track],
@@ -273,6 +267,14 @@ export const queryKeys = {
   searchUnified: (query: string, limit: number): QueryKey => ["search", "unified", query, limit],
   searchLibrary: (query: string, limit: number): QueryKey => ["search", "library", query, limit],
   searchPlaylists: (query: string): QueryKey => ["search", "playlists", query],
+  searchLabels: (query: string): QueryKey => ["search", "labels", query],
+  labelPrefix: ["label"],
+  labelDetail: (mbid: MaybeText, type: string, sort: string): QueryKey => [
+    "label",
+    mbid || null,
+    type || "all",
+    sort || "dateDesc",
+  ],
   storageHealth: ["settings", "storage-health"],
   settingsTasks: ["settings", "tasks"],
   logsRoot: ["settings", "logs"],

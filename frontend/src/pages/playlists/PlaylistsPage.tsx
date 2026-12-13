@@ -1,7 +1,6 @@
 import { usePlaylistArtwork } from "../../hooks/usePlaylistArtwork.ts";
 import { lazy, Suspense, useEffect, useState, type ComponentProps } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import RouteLink from "../../components/RouteLink";
 import {
   ArrowDownAZ,
   ArrowUpZA,
@@ -13,27 +12,18 @@ import {
 import { Select } from "../../components/Select";
 import TooltipButton from "../../components/TooltipButton";
 import { SkeletonLibraryGrid, SkeletonStatus } from "../../components/Skeletons";
-import Tooltip from "../../components/Tooltip";
 import { LibraryItemMenu } from "../../components/LibraryItemMenu";
-import { CreatePlaylistModal } from "../../components/PlaylistModals";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
-import { parseResponse } from "hono/client";
-import { staticPlaylistsClient } from "../../utils/api/clients/staticPlaylists.ts";
-import { PlaylistArtworkThumb } from "../../components/PlaylistArtworkThumb.tsx";
+import { LibraryPlaylistCard } from "../../components/PlaylistCard";
+import { useCatalogPlayback } from "../../hooks/useCatalogPlayback";
 import { getStaticPlaylistTrackCount, type StaticPlaylist } from "../../utils/playlistStats";
-import {
-  formatTrackTotal,
-  getImportedProviderLabel,
-  getImportedProviderLogo,
-} from "./playlistPageUtils";
+import { formatTrackTotal } from "./playlistPageUtils";
 import { usePlaylistStatus } from "./usePlaylistStatus";
 import { useHiddenPlaylistTracks } from "../../contexts/PlaylistBulkActions.ts";
 import { playlistPath } from "../../navigation/playlistPaths";
-import { getApiErrorMessage } from "../../utils/api/errors.ts";
 import { routeStateOf } from "../../navigation/routeState.ts";
-import { normalizeNameKey, reserveUniqueName } from "../../utils/staticPlaylists.ts";
 import {
   PLAYLIST_SORT_OPTIONS,
   readPlaylistSort,
@@ -43,23 +33,10 @@ import {
 
 type ImportRequest = Pick<ComponentProps<typeof PlaylistImportModal>, "initialShareUrl">;
 
+const CreatePlaylistModal = lazy(() => import("../../components/CreatePlaylistModal"));
 const PlaylistImportModal = lazy(() =>
   import("./import/PlaylistImportModal.tsx").then((m) => ({ default: m.PlaylistImportModal })),
 );
-
-function SyncedBadge({ importSource }: { importSource: StaticPlaylist["importSource"] }) {
-  if (importSource?.syncEnabled !== true) return null;
-  const logo = getImportedProviderLogo(importSource.provider);
-  if (!logo) return null;
-  const label = `Synced from ${getImportedProviderLabel(importSource.provider)}`;
-  return (
-    <Tooltip content={label}>
-      <span className="playlists-page__synced" role="img" aria-label={label} tabIndex={0}>
-        <img className="playlists-page__synced-logo" src={logo} alt="" aria-hidden="true" />
-      </span>
-    </Tooltip>
-  );
-}
 
 export default function PlaylistsPage() {
   useDocumentTitle("Playlists");
@@ -71,11 +48,10 @@ export default function PlaylistsPage() {
   const { status, loading, error, fetchStatus, getPlaylistStats, staticPlaylists } =
     usePlaylistStatus();
   const hiddenTracks = useHiddenPlaylistTracks();
+  const playbackFor = useCatalogPlayback();
   const { artworkUrlFor } = usePlaylistArtwork();
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
   const { sort, direction } = readPlaylistSort(searchParams);
   const sortedPlaylists = sortPlaylists(staticPlaylists, sort, direction);
 
@@ -104,32 +80,7 @@ export default function PlaylistsPage() {
     navigate(location.pathname, { replace: true, state: {} });
   }, [location.pathname, openImport, navigate]);
 
-  const openCreate = () => {
-    setCreateError("");
-    setCreateOpen(true);
-  };
-
-  const handleCreate = async (name: string) => {
-    setCreating(true);
-    setCreateError("");
-    try {
-      const response = await parseResponse(
-        staticPlaylistsClient["static-playlists"].$post({ json: { name } }),
-      );
-      showSuccess(`Created ${name}`);
-      setCreateOpen(false);
-      await fetchStatus();
-      if (response.playlistId) {
-        navigate(playlistPath(response.playlistId), { state: { created: true } });
-      }
-    } catch (err) {
-      const message = getApiErrorMessage(err, "Failed to create playlist");
-      setCreateError(message);
-      showError(message);
-    } finally {
-      setCreating(false);
-    }
-  };
+  const openCreate = () => setCreateOpen(true);
 
   const describePlaylist = (playlist: StaticPlaylist) => {
     const hiddenCount = hiddenTracks.get(playlist.id)?.size || 0;
@@ -174,7 +125,7 @@ export default function PlaylistsPage() {
           <strong>No playlists yet</strong>
           <span>Create or import a playlist.</span>
           <div className="playlists-page__empty-actions">
-            <button type="button" className="native-library-state__action" onClick={openCreate}>
+            <button type="button" className="btn btn-primary" onClick={openCreate}>
               <ListMusic aria-hidden="true" />
               New playlist
             </button>
@@ -193,37 +144,15 @@ export default function PlaylistsPage() {
     return (
       <div className="native-library-grid" role="list" aria-label="Playlists">
         {sortedPlaylists.map((playlist) => (
-          <article
-            className="native-library-card"
-            role="listitem"
-            data-artwork-scope
-            key={playlist.id}
-          >
-            <div className="native-library-card__cover-wrap">
-              <RouteLink
-                to={playlistPath(playlist.id)}
-                className="native-library-card__cover playlists-page__cover"
-                data-artwork
-                aria-label={`Open ${playlist.name}`}
-              >
-                <PlaylistArtworkThumb
-                  sizes="(max-width: 767px) 50vw, 12rem"
-                  artworkUrl={artworkUrlFor(playlist.id)}
-                  name={playlist.name}
-                />
-              </RouteLink>
-              <SyncedBadge importSource={playlist.importSource} />
-            </div>
-            <div className="native-library-card__body">
-              <RouteLink
-                to={playlistPath(playlist.id)}
-                className="native-library-card__title playlists-page__title"
-              >
-                {playlist.name}
-              </RouteLink>
-              <span className="native-library-card__meta">{describePlaylist(playlist)}</span>
-            </div>
-          </article>
+          <div key={playlist.id} role="listitem">
+            <LibraryPlaylistCard
+              playlist={playlist}
+              playable={getPlaylistStats(playlist.id).done > 0}
+              playbackFor={playbackFor}
+              artworkUrl={artworkUrlFor(playlist.id)}
+              detail={describePlaylist(playlist)}
+            />
+          </div>
         ))}
       </div>
     );
@@ -288,23 +217,14 @@ export default function PlaylistsPage() {
         ) : null}
       </header>
       <div className="native-library-content">{renderContent()}</div>
-      <CreatePlaylistModal
-        open={createOpen}
-        defaultName={reserveUniqueName(
-          new Set(
-            staticPlaylists.map((playlist) => normalizeNameKey(playlist.name)).filter(Boolean),
-          ),
-          "Playlist",
-        )}
-        saving={creating}
-        error={createError}
-        onClose={() => {
-          if (creating) return;
-          setCreateError("");
-          setCreateOpen(false);
-        }}
-        onSubmit={handleCreate}
-      />
+      {createOpen ? (
+        <Suspense fallback={null}>
+          <CreatePlaylistModal
+            onClose={() => setCreateOpen(false)}
+            onCreated={(id) => navigate(playlistPath(id), { state: { created: true } })}
+          />
+        </Suspense>
+      ) : null}
       {importRequest ? (
         <Suspense fallback={null}>
           <PlaylistImportModal

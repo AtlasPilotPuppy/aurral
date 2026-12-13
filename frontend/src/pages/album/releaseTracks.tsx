@@ -17,10 +17,14 @@ import type { ReleaseGroupTrack } from "../../utils/api/endpoints/artists.ts";
 import { normalizePreviewTrack } from "../../utils/audioQueue";
 import { type ReleaseGroup } from "../ArtistDetails/utils";
 import { formatDuration } from "../library/libraryShared.tsx";
-import { trackDownloadActionLabel } from "../../utils/trackDownloadLabel.ts";
+import { trackAddLabel } from "../../utils/trackDownloadLabel.ts";
 import { releaseTrackId } from "./mergeAlbumTracks.ts";
 import type { useLibraryActions } from "../library/useLibraryActions.tsx";
-import { TrackPlaylistSubmenu, type PlaylistSelection } from "../../components/TrackPlaylistMenu";
+import {
+  TrackPlaylistPickerContent,
+  type PlaylistSelection,
+} from "../../components/TrackPlaylistMenu";
+import { groupMenuItems } from "../../components/LibraryItemMenu";
 import {
   buildStaticPlaylistTrackPayload,
   reserveUniquePlaylistName,
@@ -77,29 +81,23 @@ function buildPreviewDownloadPayload(params: {
   return releaseTrackPayload(params.release, params.track, params.artistName, params.artistMbid);
 }
 
-function getReleaseTrackDownloadState(downloading: boolean, submitting: boolean) {
-  if (downloading) return "downloading" as const;
-  if (submitting) return "submitting" as const;
-  return null;
-}
-
 function ReleaseTrackTrailing({
   isOwned,
-  awaitingRelease,
+  canDownload,
   busy,
   downloadLabel,
   title,
   onDownload,
 }: {
   isOwned: boolean;
-  awaitingRelease: boolean;
+  canDownload: boolean;
   busy: boolean;
   downloadLabel: string;
   title: string;
   onDownload: () => void;
 }) {
   if (isOwned) return <OwnedTrackMark />;
-  if (awaitingRelease) return null;
+  if (!canDownload) return null;
   return (
     <TooltipButton
       className="native-library-track__download"
@@ -200,7 +198,7 @@ export function useReleasePreviewQueue({
       playing: isCurrent && (isPlaying || isStarting),
       loading: isCurrent && isLoading,
       onPlay: track.preview_url ? () => previewTrack(track, index) : null,
-      previewOnly: Boolean(track.preview_url),
+      previewOnly: Boolean(track.preview_url) || !awaitingRelease,
     };
   };
   return {
@@ -253,24 +251,51 @@ export function useReleaseTracks({
     busy: boolean;
     downloadLabel: string;
     membershipTrack: ReturnType<typeof releaseTrackPayload>;
+    playlistTrack: ReturnType<typeof releaseTrackPayload>;
   }) => {
     const queueItems = params.track.preview_url
       ? getQueueItems(preview.normalizeTrack(params.track, params.index), {
           source: playbackSource,
         })
       : [];
-    if (params.isOwned || awaitingRelease) return queueItems;
-    return [
-      ...queueItems,
-      {
-        id: "add-library",
-        label: params.downloadLabel,
-        icon: params.downloading ? DownloadingIcon : Download,
-        separatorBefore: queueItems.length > 0,
-        disabled: params.busy,
-        onSelect: () => addTrackToLibrary(params.membershipTrack, params.id),
+    return groupMenuItems(queueItems, [
+      playlists.canUsePlaylists && {
+        id: "add-to-playlist",
+        label: "Add to playlist",
+        icon: Plus,
+        submenuContent: ({ closeMenu }) => (
+          <TrackPlaylistPickerContent
+            track={params.playlistTrack}
+            playlists={playlists.staticPlaylists}
+            loading={playlists.playlistsLoading}
+            saving={playlists.playlistSavingKey === params.id}
+            error={playlists.playlistsError}
+            defaultNewPlaylistName={defaultPlaylistName}
+            onSelect={async (target: PlaylistSelection) => {
+              if (!params.playlistTrack.artistName || !params.playlistTrack.trackName) {
+                showError("Track details are incomplete");
+                return;
+              }
+              await playlists.savePlaylistTracks([params.playlistTrack], target, {
+                key: params.id,
+                label: "Track",
+                defaultName: defaultPlaylistName,
+              });
+              closeMenu();
+            }}
+          />
+        ),
       },
-    ];
+      !params.isOwned && !awaitingRelease && playlists.canAddTracks
+        ? {
+            id: "add-library",
+            label: params.downloadLabel,
+            icon: params.downloading ? DownloadingIcon : Download,
+            disabled: params.busy,
+            onSelect: () => addTrackToLibrary(params.membershipTrack, params.id),
+          }
+        : null,
+    ]);
   };
 
   const buildReleaseTrackRow = (
@@ -292,9 +317,7 @@ export function useReleaseTracks({
     const downloading = !isOwned && isActiveTrackDownload;
     const submitting = savingKeys.has(id);
     const busy = downloading || submitting;
-    const downloadLabel = trackDownloadActionLabel(
-      getReleaseTrackDownloadState(downloading, submitting),
-    );
+    const downloadLabel = trackAddLabel(downloading, submitting);
     const items = buildMenuItems({
       track,
       index,
@@ -304,8 +327,8 @@ export function useReleaseTracks({
       busy,
       downloadLabel,
       membershipTrack,
+      playlistTrack,
     });
-    const lastItem = items.at(-1);
     return {
       key,
       number,
@@ -317,46 +340,14 @@ export function useReleaseTracks({
       trailing: (
         <ReleaseTrackTrailing
           isOwned={isOwned}
-          awaitingRelease={awaitingRelease}
+          canDownload={!awaitingRelease && playlists.canAddTracks}
           busy={busy}
           downloadLabel={downloadLabel}
           title={title}
           onDownload={() => void addTrackToLibrary(membershipTrack, id)}
         />
       ),
-      menu: {
-        items,
-        ...(lastItem && { additionalItemsAfter: lastItem.id }),
-        onMenuOpen: playlists.loadStaticPlaylists,
-        renderAdditionalItems: ({ closeMenu }) => (
-          <>
-            {items.length ? <div className="native-library-item-menu__separator" /> : null}
-            <TrackPlaylistSubmenu
-              label="Add to playlist"
-              icon={Plus}
-              track={playlistTrack}
-              playlists={playlists.staticPlaylists}
-              loading={playlists.playlistsLoading}
-              saving={playlists.playlistSavingKey === id}
-              error={playlists.playlistsError}
-              defaultNewPlaylistName={defaultPlaylistName}
-              onSelect={(target: PlaylistSelection) => {
-                if (!playlistTrack.artistName || !playlistTrack.trackName) {
-                  showError("Track details are incomplete");
-                  return;
-                }
-                void playlists.savePlaylistTracks([playlistTrack], target, {
-                  key: id,
-                  label: "Track",
-                  defaultName: defaultPlaylistName,
-                });
-              }}
-              onClose={closeMenu}
-              toggleOnClick
-            />
-          </>
-        ),
-      },
+      menu: items.length ? { items, onMenuOpen: playlists.loadStaticPlaylists } : undefined,
     };
   };
 

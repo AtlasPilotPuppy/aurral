@@ -4,7 +4,7 @@ import type { AppSettings } from "../db/helpers/settings.ts";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { getNewsSettings, getTicketmasterApiKey } from "../services/apiClients/index.ts";
+import { getTicketmasterApiKey } from "../services/apiClients/index.ts";
 import { API_CONTRACT } from "../config/apiContract.ts";
 import { APP_VERSION } from "../config/constants.ts";
 import { wrappedSeason } from "../../lib/wrapped.ts";
@@ -20,6 +20,7 @@ import { getOidcBootstrapInfo } from "../services/oidcAuth.ts";
 import { pendingLidarrConversion } from "../services/lidarrConversionReport.ts";
 import { isGoogleLoginEnabled } from "../services/googleAuth.ts";
 import { isDirectHubSignInEnabled } from "../services/hubSignIn.ts";
+import { SHARE_ORIGIN } from "../services/shareLinks/store.ts";
 import { getDiscoveryStatus } from "../services/discovery/userDiscovery.ts";
 import { getCachedArtistCount } from "../services/libraryManager.ts";
 import { logger } from "../services/logger.ts";
@@ -124,10 +125,11 @@ async function buildDiskSpacePayload(settings: AppSettings) {
 async function computeDiskSpacePayload(settings: AppSettings) {
   const dataDir = resolveAurralDataDir();
   const dbPath = resolveAurralDbPath();
+  const realDbPath = await fs.realpath(dbPath).catch(() => dbPath);
   const downloadRoot = resolveDownloadRoot();
   const candidates = [
     { location: dataDir, role: "App data" },
-    { location: path.dirname(dbPath), role: "Database" },
+    { location: path.dirname(realDbPath), role: "Database" },
     { location: downloadRoot, role: "Downloads" },
     ...getFilesystemBrowseRoots().map((location) => ({
       location,
@@ -232,6 +234,7 @@ type BootstrapPayload = {
   oidcOnly: boolean;
   googleLoginEnabled: boolean;
   hubSignInEnabled?: boolean;
+  hubSignInOrigin?: string;
   ssoOnly: boolean;
   onboardingRequired: boolean;
   dateTimeFormat: string;
@@ -241,10 +244,8 @@ type BootstrapPayload = {
   proxyLogoutUrl?: string | null;
   rootFolderConfigured?: boolean;
   ticketmasterConfigured?: boolean;
-  inboxEnabled?: boolean;
   wrapped?: { year: number; preview: boolean };
   lidarrConversion?: NonNullable<ReturnType<typeof pendingLidarrConversion>>;
-  newsConfigured?: boolean;
   metadataConfigured?: boolean;
   prowlarrConfigured?: boolean;
   ytdlpConfigured?: boolean;
@@ -260,7 +261,6 @@ type BootstrapPayload = {
 function applySignedInBootstrap(
   payload: BootstrapPayload,
   currentUser: NonNullable<ReturnType<typeof resolveRequestUser>>,
-  settings: ReturnType<typeof dbOps.getSettings>,
 ) {
   payload.user = {
     id: currentUser.id,
@@ -275,7 +275,6 @@ function applySignedInBootstrap(
   if (lidarrConversion) payload.lidarrConversion = lidarrConversion;
   payload.rootFolderConfigured = Boolean(resolveDownloadRoot());
   payload.ticketmasterConfigured = !!getTicketmasterApiKey();
-  payload.inboxEnabled = Object.values(settings.inbox).some(Boolean);
 }
 
 function buildBootstrapPayload(req: CredentialRequest) {
@@ -305,17 +304,11 @@ function buildBootstrapPayload(req: CredentialRequest) {
 
   if (!currentUser) {
     payload.hubSignInEnabled = !req.viaConnect && isDirectHubSignInEnabled();
+    if (payload.hubSignInEnabled) payload.hubSignInOrigin = SHARE_ORIGIN;
     return payload;
   }
 
-  applySignedInBootstrap(payload, currentUser, settings);
-  const newsSettings = getNewsSettings();
-  payload.newsConfigured =
-    newsSettings.enabled &&
-    newsSettings.feeds.some(
-      (feed) =>
-        feed.enabled && (feed.group === "custom" || newsSettings.groups[feed.group] !== false),
-    );
+  applySignedInBootstrap(payload, currentUser);
   payload.metadataConfigured = !!settings.integrations.metadata?.baseUrl;
   payload.prowlarrConfigured = prowlarrClient.isConfigured();
   payload.ytdlpConfigured = getDownloadClient("ytdlp").isConfigured();

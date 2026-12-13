@@ -44,7 +44,6 @@ function isDiscoverHomePath(pathname: string) {
 
 function isDiscoverBrowsePath(pathname: string) {
   if (!pathname) return false;
-  if (pathname === "/discover/news" || pathname.startsWith("/discover/news/")) return false;
   if (pathname.startsWith("/artist/")) return true;
   if (pathname.startsWith("/discover/")) return true;
   if (pathname === "/search") return true;
@@ -180,7 +179,7 @@ function buildSearchRecentLabel(params: URLSearchParams) {
 
 const STATIC_RECENT_PREFIXES: readonly [string, string][] = [
   ["/discover/playlists", "Playlists"],
-  ["/discover/recommended", "Recommended"],
+  ["/discover/releases", "New releases"],
   ["/discover/trending", "Trending"],
   ["/shows", "Shows"],
   ["/playlists", "Playlist"],

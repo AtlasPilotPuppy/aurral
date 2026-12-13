@@ -59,7 +59,10 @@ export interface Artist {
   albums: { id: number; title: string; mbid: string | null; year: number | null }[];
 }
 
-export type ActionAnswer = { message?: string } | void;
+export type ActionAnswer = {
+  message?: string;
+  links?: { title: string; url: string; subtitle?: string; timestamp?: number }[];
+} | void;
 
 export type PlaylistActionInput = Base & { user: User; playlist: Playlist };
 export type AlbumActionInput = Base & { user: User; album: Album };
@@ -171,13 +174,13 @@ export type Upgrade = { currentTier: QualityTier | null } | null;
 
 export interface DownloadSource {
   search?(
-    input: Base & { track: TrackRequest; upgrade: Upgrade },
+    input: Base & { track: TrackRequest; upgrade: Upgrade; input?: string },
   ): TrackResult[] | Promise<TrackResult[]>;
   download?(
     input: Base & { result: TrackResult; directory: string },
   ): { path: string } | Pending | Promise<{ path: string } | Pending>;
   searchAlbum?(
-    input: Base & { album: AlbumRequest; upgrade: Upgrade },
+    input: Base & { album: AlbumRequest; upgrade: Upgrade; input?: string },
   ): AlbumResult[] | Promise<AlbumResult[]>;
   downloadAlbum?(
     input: Base & { result: AlbumResult; album: AlbumRequest; directory: string },
@@ -219,7 +222,7 @@ type ActionHandler = {
 }["handle"];
 
 export interface AurralPlugin {
-  test?(input: Base): Answer<ActionAnswer>;
+  test?(input: Base): Answer<{ message?: string } | void>;
   actions?: Record<string, ActionHandler>;
   events?: { [Name in keyof Events]?: (input: EventInput<Name>) => Answer<unknown> };
   downloadSource?: DownloadSource;

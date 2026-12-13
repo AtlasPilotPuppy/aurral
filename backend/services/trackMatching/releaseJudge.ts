@@ -15,9 +15,9 @@ import {
 } from "./nativeMatcher.ts";
 import {
   labelContradictions,
+  type NameList,
   prepareVariantRequest,
   RELEASE_MIX_VARIANTS,
-  type NameList,
 } from "./semanticPolicy.ts";
 import {
   coreAlbumTitle,
@@ -46,6 +46,7 @@ const PLACEHOLDER_TITLE = /^(?:audio\s*)?track\s*\d{1,3}$/u;
 type ReleaseManifestTrack = Pick<
   BuiltReleaseManifestTrack,
   | "title"
+  | "titleAliases"
   | "artists"
   | "artistAliases"
   | "durationMs"
@@ -56,7 +57,10 @@ type ReleaseManifestTrack = Pick<
   | "recordingMbidAliases"
 >;
 
-type ReleaseManifest = Pick<BuiltReleaseManifest, "title" | "artistNames" | "secondaryTypes"> & {
+type ReleaseManifest = Pick<
+  BuiltReleaseManifest,
+  "title" | "albumAliases" | "artistNames" | "secondaryTypes"
+> & {
   tracks: ReleaseManifestTrack[];
 };
 
@@ -81,7 +85,9 @@ type ReleaseListing = {
   files?: ReleaseListingFile[];
 };
 
-type JudgedListing = Omit<ReleaseListing, "files"> & { files: ReleaseListingFile[] };
+type JudgedListing = Omit<ReleaseListing, "files"> & {
+  files: ReleaseListingFile[];
+};
 
 // A catalogue edition (Tidal's) lists the release's own tracks at their places, with lengths that agree within a few seconds of mastering, so a
 // track whose title reads differently ("Raga Marwa (Alap, Jod & Jhala)" for "Raga Marwa (Alap, Jod & Jhala - Santoor)") is still that track.
@@ -154,15 +160,23 @@ function namesArtist(label: string | null | undefined, performers: string[], thr
 // An artist label that names no one on the release claims another artist.
 // "Various Artists" names no one.
 function artistConflict(label: string | null | undefined, performers: string[], policy: Policy) {
-  if (!label || isVariousArtistsCredit(label) || performers.length === 0) return false;
+  if (!label || isVariousArtistsCredit(label) || performers.length === 0) {
+    return false;
+  }
   return (
     !namesArtist(label, performers, policy.minArtistNonConflictSimilarity) &&
     !performers.some((name) => otherScript(label, name))
   );
 }
 
-function releaseName(manifest: ReleaseManifest) {
-  return normalizeMatchText(coreAlbumTitle(manifest.title));
+function releaseNames(manifest: ReleaseManifest) {
+  return [
+    ...new Set(
+      [manifest.title, ...(manifest.albumAliases || [])]
+        .map((title) => normalizeMatchText(coreAlbumTitle(title)))
+        .filter(Boolean),
+    ),
+  ];
 }
 
 // The parts of an album label that name an album: what is left after the
@@ -180,8 +194,12 @@ function albumClaims(label: string | null | undefined, performers: string[], pol
     .map((words) => {
       let start = 0;
       let end = words.length;
-      while (start < end && isReleaseNoiseWord(words[start] ?? "")) start += 1;
-      while (end > start && isReleaseNoiseWord(words[end - 1] ?? "")) end -= 1;
+      while (start < end && isReleaseNoiseWord(words[start] ?? "")) {
+        start += 1;
+      }
+      while (end > start && isReleaseNoiseWord(words[end - 1] ?? "")) {
+        end -= 1;
+      }
       return words.slice(start, end).join(" ");
     })
     .filter(Boolean);
@@ -209,12 +227,12 @@ function albumConflict(
   performers: string[],
   policy: Policy,
 ) {
-  const release = releaseName(manifest);
+  const releases = releaseNames(manifest);
   const claims = albumClaims(label, performers, policy);
   return (
-    Boolean(release) &&
+    releases.length > 0 &&
     claims.length > 0 &&
-    !claims.some((claim) => namesAlbum(claim, release, policy))
+    !claims.some((claim) => releases.some((release) => namesAlbum(claim, release, policy)))
   );
 }
 
@@ -229,8 +247,10 @@ function labelVariants(prepared: VariantPrep, listing: JudgedListing) {
 }
 
 function trackRequest(manifest: ReleaseManifest, track: ReleaseManifestTrack) {
+  const titleAliases = names(track.titleAliases);
   const request = {
     title: track.title,
+    titleAliases,
     artists: names(track.artists),
     artistAliases: names(track.artistAliases),
     durationMs: track.durationMs,
@@ -249,6 +269,7 @@ function trackRequest(manifest: ReleaseManifest, track: ReleaseManifestTrack) {
       .map(readRecordingMbid)
       .filter(Boolean),
     title: titleFacts(track.title),
+    titles: [track.title, ...titleAliases].map(titleFacts),
   };
 }
 
@@ -497,11 +518,14 @@ function judgePair(
     context;
   const { track } = entry;
   const fileTitle = fileTitles[fileIndex] ?? titleFacts(file.title);
-  const titled = readsAsTitle(entry.title, fileTitle);
+  const titled = entry.titles.some((title) => readsAsTitle(title, fileTitle));
   const sameRecording = matchesRecordingIdList(file.recordingMbid, entry.recordingIds);
   const sameIsrc = matchesRecordingIdList(file.isrcRecordingMbid, entry.recordingIds);
-  const similarTitle =
-    titled && keySimilarity(entry.title.key, fileTitle.key) >= policy.minTitleSimilarity;
+  const similarTitle = entry.titles.some(
+    (title) =>
+      readsAsTitle(title, fileTitle) &&
+      keySimilarity(title.key, fileTitle.key) >= policy.minTitleSimilarity,
+  );
   const position = comparePosition(track, file, ordered ? trackIndex + 1 : null);
   const placedInCatalogue = catalogue && position === "same";
   const titleDiffers = titleReadsDifferently({ titled, similarTitle, sameRecording, sameIsrc });
@@ -577,10 +601,13 @@ function labelRejection(
       })
     : null;
   if (product) return { reason: "other-product", markers: [product] };
-  if (artistConflict(listing.artistLabel, performers, policy))
+  if (artistConflict(listing.artistLabel, performers, policy)) {
     return { reason: "artist-conflict", markers: [] };
+  }
   const variants = labelVariants(prepared, listing);
-  if (variants.length) return { reason: "unrequested-variant", markers: variants };
+  if (variants.length) {
+    return { reason: "unrequested-variant", markers: variants };
+  }
   const albums = [listing.albumLabel, ...listing.files.map((file) => file.album)].filter(Boolean);
   if ([...new Set(albums)].some((album) => albumConflict(album, manifest, performers, policy))) {
     return { reason: "album-conflict", markers: [] };
@@ -783,6 +810,8 @@ export function releaseHolds(
   policy: Policy = MATCH_POLICY,
 ) {
   const verdict = judgeRelease(manifest, listing, policy);
-  if (verdict.kind !== "exact" && verdict.reason !== "missing-tracks") return false;
+  if (verdict.kind !== "exact" && verdict.reason !== "missing-tracks") {
+    return false;
+  }
   return verdict.fileForTrack[index] != null;
 }

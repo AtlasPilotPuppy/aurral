@@ -1,6 +1,10 @@
 import type { ComponentProps } from "react";
 import { DiscoverRail } from "../components/DiscoverRail";
-import PlaylistCard from "../components/PlaylistCard";
+import { FlowPlaylistCard, LibraryPlaylistCard } from "../components/PlaylistCard";
+import { useQuery } from "@tanstack/react-query";
+import { playlistStatusQueryOptions } from "../queryOptions";
+import { BrowsePlaylistCard } from "./DiscoverPlaylistSection";
+import { useSyncedPlaylistIds } from "./usePlaylistShelf";
 import RouteLink from "../components/RouteLink";
 import SearchAlbumResults, {
   SearchAlbumCard,
@@ -8,14 +12,15 @@ import SearchAlbumResults, {
   type SearchAlbum,
 } from "../components/SearchAlbumResults";
 import { SearchArtistCard } from "../components/SearchArtistResults";
+import SearchLabelResults from "../components/SearchLabelResults";
 import SearchSongList from "../components/SearchSongList";
 import SearchTopResult from "../components/SearchTopResult";
 import { usePlaylistArtwork } from "../hooks/usePlaylistArtwork.ts";
+import { useCatalogPlayback, type CatalogPlayback } from "../hooks/useCatalogPlayback";
 import { getArtistRecordId } from "../utils/artistTaste";
 import {
   getPlaylistResultDetail,
   getSearchResultKey,
-  getSearchResultLink,
   isSameSearchResult,
   type SearchItem,
   type buildSearchSections,
@@ -36,11 +41,11 @@ type SearchUnifiedResultsProps = ArtistFeedback & {
   canAddAlbum: boolean;
   pendingAlbumIds: Record<string, boolean | undefined>;
   onAlbumAction: (album: SearchAlbum) => void;
-  renderSongMenu: ComponentProps<typeof SearchSongList>["renderMenu"];
 };
 
 const HERO_SONGS = 4;
 const RAIL_SHOW_ALL_AT = 7;
+const UNIFIED_LABELS_LIMIT = 5;
 
 export function hasUnifiedResults(sections: Sections, filter: UnifiedFilter) {
   const albums = sections.albums.filter(isSearchAlbum);
@@ -52,9 +57,11 @@ export function hasUnifiedResults(sections: Sections, filter: UnifiedFilter) {
       albums.length ||
       singles.length ||
       sections.artists.length ||
-      sections.playlists.length,
+      sections.playlists.length ||
+      sections.labels.length,
     );
   }
+  if (filter === "labels") return false;
   const items = {
     tracks: sections.songs,
     albums,
@@ -90,32 +97,71 @@ function SectionHeader({
 
 function PlaylistCards({ playlists }: { playlists: SearchItem[] }) {
   const { artworkUrlFor } = usePlaylistArtwork();
-  return playlists.map((playlist) => {
-    const link = getSearchResultLink(playlist);
-    if (!link) return null;
+  const playbackFor = useCatalogPlayback();
+  const syncedId = useSyncedPlaylistIds();
+  const { data: status } = useQuery({
+    ...playlistStatusQueryOptions(),
+    enabled: playlists.some((playlist) => playlist.source === "library"),
+  });
+  const localCard = (playlist: SearchItem, item: { id: string; name: string }) => {
+    const { id } = item;
+    const key = playlist.key ?? id;
+    const artworkUrl = playlist.coverUrl || artworkUrlFor(id);
+    if (playlist.sourceFlowId) {
+      return (
+        <FlowPlaylistCard
+          key={key}
+          flow={status?.flows.find((flow) => flow.id === id) ?? item}
+          stats={status?.flowStats[id]}
+          playbackFor={playbackFor}
+          artworkUrl={artworkUrl}
+        />
+      );
+    }
+    const stats = status?.staticPlaylistStats[id];
     return (
-      <PlaylistCard
-        key={playlist.key ?? playlist.id}
-        to={link.to}
-        state={link.state}
-        name={playlist.name || ""}
-        artworkUrl={playlist.coverUrl || artworkUrlFor(String(playlist.id))}
-        meta={getPlaylistResultDetail(playlist) || (playlist.sourceFlowId ? "Flow" : null)}
+      <LibraryPlaylistCard
+        key={key}
+        playlist={status?.staticPlaylists.find((entry) => entry.id === id) ?? item}
+        playable={!!stats?.done}
+        playbackFor={playbackFor}
+        artworkUrl={artworkUrl}
+        detail={getPlaylistResultDetail(playlist)}
       />
     );
+  };
+  return playlists.map((playlist) => {
+    if (!playlist.id || !playlist.name) return null;
+    const id = String(playlist.id);
+    const item = { id, name: playlist.name, trackCount: playlist.trackCount ?? undefined };
+    const provider = playlist.source;
+    if (provider === "deezer" || provider === "mix" || provider === "discovery") {
+      const entry = { ...item, provider, artworkUrl: playlist.coverUrl } as const;
+      return (
+        <BrowsePlaylistCard
+          key={playlist.key ?? id}
+          playlist={entry}
+          playbackFor={playbackFor}
+          syncedId={syncedId(entry)}
+        />
+      );
+    }
+    return localCard(playlist, item);
   });
 }
 
 function SearchHeroSection({
   top,
+  playbackFor,
   songs,
   heroSongs,
   query,
   filterPath,
   albumProps,
-  songListProps,
+  artistFeedback,
 }: {
   top: Sections["top"];
+  playbackFor: CatalogPlayback;
   songs: SearchItem[];
   heroSongs: SearchItem[];
   query: string;
@@ -125,11 +171,7 @@ function SearchHeroSection({
     pendingAlbumIds: Record<string, boolean | undefined>;
     onAlbumAction: (album: SearchAlbum) => void;
   };
-  songListProps: {
-    query: string;
-    canDownload: boolean;
-    renderMenu: ComponentProps<typeof SearchSongList>["renderMenu"];
-  };
+  artistFeedback: ArtistFeedback;
 }) {
   if (!top && heroSongs.length === 0) return null;
   return (
@@ -137,7 +179,13 @@ function SearchHeroSection({
       {top ? (
         <section className="search-hero__top" aria-labelledby="search-top-heading">
           <SectionHeader id="search-top-heading" title="Top result" />
-          <SearchTopResult item={top} query={query} {...albumProps} />
+          <SearchTopResult
+            item={top}
+            playbackFor={playbackFor}
+            query={query}
+            {...albumProps}
+            {...artistFeedback}
+          />
         </section>
       ) : null}
       {heroSongs.length ? (
@@ -147,7 +195,7 @@ function SearchHeroSection({
             title="Songs"
             showAllTo={songs.length > HERO_SONGS ? filterPath("tracks") : undefined}
           />
-          <SearchSongList songs={heroSongs} label="Songs" {...songListProps} />
+          <SearchSongList songs={heroSongs} label="Songs" query={query} />
         </section>
       ) : null}
     </div>
@@ -162,16 +210,16 @@ export default function SearchUnifiedResults({
   canAddAlbum,
   pendingAlbumIds,
   onAlbumAction,
-  renderSongMenu,
   onArtistFeedback,
   artistFeedbackLookup,
 }: SearchUnifiedResultsProps) {
+  const playbackFor = useCatalogPlayback();
   const albumProps = { canAddAlbum, pendingAlbumIds, onAlbumAction };
-  const songListProps = { query, canDownload: canAddAlbum, renderMenu: renderSongMenu };
   const artistCard = (artist: SearchItem, index: number) => (
     <SearchArtistCard
       key={getArtistRecordId(artist) || `artist-${index}`}
       artist={artist}
+      playbackFor={playbackFor}
       isInLibrary={Boolean(artist.inLibrary)}
       onArtistFeedback={onArtistFeedback}
       artistFeedbackLookup={artistFeedbackLookup}
@@ -179,7 +227,7 @@ export default function SearchUnifiedResults({
   );
 
   if (filter === "tracks") {
-    return <SearchSongList songs={sections.songs} label="Songs" {...songListProps} />;
+    return <SearchSongList songs={sections.songs} label="Songs" query={query} />;
   }
   if (filter === "albums" || filter === "singles") {
     return (
@@ -191,19 +239,16 @@ export default function SearchUnifiedResults({
     );
   }
   if (filter === "artists") {
-    return (
-      <div className="artist-release-grid search-artist-grid--round">
-        {sections.artists.map(artistCard)}
-      </div>
-    );
+    return <div className="catalog-grid">{sections.artists.map(artistCard)}</div>;
   }
   if (filter === "playlists") {
     return (
-      <div className="search-playlist-grid">
+      <div className="catalog-grid">
         <PlaylistCards playlists={sections.playlists} />
       </div>
     );
   }
+  if (filter === "labels") return null;
 
   const { top } = sections;
   const notTop = (items: SearchItem[]) =>
@@ -226,12 +271,13 @@ export default function SearchUnifiedResults({
     <>
       <SearchHeroSection
         top={top}
+        playbackFor={playbackFor}
         songs={songs}
         heroSongs={heroSongs}
         query={query}
         filterPath={filterPath}
         albumProps={albumProps}
-        songListProps={songListProps}
+        artistFeedback={{ onArtistFeedback, artistFeedbackLookup }}
       />
 
       {rails.map((rail) =>
@@ -244,6 +290,7 @@ export default function SearchUnifiedResults({
             {rail.items.map((album) => (
               <div key={getSearchResultKey(album)} className="artist-discover-shelf-card">
                 <SearchAlbumCard
+                  playbackFor={playbackFor}
                   album={album}
                   isPending={Boolean(album.id && pendingAlbumIds[album.id])}
                   canAddAlbum={canAddAlbum}
@@ -269,6 +316,19 @@ export default function SearchUnifiedResults({
         <DiscoverRail title="Playlists" viewAllTo={showAllTo(sections.playlists, "playlists")}>
           <PlaylistCards playlists={sections.playlists} />
         </DiscoverRail>
+      ) : null}
+
+      {sections.labels.length ? (
+        <section aria-labelledby="search-labels-heading">
+          <SectionHeader
+            id="search-labels-heading"
+            title="Labels"
+            showAllTo={
+              sections.labels.length > UNIFIED_LABELS_LIMIT ? filterPath("labels") : undefined
+            }
+          />
+          <SearchLabelResults labels={sections.labels.slice(0, UNIFIED_LABELS_LIMIT)} />
+        </section>
       ) : null}
     </>
   );

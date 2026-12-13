@@ -11,8 +11,10 @@ import {
   PLAYER_CONNECT_CLIENT_MESSAGE_TYPES,
   type PlayerConnectChannelPayload,
 } from "../../lib/playerConnect.ts";
+import { LOUNGE_CHANNEL, type LoungeChannelPayload } from "../../lib/lounge.ts";
 import { APP_VERSION } from "../config/constants.ts";
 import { logger } from "./logger.ts";
+import { bindLoungeTransport, loungeTransport } from "./loungeTransport.ts";
 import { createPlayerConnectRegistry, type PlayerConnectRegistry } from "./playerConnectService.ts";
 import { createSpeakerHost } from "./speakers/index.ts";
 import type { SpeakerHost } from "./speakers/speakerHost.ts";
@@ -39,12 +41,14 @@ type DiscoveryUpdateFields = {
 
 export type WebSocketChannelPayload =
   | { type: "library_scan_completed"; albumMbids?: string[] | null; artistMbids?: string[] | null }
+  | { type: "library_downloads_changed" }
   | { type: "friend_libraries_updated" }
   | { type: "release_metadata_refreshed" }
   | { type: "playlist_status"; status: ReturnType<typeof getPlaylistStatusSnapshot> }
   | ({ type: "discovery_update" } & DiscoveryUpdateFields)
   | { type: "plugin_action_finished"; ok: boolean; message: string }
   | { type: "play_queue_changed"; changed: number; changedBy: string }
+  | LoungeChannelPayload
   | PlayerConnectChannelPayload;
 
 export type WebSocketChannelMessage = {
@@ -74,6 +78,7 @@ type WebSocketClient = {
   sessionToken?: string;
   subscriptions: Set<string>;
   connectedAt: number;
+  lastSentAt?: number;
   _lastPlaylistStatusHashByChannel?: Map<string, string>;
 };
 
@@ -84,6 +89,7 @@ const isAuthRequired = () => {
 };
 
 const MAX_CLIENT_BUFFER_BYTES = 1024 * 1024;
+export const SERVER_HEARTBEAT_INTERVAL_MS = 20_000;
 
 function rawDataByteLength(data: RawData): number {
   if (typeof data === "string") return Buffer.byteLength(data);
@@ -100,6 +106,7 @@ class WebSocketService extends EventEmitter {
   declare startTime: number;
   declare playerConnect: PlayerConnectRegistry;
   declare speakers: SpeakerHost;
+  declare heartbeatTimer: NodeJS.Timeout | null;
 
   constructor() {
     super();
@@ -108,6 +115,7 @@ class WebSocketService extends EventEmitter {
     this.clientsById = new Map();
     this.subscriptions = new Map();
     this.startTime = Date.now();
+    this.heartbeatTimer = null;
     this.playerConnect = createPlayerConnectRegistry((clientId, payload) =>
       this.sendToClientChannel(clientId, PLAYER_CONNECT_CHANNEL, this.speakers.decorate(payload)),
     );
@@ -127,8 +135,27 @@ class WebSocketService extends EventEmitter {
       this.handleConnection(ws, req);
     });
 
+    this.syncHeartbeatTimer();
+
     logger.info("system", "WebSocket server initialized on /ws");
     return this;
+  }
+
+  private syncHeartbeatTimer() {
+    if (this.clients.size > 0) {
+      if (!this.heartbeatTimer) {
+        this.heartbeatTimer = setInterval(
+          () => this.sendIdleHeartbeats(),
+          Math.floor(SERVER_HEARTBEAT_INTERVAL_MS / 2),
+        );
+        this.heartbeatTimer.unref();
+      }
+      return;
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
   }
 
   authenticateConnection(req: IncomingMessage, strict: boolean) {
@@ -176,6 +203,7 @@ class WebSocketService extends EventEmitter {
 
     const clientId = this.generateClientId();
 
+    const now = Date.now();
     const client: WebSocketClient = {
       id: clientId,
       ws,
@@ -183,11 +211,13 @@ class WebSocketService extends EventEmitter {
       authSource,
       sessionToken,
       subscriptions: new Set(["status"]),
-      connectedAt: Date.now(),
+      connectedAt: now,
+      lastSentAt: now,
     };
 
     this.clients.add(client);
     this.clientsById.set(clientId, client);
+    this.syncHeartbeatTimer();
     logger.info("system", "Client connected", { clientId, totalClients: this.clients.size });
 
     ws.on("message", (message) => {
@@ -197,6 +227,7 @@ class WebSocketService extends EventEmitter {
     ws.on("close", () => {
       this.clients.delete(client);
       this.clientsById.delete(clientId);
+      this.syncHeartbeatTimer();
       this.playerConnect.handleDisconnect(clientId);
       delete client._lastPlaylistStatusHashByChannel;
       this.emit("subscriptions-changed");
@@ -207,6 +238,7 @@ class WebSocketService extends EventEmitter {
       logger.error("system", "Client error", { clientId, error: error.message });
       this.clients.delete(client);
       this.clientsById.delete(clientId);
+      this.syncHeartbeatTimer();
       this.playerConnect.handleDisconnect(clientId);
       delete client._lastPlaylistStatusHashByChannel;
       this.emit("subscriptions-changed");
@@ -276,6 +308,19 @@ class WebSocketService extends EventEmitter {
       const userId = client.user?.id == null ? null : Number(client.user.id);
       this.playerConnect.resendRosterForClient(client.id, userId);
     }
+    if (channels.includes(LOUNGE_CHANNEL) || channels.includes("*")) {
+      const userId = client.user?.id == null ? 0 : Number(client.user.id);
+      const initial = loungeTransport.getInitialStateForUser?.(userId);
+      if (initial) {
+        this.send(client, {
+          type: "lounge_sync",
+          channel: LOUNGE_CHANNEL,
+          timestamp: Date.now(),
+          lounges: initial.lounges,
+          current: initial.current,
+        });
+      }
+    }
     this.emit("subscriptions-changed");
   }
 
@@ -297,12 +342,24 @@ class WebSocketService extends EventEmitter {
     this.emit("subscriptions-changed");
   }
 
-  send(client: WebSocketClient, data: WebSocketServerMessage) {
+  send(client: WebSocketClient, data: WebSocketServerMessage, now = Date.now()) {
     if (client.ws.readyState === 1 && client.ws.bufferedAmount < MAX_CLIENT_BUFFER_BYTES) {
       client.ws.send(JSON.stringify(data));
+      client.lastSentAt = now;
       return true;
     }
     return false;
+  }
+
+  sendIdleHeartbeats(now = Date.now(), intervalMs = SERVER_HEARTBEAT_INTERVAL_MS) {
+    let sent = 0;
+    for (const client of this.clients) {
+      if (now - (client.lastSentAt ?? client.connectedAt) < intervalMs) continue;
+      if (this.send(client, { type: "pong", timestamp: now }, now)) {
+        sent++;
+      }
+    }
+    return sent;
   }
 
   sendToClientChannel(clientId: string, channel: string, data: WebSocketChannelPayload) {
@@ -317,7 +374,10 @@ class WebSocketService extends EventEmitter {
   }
 
   clientReceivesChannel(client: WebSocketClient, channel: string, targetUserId: number | null) {
-    if (targetUserId != null && Number(client.user?.id) !== targetUserId) return false;
+    if (targetUserId != null) {
+      const clientUserId = client.user ? Number(client.user.id) : 0;
+      if (clientUserId !== targetUserId) return false;
+    }
     if (!client.subscriptions.has(channel) && !client.subscriptions.has("*")) return false;
     return client.ws.readyState === 1;
   }
@@ -332,9 +392,10 @@ class WebSocketService extends EventEmitter {
       return 0;
     }
     const targetUserId = userId == null ? null : Number(userId);
+    const now = Date.now();
     const message = JSON.stringify({
       channel,
-      timestamp: Date.now(),
+      timestamp: now,
       ...data,
     });
 
@@ -342,6 +403,7 @@ class WebSocketService extends EventEmitter {
     for (const client of this.clients) {
       if (this.clientReceivesChannel(client, channel, targetUserId)) {
         client.ws.send(message);
+        client.lastSentAt = now;
         sent++;
       }
     }
@@ -365,13 +427,15 @@ class WebSocketService extends EventEmitter {
       if (!payload) {
         continue;
       }
+      const now = Date.now();
       client.ws.send(
         JSON.stringify({
           channel,
-          timestamp: Date.now(),
+          timestamp: now,
           ...payload,
         }),
       );
+      client.lastSentAt = now;
       sent++;
     }
     return sent;
@@ -394,6 +458,7 @@ class WebSocketService extends EventEmitter {
   disconnectUser(userId: number) {
     const targetUserId = Number(userId);
     if (!Number.isFinite(targetUserId)) return 0;
+    loungeTransport.onDisconnectUser?.(targetUserId);
     return this.disconnect(
       (client) => Number(client.user?.id) === targetUserId,
       4403,
@@ -420,7 +485,10 @@ class WebSocketService extends EventEmitter {
       } catch {}
       disconnected++;
     }
-    if (disconnected) this.emit("subscriptions-changed");
+    if (disconnected) {
+      this.syncHeartbeatTimer();
+      this.emit("subscriptions-changed");
+    }
     return disconnected;
   }
 
@@ -453,11 +521,22 @@ class WebSocketService extends EventEmitter {
     };
   }
 
+  hasConnectedClient(clientId: string, userId: number): boolean {
+    const client = this.clientsById.get(clientId);
+    if (!client || client.ws.readyState !== 1) return false;
+    const clientUserId = client.user?.id == null ? 0 : Number(client.user.id);
+    return clientUserId === userId;
+  }
+
   generateClientId() {
     return `ws_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
 
   close() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     if (this.wss) {
       for (const client of this.clients) {
         client.ws.close();
@@ -473,3 +552,20 @@ class WebSocketService extends EventEmitter {
 }
 
 export const websocketService = new WebSocketService();
+
+bindLoungeTransport({
+  onBroadcastUserState: (userId, lounge) => {
+    websocketService.broadcast(LOUNGE_CHANNEL, { type: "lounge_state", lounge }, { userId });
+  },
+  onNotifyUserEnded: (userId, loungeId, reason) => {
+    websocketService.broadcast(
+      LOUNGE_CHANNEL,
+      { type: "lounge_ended", loungeId, reason },
+      { userId },
+    );
+  },
+  onBroadcastListChanged: (lounges) => {
+    websocketService.broadcast(LOUNGE_CHANNEL, { type: "lounge_list_changed", lounges });
+  },
+  isClientConnected: (clientId, userId) => websocketService.hasConnectedClient(clientId, userId),
+});

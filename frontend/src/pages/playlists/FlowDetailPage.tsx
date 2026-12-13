@@ -8,6 +8,7 @@ import {
   FilePlus2,
   Pencil,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
 } from "../../components/icons";
 import { DotLoader } from "../../components/DotLoader";
@@ -22,7 +23,7 @@ import {
   CollectionPage,
   CollectionPlayButtons,
 } from "../../components/CollectionHeader";
-import { LibraryItemMenu } from "../../components/LibraryItemMenu";
+import { groupMenuItems, LibraryItemMenu } from "../../components/LibraryItemMenu";
 import { usePlaylistPluginActions } from "../../hooks/usePluginActions.ts";
 import TooltipButton from "../../components/TooltipButton";
 import { useAuth } from "../../contexts/AuthContext";
@@ -33,12 +34,10 @@ import { flowsClient } from "../../utils/api/clients/flows.ts";
 import { getApiErrorMessage } from "../../utils/api/errors.ts";
 import { PlaylistArtworkThumb } from "../../components/PlaylistArtworkThumb.tsx";
 import { useFlowEnabled } from "./FlowEnabledSwitch.tsx";
-import { getFlowDisplayTrackCount } from "../../utils/playlistStats";
 import { formatAlbumDuration } from "../library/libraryShared.tsx";
 import { describeFlowRecipe, formatFlowFreshness, formatFlowSchedule } from "./flowPageUtils";
 import { PlaylistTracks } from "./PlaylistTracks.tsx";
 import { joinMeta, PlaylistTrackCount } from "./components/PlaylistTrackCount.tsx";
-import { countMissingTracks } from "../../utils/trackAvailability.ts";
 import { usePlaylistTrackPlayback } from "./components/playlistTrackComponents.tsx";
 import { formatTrackTotal, getFlowActivity, usePlaylistTracks } from "./playlistPageUtils";
 import { usePlaylistStatus } from "./usePlaylistStatus";
@@ -232,20 +231,19 @@ function buildFlowFacts(params: {
   enabled: boolean;
   owner: string | null;
   tracks: ReturnType<typeof usePlaylistTracks>["tracks"];
-  trackCount: number;
+  counts: ReturnType<typeof usePlaylistTrackPlayback>["counts"];
   countdownNow: number;
 }) {
   if (!params.enabled) return [params.owner];
-  const duration = formatAlbumDuration(
-    params.tracks.reduce((total, track) => total + Number(track.durationMs || 0), 0),
-  );
+  const duration =
+    params.counts.full === params.tracks.length &&
+    formatAlbumDuration(
+      params.tracks.reduce((total, track) => total + Number(track.durationMs || 0), 0),
+    );
   const countNode =
     params.tracks.length > 0 ? (
       <>
-        <PlaylistTrackCount
-          available={params.trackCount - countMissingTracks(params.tracks)}
-          total={params.trackCount}
-        />
+        <PlaylistTrackCount counts={params.counts} />
         {duration ? `, ${duration}` : null}
       </>
     ) : null;
@@ -265,7 +263,6 @@ function buildFlowMenuItems(params: {
   onOffPending: boolean;
   queueMenuItems: ReturnType<typeof usePlaylistTrackPlayback>["queueMenuItems"];
   pluginActions: ReturnType<typeof usePlaylistPluginActions>;
-  onEdit: () => void;
   onDownloadSaved: () => void;
   onConvertToStatic: () => void;
   onCopyLidarrUrl: () => void;
@@ -273,60 +270,59 @@ function buildFlowMenuItems(params: {
   onDelete: () => void;
 }) {
   const showQueue = params.enabled || params.hasTracks;
-  return [
-    ...(showQueue ? params.queueMenuItems : []),
-    {
-      id: "edit",
-      label: "Edit flow",
-      icon: Pencil,
-      separatorBefore: showQueue,
-      onSelect: params.onEdit,
-    },
-    ...(params.savedCount > 0
-      ? [
-          {
-            id: "download",
-            label: `Download ${formatTrackTotal(params.savedCount)}`,
-            icon: Download,
-            onSelect: params.onDownloadSaved,
-          },
-        ]
-      : []),
-    {
-      id: "convert",
-      label: "Save as playlist",
-      icon: FilePlus2,
-      disabled: params.doneCount === 0,
-      onSelect: params.onConvertToStatic,
-    },
+  const manageItems = groupMenuItems([
     {
       id: "lidarr-url",
       label: "Copy Lidarr import URL",
       icon: ClipboardCopy,
       onSelect: params.onCopyLidarrUrl,
     },
-    ...params.pluginActions,
-    ...(params.enabled
-      ? [
-          {
-            id: "turn-off",
-            label: "Turn off",
-            icon: Ban,
-            separatorBefore: true,
-            disabled: params.onOffPending,
-            onSelect: params.onTurnOff,
-          },
-        ]
-      : []),
-    {
-      id: "delete",
-      label: "Delete flow",
-      icon: Trash2,
-      danger: true,
-      separatorBefore: !params.enabled,
-      onSelect: params.onDelete,
-    },
-  ];
+    params.enabled
+      ? {
+          id: "turn-off",
+          label: "Turn off",
+          icon: Ban,
+          disabled: params.onOffPending,
+          onSelect: params.onTurnOff,
+        }
+      : null,
+  ]);
+  return groupMenuItems(
+    showQueue ? params.queueMenuItems : [],
+    [
+      params.savedCount > 0
+        ? {
+            id: "download",
+            label: `Download ${formatTrackTotal(params.savedCount)}`,
+            icon: Download,
+            onSelect: params.onDownloadSaved,
+          }
+        : null,
+      {
+        id: "convert",
+        label: "Save as playlist",
+        icon: FilePlus2,
+        disabled: params.doneCount === 0,
+        onSelect: params.onConvertToStatic,
+      },
+    ],
+    [
+      {
+        id: "manage",
+        label: "Manage",
+        icon: SlidersHorizontal,
+        submenuItems: manageItems,
+      },
+      ...params.pluginActions,
+      {
+        id: "delete",
+        label: "Delete flow…",
+        icon: Trash2,
+        danger: true,
+        onSelect: params.onDelete,
+      },
+    ],
+  );
 }
 
 function FlowHeaderActions({
@@ -358,6 +354,7 @@ function FlowHeaderActions({
         <>
           <CollectionPlayButtons
             label={flowName}
+            previewOnly={playback.previewOnly}
             disabled={playback.disabled}
             isPlaying={playback.isListPlaying}
             isShuffleEnabled={playback.isShuffleEnabled}
@@ -489,7 +486,6 @@ function FlowDetail({ flow }: { flow: Flow }) {
   const [running, setRunning] = useState(false);
 
   const stats = getPlaylistStats(flow.id);
-  const trackCount = getFlowDisplayTrackCount(flow, stats, tracks.length);
   const onOff = useFlowEnabled(flow, { trackCount: tracks.length, onChanged: fetchStatus });
   const enabled = flow.enabled === true;
   const savedCount = tracks.filter((track) => track.status === "saved").length;
@@ -508,7 +504,14 @@ function FlowDetail({ flow }: { flow: Flow }) {
 
   const owner =
     flow.ownerUsername && flow.ownerUsername !== user?.username ? flow.ownerUsername : null;
-  const facts = buildFlowFacts({ flow, enabled, owner, tracks, trackCount, countdownNow });
+  const facts = buildFlowFacts({
+    flow,
+    enabled,
+    owner,
+    tracks,
+    counts: playback.counts,
+    countdownNow,
+  });
   const canRefresh = [enabled, !running, !activity].every(Boolean);
 
   const handleRunNow = async () => {
@@ -605,7 +608,6 @@ function FlowDetail({ flow }: { flow: Flow }) {
     onOffPending: onOff.pending,
     queueMenuItems: playback.queueMenuItems,
     pluginActions,
-    onEdit: () => setEditOpen(true),
     onDownloadSaved: () => void handleDownloadSaved(),
     onConvertToStatic: () => void handleConvertToStatic(),
     onCopyLidarrUrl: () => void handleCopyLidarrUrl(),

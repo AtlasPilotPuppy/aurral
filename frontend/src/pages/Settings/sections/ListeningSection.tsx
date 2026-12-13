@@ -1,29 +1,30 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseResponse, type InferRequestType, type InferResponseType } from "hono/client";
+import { parseResponse, type InferResponseType } from "hono/client";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { queryKeys } from "../../../queryClient.ts";
 import { listeningHistoryQueryOptions, spotifyHistoryQueryOptions } from "../../../queryOptions.ts";
 import { discoveryClient } from "../../../utils/api/clients/discovery.ts";
 import { scrobblingClient } from "../../../utils/api/clients/scrobbling.ts";
-import { usersClient } from "../../../utils/api/clients/users.ts";
 import { DotLoader } from "../../../components/DotLoader";
 import PillToggle from "../../../components/PillToggle";
 import { Select } from "../../../components/Select";
 import { useAudioQueue } from "../../../contexts/audioQueueContext";
 import { SettingsCommitInput, SettingsInput } from "../components/SettingsField";
 import { formatDate } from "../../../utils/dateTime.ts";
-import { readImportedHistory } from "../../../utils/spotifyExportFiles.ts";
-import { SettingsLink } from "../../../navigation/settingsRoute";
 import {
   HISTORY_SERVERS,
-  HistoryServerDetail,
   historyServerLabel,
-  historyServerStatus,
-  useHistoryServers,
-} from "./listening/HistoryServers";
-import { PlexDetail, usePlex } from "./listening/PlexDetail";
+  SPOTIFY_PRIVACY_URL,
+  GOOGLE_TAKEOUT_URL,
+  importHistoryFiles,
+  saveListeningHistory,
+} from "../../../utils/api/endpoints/listeningHistory.ts";
+import { SettingsLink } from "../../../navigation/settingsRoute";
+import { HistoryServerDetail, historyServerStatus } from "./listening/HistoryServers";
+import { useHistoryServers, usePlex } from "../../../hooks/useHistoryServers.ts";
+import { PlexDetail } from "./listening/PlexDetail";
 import { BlocklistDetail, useBlocklistStatus } from "./listening/Blocklist";
 import {
   SettingsActions,
@@ -39,10 +40,6 @@ import { readApiError } from "../../../utils/api/errors.ts";
 
 type ScrobbleStatus = InferResponseType<typeof scrobblingClient.status.$get, 200>;
 type ConnectionStatus = ScrobbleStatus[keyof ScrobbleStatus] | undefined;
-type ListenHistoryUpdate = InferRequestType<
-  (typeof usersClient.me)["listening-history"]["$patch"]
->["json"];
-
 const PROVIDERS = ["listenbrainz", "koito"] as const;
 type ScrobbleProvider = (typeof PROVIDERS)[number];
 const PROVIDER_LABELS: Record<ScrobbleProvider, string> = {
@@ -64,8 +61,7 @@ function useListenHistory() {
   const options = listeningHistoryQueryOptions(user?.id);
   const { data } = useQuery(options);
   const { mutate } = useMutation({
-    mutationFn: (json: ListenHistoryUpdate) =>
-      parseResponse(usersClient.me["listening-history"].$patch({ json })),
+    mutationFn: saveListeningHistory,
     onMutate: (json) =>
       queryClient.setQueryData(options.queryKey, (current) => current && { ...current, ...json }),
     onSuccess: (next) => queryClient.setQueryData(options.queryKey, next),
@@ -322,13 +318,15 @@ function DiscoveryModeRow() {
 }
 
 function ResetTastesRow() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
   const { showSuccess, showError } = useToast();
   const [resetting, setResetting] = useState(false);
 
   const reset = async () => {
     if (
       !window.confirm(
-        "Reset all More like this and Less like this preferences? Blocked artists and genres stay.",
+        "Reset your recommendations and show hidden artists again? Favorites and blocked artists and genres stay.",
       )
     ) {
       return;
@@ -336,6 +334,8 @@ function ResetTastesRow() {
     setResetting(true);
     try {
       await parseResponse(discoveryClient.feedback.reset.$post());
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasteFeedback(user?.id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.discovery(user?.id) });
       showSuccess("Discovery tastes reset");
     } catch (error) {
       showError(readApiError(error).message || "Couldn't reset discovery tastes");
@@ -349,11 +349,11 @@ function ResetTastesRow() {
       label="Reset discovery tastes"
       help={
         <>
-          Clears More like this and Less like this. Your{" "}
+          Shows hidden artists again and clears past feedback. Favorites and your{" "}
           <SettingsLink to="listening/blocklist" className="settings-link">
             Blocklist
           </SettingsLink>{" "}
-          stays.
+          stay.
         </>
       }
     >
@@ -369,8 +369,6 @@ function ResetTastesRow() {
     </SettingsRow>
   );
 }
-
-const SPOTIFY_PRIVACY_URL = "https://www.spotify.com/account/privacy/";
 
 type SpotifyHistorySummary = InferResponseType<
   (typeof discoveryClient)["spotify-import"]["$get"],
@@ -409,12 +407,7 @@ function ImportedHistoryDetail() {
   };
 
   const importFiles = (files: File[]) =>
-    run(async () => {
-      const artists = await readImportedHistory(files);
-      if (artists.length === 0)
-        throw new Error("No listening history in those files. Takeout exports need to be JSON.");
-      return parseResponse(discoveryClient["spotify-import"].$put({ json: { artists } }));
-    }, "History imported. Your recommendations are rebuilding.");
+    run(() => importHistoryFiles(files), "History imported. Your recommendations are rebuilding.");
 
   const remove = () => {
     if (!window.confirm("Remove your imported history from your recommendations?")) return;
@@ -445,7 +438,7 @@ function ImportedHistoryDetail() {
                 </a>{" "}
                 or{" "}
                 <a
-                  href="https://takeout.google.com/"
+                  href={GOOGLE_TAKEOUT_URL}
                   target="_blank"
                   rel="noreferrer"
                   className="settings-link"
