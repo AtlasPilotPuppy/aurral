@@ -180,6 +180,7 @@ export const scenarios: Scenario[] = [
     requests: () => ["/api/playlists/wanted"],
   },
   { name: "listening history", requests: () => ["/api/users/me/listening-history"] },
+  { name: "speakers settings", requests: () => ["/api/speakers"] },
   { name: "aurral.org account", requests: () => ["/api/hub-link"] },
   { name: "friends", requests: () => ["/api/hub-link/friends"] },
   { name: "people on this server", requests: () => ["/api/people"] },

@@ -9,6 +9,7 @@ import {
   Library,
   Monitor,
   Puzzle,
+  Speaker,
   User,
   Users,
 } from "../../components/icons";
@@ -21,6 +22,7 @@ export const SETTINGS_SECTIONS = [
   { id: "library", label: "Library", icon: Library, group: "music" },
   { id: "downloads", label: "Downloads", icon: Download, group: "music" },
   { id: "connect", label: "Connect", icon: Globe, group: "server" },
+  { id: "speakers", label: "Speakers", icon: Speaker, group: "server" },
   { id: "users", label: "Users", icon: Users, group: "server" },
   { id: "notifications", label: "Notifications", icon: Bell, group: "server" },
   { id: "plugins", label: "Plugins", icon: Puzzle, group: "server" },
@@ -187,6 +189,11 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
     Connection:
       "Aurral Connect remote access away from home tunnel aurral.dev address subdomain music.aurral.org subsonic apps household billing subscribe trial online turn off",
     "Server details": "server name address slug Sign in with Aurral Connect aurral.org",
+  },
+  speakers: {
+    "Home Assistant":
+      "speakers whole home rooms Music Assistant WiiM AirPlay multiroom token address play on speakers",
+    Speakers: "rooms zones devices pick find entities media_player",
   },
   users: {
     Users: "create edit add account permissions roles suspended disabled claim",

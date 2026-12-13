@@ -13598,6 +13598,11 @@ button.playlist-detail__cover {
   opacity: 0;
 }
 
+.player-queue__upcoming--hosted .player-queue__handle,
+.player-queue__upcoming--hosted .player-queue__remove {
+  display: none;
+}
+
 .player-queue__item:focus-within .player-queue__remove {
   opacity: 1;
 }

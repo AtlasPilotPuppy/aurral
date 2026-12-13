@@ -111,6 +111,7 @@ export const RefreshCw = createIcon(icons.RefreshCw01);
 export const Repeat = createIcon(icons.Repeat01);
 export const RotateCcw = createIcon(icons.RefreshCcw01);
 export const Radio = createIcon(icons.Signal01);
+export const Speaker = createIcon(icons.Speaker01);
 export const ScanSearch = createIcon(icons.Scan);
 export const Search = createIcon(icons.SearchLg);
 export const Settings = createIcon(icons.Settings01);
