@@ -22,6 +22,13 @@ import { logger, safeLogDiagnostic } from "./logger.ts";
 import { searchMusicbrainzCatalog, searchUnifiedCatalog } from "./providers/metadataProvider.ts";
 import { parsePositiveInt } from "./searchService.ts";
 import { withCoverUrls } from "./releaseGroupCoverService.ts";
+import { getDownloadClient } from "./download/downloadClientSettings.ts";
+import { searchMusicBrainzRecordings } from "./songSearch/musicbrainzRecordings.ts";
+import { pairRecordingsWithVideos } from "./songSearch/pairVideos.ts";
+import { searchYoutubeSongs } from "./songSearch/youtubeSongs.ts";
+import { visibleTracks } from "./songSearch/visibleTracks.ts";
+import { dbOps } from "../db/helpers/index.ts";
+import type { TidalSong } from "./tidarrClient.ts";
 import {
   MATCH,
   albumSearchTexts,
@@ -86,7 +93,15 @@ type AlbumSearchResult = {
 
 export type TrackSearchResult = {
   type: "track";
-  source: "library" | "metadata" | "deezer" | "mix" | "discovery";
+  source:
+    | "library"
+    | "metadata"
+    | "tidal"
+    | "deezer"
+    | "musicbrainz"
+    | "youtube"
+    | "mix"
+    | "discovery";
   id: string;
   key: string;
   title: string;
@@ -97,6 +112,7 @@ export type TrackSearchResult = {
   libraryAlbumId: string | null;
   streamPath: string | null;
   trackMbid?: string | null;
+  youtubeId?: string | null;
   artistMbid?: string | null;
   artistMbids?: string[];
   libraryArtistId?: string | null;
@@ -203,6 +219,28 @@ function toSong(track: ProviderTrack): TrackSearchResult {
   };
 }
 
+function toTidalSong(song: TidalSong): TrackSearchResult {
+  return {
+    type: "track",
+    source: "tidal",
+    id: `tidal:${song.id}`,
+    key: `tidal:${song.id}`,
+    title: song.title,
+    artistName: song.artistName,
+    albumTitle: song.albumTitle,
+    albumMbid: null,
+    libraryAlbumId: null,
+    streamPath: null,
+    trackMbid: null,
+    artistMbid: null,
+    releaseYear: song.releaseYear,
+    durationMs: song.durationMs,
+    coverUrl: song.coverUrl,
+    deezerAlbumId: null,
+    inLibrary: false,
+  };
+}
+
 function toLabel(label: ProviderLabel): LabelSearchResult {
   return {
     type: "label",
@@ -281,6 +319,119 @@ function pickTop(
   return artist?.item ?? album?.item ?? songs[0]?.item ?? null;
 }
 
+// The same song on two services differs by a second or two, never by more.
+const SAME_SONG_LENGTH_MS = 4000;
+
+type ExtraSong = { item: TrackSearchResult; popularity: number };
+
+// A service that can name songs the catalogue lacks. Each one is off until its own setting
+// is on, and one failing never changes what the others or the catalogue return.
+const extraSongSources: {
+  key: string;
+  label: string;
+  fallback?: boolean;
+  enabled: () => boolean;
+  search: (text: string, signal: AbortSignal | undefined) => Promise<ExtraSong[]>;
+}[] = [
+  {
+    key: "tidal",
+    label: "Tidal",
+    enabled: () => getDownloadClient("tidarr").songSearchEnabled(),
+    search: async (text, signal) =>
+      (await getDownloadClient("tidarr").searchSongs(text, { signal })).map((song) => ({
+        item: toTidalSong(song),
+        popularity: song.popularity,
+      })),
+  },
+  {
+    key: "musicbrainz",
+    label: "MusicBrainz",
+    fallback: true,
+    enabled: () => dbOps.getSettings().integrations.general?.searchMusicBrainzSongs === true,
+    search: async (text, signal) =>
+      (await searchMusicBrainzRecordings(text, { signal })).map((item) => ({
+        item,
+        popularity: 0,
+      })),
+  },
+  {
+    key: "youtube",
+    label: "YouTube",
+    enabled: () => dbOps.getSettings().integrations.general?.searchYoutubeSongs === true,
+    search: async (text) =>
+      (await searchYoutubeSongs(text)).map((item) => ({ item, popularity: 0 })),
+  },
+];
+
+// Never rejects and never waits on the catalogue: a failure only means fewer songs.
+async function searchExtraSongs(
+  sources: typeof extraSongSources,
+  text: string,
+  signal: AbortSignal | undefined,
+) {
+  const answers = await Promise.all(
+    sources.map(async (source) => {
+      try {
+        return { songs: await source.search(text, signal), failed: false };
+      } catch (error) {
+        logger.info("search", `${source.label} song search failed`, {
+          reason: safeLogDiagnostic(error),
+        });
+        return { songs: [], failed: true };
+      }
+    }),
+  );
+  return {
+    songs: answers.flatMap((answer) => answer.songs),
+    failed: answers.some((answer) => answer.failed),
+  };
+}
+
+const songKey = (song: TrackSearchResult) =>
+  `${searchKey(song.artistName)}|${searchKey(song.title)}`;
+
+function isNewSong(known: Map<string, (number | null | undefined)[]>, song: TrackSearchResult) {
+  const key = songKey(song);
+  const lengths = known.get(key) ?? [];
+  known.set(key, [...lengths, song.durationMs]);
+  return !lengths.some(
+    (length) =>
+      length == null ||
+      song.durationMs == null ||
+      Math.abs(length - song.durationMs) <= SAME_SONG_LENGTH_MS,
+  );
+}
+
+type ExtraAnswer = { songs: ExtraSong[]; failed: boolean };
+
+// Sources marked `fallback` only run when the catalogue has no song matching the whole query.
+async function gatherExtraSongs({
+  early,
+  late,
+  text,
+  signal,
+  catalogueHasIt,
+}: {
+  early: Promise<ExtraAnswer> | null;
+  late: typeof extraSongSources;
+  text: string;
+  signal: AbortSignal | undefined;
+  catalogueHasIt: boolean;
+}): Promise<ExtraAnswer> {
+  const fallback =
+    late.length > 0 && !catalogueHasIt ? await searchExtraSongs(late, text, signal) : null;
+  const first = early ? await early : { songs: [], failed: false };
+  const gathered = [...first.songs, ...(fallback?.songs ?? [])];
+  const popularityByKey = new Map(gathered.map(({ item, popularity }) => [item.key, popularity]));
+  return {
+    songs: pairRecordingsWithVideos(gathered.map(({ item }) => item)).map((item) => ({
+      item,
+      popularity: popularityByKey.get(item.key) ?? 0,
+    })),
+    failed: first.failed || Boolean(fallback?.failed),
+  };
+}
+
 function mergeCatalogAlbums(primary: ProviderAlbum[], fallback: ProviderAlbum[]) {
   if (!fallback.length) return primary;
   const seen = new Set(primary.map((album) => album.id).filter(Boolean));
@@ -315,15 +466,41 @@ function rankMergedSongs(query: SearchQuery, primary: ProviderTrack[], fallback:
   );
 }
 
+// Songs other services name that the catalogue lacks, after the catalogue's own.
+function addExtraSongs(
+  query: SearchQuery,
+  songs: ReturnType<typeof rankMergedSongs>,
+  extraSongs: ExtraSong[],
+) {
+  const known = new Map<string, (number | null | undefined)[]>();
+  for (const { item } of songs) isNewSong(known, item);
+  const added = extraSongs
+    .filter(({ item }) => isNewSong(known, item))
+    .map(({ item, popularity }, index) => ({
+      item,
+      quality: bestMatch(query, ...albumSearchTexts(item)),
+      popularity,
+      fromPrimary: false,
+      order: songs.length + index,
+    }))
+    .toSorted((left, right) => right.quality - left.quality);
+  return [...songs, ...added];
+}
+
 function buildCatalogFromRaw(
   query: SearchQuery,
   result: CatalogSearchResult,
   fallbackTracks: ProviderTrack[] = [],
   fallbackAlbums: ProviderAlbum[] = [],
+  extraSongs: ExtraSong[] = [],
 ): Catalog {
   const artists = rankArtists(query, result.artists);
   const albums = rankAlbums(query, mergeCatalogAlbums(result.albums, fallbackAlbums));
-  const songs = rankMergedSongs(query, result.tracks, fallbackTracks);
+  const songs = addExtraSongs(
+    query,
+    rankMergedSongs(query, result.tracks, fallbackTracks),
+    extraSongs,
+  );
   const top = pickTop(artists, albums, songs);
   const [lead] = artists;
   const clearArtist = top === lead?.item && lead.quality === MATCH.exact && lead.popularity > 0;
@@ -355,44 +532,59 @@ async function fetchRawCatalog(text: string, signal: AbortSignal | undefined) {
   }
 }
 
+const unavailableCatalog = () => ({
+  catalog: { top: null, artists: [], albums: [], tracks: [], labels: [] },
+  complete: false,
+  available: false,
+});
+
+type MusicbrainzHits = Awaited<ReturnType<typeof searchMusicbrainzCatalog>> | null;
+
+const searchMusicbrainzScope = async (
+  text: string,
+  scope: MusicbrainzSearchScope | undefined,
+  signal: AbortSignal | undefined,
+): Promise<MusicbrainzHits> =>
+  scope
+    ? searchMusicbrainzCatalog(text, {
+        includeTracks: scope !== "albums",
+        includeAlbums: scope !== "tracks",
+        signal,
+      })
+    : null;
+
+const hasHits = (mb: MusicbrainzHits) =>
+  Boolean(mb && (mb.albums.length > 0 || mb.tracks.length > 0));
+
+const isComplete = (catalogAvailable: boolean, mb: MusicbrainzHits) =>
+  !mb || (catalogAvailable && !mb.failed);
+
 async function searchCatalog(
   text: string,
   signal: AbortSignal | undefined,
   musicbrainz: MusicbrainzSearchScope | undefined,
+  sources: typeof extraSongSources,
 ) {
   const query = parseSearchQuery(text);
   if (!query) return null;
+  const early = sources.filter((source) => !source.fallback);
+  const late = sources.filter((source) => source.fallback);
+  const extra = early.length ? searchExtraSongs(early, text, signal) : null;
   const primary = await fetchRawCatalog(text, signal);
-  if (!musicbrainz) {
-    if (!primary.available) {
-      return {
-        catalog: { top: null, artists: [], albums: [], tracks: [], labels: [] },
-        complete: false,
-        available: false,
-      };
-    }
-    return {
-      catalog: buildCatalogFromRaw(query, primary.result),
-      complete: true,
-      available: true,
-    };
-  }
-  const mb = await searchMusicbrainzCatalog(text, {
-    includeTracks: musicbrainz !== "albums",
-    includeAlbums: musicbrainz !== "tracks",
+  const mb = await searchMusicbrainzScope(text, musicbrainz, signal);
+  if (!primary.available && !hasHits(mb)) return unavailableCatalog();
+  const found = await gatherExtraSongs({
+    early: extra,
+    late,
+    text,
     signal,
+    catalogueHasIt: rankMergedSongs(query, primary.result.tracks, mb?.tracks ?? []).some(
+      ({ quality }) => quality >= MATCH.words,
+    ),
   });
-  const hasMbHits = mb.albums.length > 0 || mb.tracks.length > 0;
-  if (!primary.available && !hasMbHits) {
-    return {
-      catalog: { top: null, artists: [], albums: [], tracks: [], labels: [] },
-      complete: false,
-      available: false,
-    };
-  }
   return {
-    catalog: buildCatalogFromRaw(query, primary.result, mb.tracks, mb.albums),
-    complete: primary.available && !mb.failed,
+    catalog: buildCatalogFromRaw(query, primary.result, mb?.tracks, mb?.albums, found.songs),
+    complete: isComplete(primary.available, mb) && !found.failed,
     available: true,
   };
 }
@@ -400,7 +592,7 @@ async function searchCatalog(
 function withLibraryState(catalog: Catalog, limit: number): Catalog {
   const artists = catalog.artists.slice(0, limit);
   const albums = catalog.albums.slice(0, limit);
-  const tracks = catalog.tracks.slice(0, limit);
+  const tracks = visibleTracks(catalog.tracks, limit);
   const ownedArtists = getLibraryArtistMbids({
     source: "all",
     availableOnly: false,
@@ -472,10 +664,15 @@ export async function searchUnified(
     status,
     ...withLibraryState(catalog, perBucket),
   });
-  const cacheKey = musicbrainz ? `${query}\0mb:${musicbrainz}` : query;
+  const sources = query ? extraSongSources.filter((source) => source.enabled()) : [];
+  const cacheKey = [
+    query,
+    ...(musicbrainz ? [`mb:${musicbrainz}`] : []),
+    ...sources.map((source) => `extra:${source.key}`),
+  ].join("\0");
   const cached = catalogCache.get(cacheKey);
   if (cached) return respond(cached);
-  const result = query ? await searchCatalog(query, signal, musicbrainz) : null;
+  const result = query ? await searchCatalog(query, signal, musicbrainz, sources) : null;
   if (!result) return respond({ top: null, artists: [], albums: [], tracks: [], labels: [] });
   if (result.complete) catalogCache.set(cacheKey, result.catalog);
   return respond(result.catalog, result.available ? "ok" : "unavailable");

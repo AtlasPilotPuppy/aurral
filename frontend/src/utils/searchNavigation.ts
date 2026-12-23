@@ -35,6 +35,7 @@ export type SearchItem = {
   libraryAlbumId?: string | null;
   libraryId?: string | null;
   trackMbid?: string | null;
+  youtubeId?: string | null;
   inLibrary?: boolean | null;
   source?: string | null;
   curator?: string | null;
@@ -263,11 +264,19 @@ export function getArtistCardPath(item: SearchItem) {
   return libraryPath ?? `/artist/${getArtistRecordId(item)}`;
 }
 
+const CREDIT_SEPARATOR = /,\s+/u;
+
+// The album lookup finds ONE artist by name in MusicBrainz, so a song credited to several
+// artists ("Tom Petty, Prince") that has no artist MBID can never be found through it.
+const isCreditList = (item: SearchItem) =>
+  !item.artistMbid && CREDIT_SEPARATOR.test(item.artistName ?? "");
+
 export function getTrackAlbumLink(item: SearchItem) {
   const libraryPath = getLibraryResultPath(item);
   if (libraryPath) return { to: libraryPath };
   const target = getReleaseNavigationTarget(item);
   if (target) return { to: target.pathname, state: target.state };
+  if (isCreditList(item)) return null;
   const resolved = resolveAlbumPath({
     artistName: item.artistName,
     albumName: item.albumTitle,
@@ -303,7 +312,8 @@ function getTrackSearchResultLink(item: SearchItem, query: string) {
   if (item.artistMbid) {
     return { to: `/artist/${item.artistMbid}`, state: buildArtistFocusState(item) };
   }
-  const fallback = [item.artistName, item.title].filter(Boolean).join(" ") || query;
+  const lead = isCreditList(item) ? item.artistName?.split(CREDIT_SEPARATOR)[0] : item.artistName;
+  const fallback = [lead, item.title].filter(Boolean).join(" ") || query;
   return { to: `/search?q=${encodeURIComponent(fallback)}&filter=tracks` };
 }
 

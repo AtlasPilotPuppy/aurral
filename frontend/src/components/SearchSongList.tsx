@@ -57,10 +57,18 @@ function TextLink({ link, text }: { link: { to: string; state?: unknown } | null
   );
 }
 
+function sourceLabel(source: SearchItem["source"]) {
+  if (source === "youtube") return "YouTube";
+  if (source === "musicbrainz") return "MusicBrainz";
+  return null;
+}
+
 function songSubtitle(song: SearchItem) {
+  const origin = sourceLabel(song.source);
   return (
     <>
       <TextLink link={getTrackArtistLink(song)} text={song.artistName || ""} />
+      {origin && ` · ${origin}`}
       {song.albumTitle && (
         <>
           {" · "}

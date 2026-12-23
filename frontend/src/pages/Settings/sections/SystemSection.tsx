@@ -1,5 +1,6 @@
 import { parseResponse } from "hono/client";
 import { DotLoader } from "../../../components/DotLoader";
+import PillToggle from "../../../components/PillToggle";
 import { Select } from "../../../components/Select";
 import { useDiscoveryStatus } from "../../../hooks/useDiscoveryStatus";
 import { useStorageHealth } from "../../../hooks/useStorageHealth";
@@ -145,12 +146,55 @@ function SystemOverview() {
           }
         />
       </SettingsGroup>
+      <SettingsGroup title="Search">
+        {SONG_SOURCES.map((source) => (
+          <SettingsRow
+            key={source.field}
+            label={source.label}
+            htmlFor={source.id}
+            help={source.help}
+          >
+            <PillToggle
+              id={source.id}
+              checked={settings.integrations.general[source.field] === true}
+              aria-label={source.label}
+              onChange={(event) =>
+                updateSettings({
+                  ...settings,
+                  integrations: {
+                    ...settings.integrations,
+                    general: {
+                      ...settings.integrations.general,
+                      [source.field]: event.target.checked,
+                    },
+                  },
+                })
+              }
+            />
+          </SettingsRow>
+        ))}
+      </SettingsGroup>
       <CacheGroup />
       <BackupGroup />
       <AboutGroup />
     </SettingsPage>
   );
 }
+
+const SONG_SOURCES = [
+  {
+    field: "searchMusicBrainzSongs",
+    id: "search-musicbrainz-songs",
+    label: "Also search MusicBrainz recordings",
+    help: "When the catalogue has no match for a song, asks MusicBrainz for its recordings directly. Finds live performances and songs credited to several artists.",
+  },
+  {
+    field: "searchYoutubeSongs",
+    id: "search-youtube-songs",
+    label: "Also search YouTube for songs",
+    help: "Adds YouTube uploads (live performances, rarities) to song search. Choosing one downloads that exact video.",
+  },
+] as const;
 
 export function SystemSection() {
   const item = useSettingsItem();
