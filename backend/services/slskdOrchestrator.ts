@@ -1174,6 +1174,13 @@ async function pollActiveSlskdSearch(params: {
   });
 }
 
+// How long a step should come back later: another job is running this query, or slskd needs its gap between searches. Waiting
+// here would hold a worker slot.
+function searchStartWaitSeconds(query: string, payload: SlskdPayload) {
+  if (isQueryInFlightByOther(query, payload)) return IN_FLIGHT_WAIT_DELAY_SECONDS;
+  return Math.ceil(slskdClient.searchStartDelayMs() / 1000);
+}
+
 async function startNextSlskdQuery(params: {
   payload: SlskdPayload;
   job: SlskdJob;
@@ -1209,7 +1216,8 @@ async function startNextSlskdQuery(params: {
       index += 1;
       continue;
     }
-    if (isQueryInFlightByOther(query, payload)) {
+    const delaySeconds = searchStartWaitSeconds(query, payload);
+    if (delaySeconds > 0) {
       return {
         payload: {
           ...payload,
@@ -1217,7 +1225,7 @@ async function startNextSlskdQuery(params: {
           searchIds,
           searchId: params.searchId,
           activeSearch: null,
-          delaySeconds: IN_FLIGHT_WAIT_DELAY_SECONDS,
+          delaySeconds,
         },
       };
     }
