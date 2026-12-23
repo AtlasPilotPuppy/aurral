@@ -1,7 +1,7 @@
 import { parseResponse } from "hono/client";
 import { discoveryClient } from "../utils/api/clients/discovery";
 import { queryKeys } from "../queryClient";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { BrowseShelfPlaylist } from "./DiscoverPlaylistSection";
 import { syncedPlaylistLookup } from "../navigation/playlistPaths";
@@ -79,6 +79,28 @@ export type SyncedPlaylist = {
   artworkUrl: string;
   stats?: PlaylistStatus["staticPlaylistStats"][string];
 };
+
+export function useImportClaims() {
+  const { user } = useAuth();
+  const { data: playlists } = useQuery({
+    ...playlistStatusQueryOptions(),
+    refetchOnMount: false,
+    select: ({ staticPlaylists }) => staticPlaylists,
+  });
+  const ids = useMemo(() => {
+    const result = new Map<string, string>();
+    for (const { id, ownerUserId, importSource } of playlists ?? []) {
+      if (ownerUserId === user?.id && importSource?.syncEnabled && importSource.externalId) {
+        result.set(`${importSource.provider}:${importSource.externalId}`, id);
+      }
+    }
+    return result;
+  }, [playlists, user?.id]);
+  return useCallback(
+    (provider: string, externalId: string) => ids.get(`${provider}:${externalId}`),
+    [ids],
+  );
+}
 
 export function useSyncedPlaylists() {
   const { user, hasPermission } = useAuth();

@@ -19,6 +19,8 @@ By default, if a song is removed from the source playlist, it leaves your Aurral
 2. Pick any playlist you own or collaborate on — **Liked Songs** is right at the top.
 3. Choose a name and sync schedule, then start the import.
 
+To bring in several at once, tick the playlists you want (or **Select all**) and choose **Import**. Aurral imports them one after another with the same sync schedule, skips any you already keep synced, and labels the playlists Spotify made. If Spotify asks you to sign in again or to slow down, the import stops and **Resume** continues with the rest.
+
 :::tip
 Spotify requires re-signing in roughly every six months. If your connection expires, Aurral pauses your synced Spotify playlists without touching their tracks and shows a **Reconnect** prompt next time you open Aurral.
 :::
@@ -30,6 +32,8 @@ Works with any public (or anonymously accessible unlisted) `youtube.com` or `mus
 1. Select **YouTube Music** and paste the playlist URL.
 2. Preview the tracks (Aurral skips unavailable entries, podcasts, and duplicates).
 3. Choose a name and sync schedule, then start the import.
+
+Aurral remembers the video each track came from. When no better source has the track, Aurral downloads that video with yt-dlp and trusts it as the track, even when its channel and title differ from the artist and title in the playlist, as long as its length matches. A synced playlist adds the video to tracks that were imported before Aurral kept it, and searches again for the ones that failed without it.
 
 Private playlists and **Liked Music** can't be imported because they require Google sign-in.
 
