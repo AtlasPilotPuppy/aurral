@@ -317,7 +317,10 @@ function linkTrackToJobInTransaction({
   const existing = referenced ?? bestLibraryJob(index, track);
   if (existing) {
     keepFor(existing, startedByPlaylist);
-    if (track.youtubeId) downloadTracker.setYoutubeId(existing.id, track.youtubeId);
+    // Jobs are shared, so whoever named the video first keeps it.
+    if (track.youtubeId && !downloadTracker.getJob(existing.id)?.youtubeId) {
+      downloadTracker.setYoutubeId(existing.id, track.youtubeId);
+    }
     if (download && existing !== referenced && canRequeue(existing)) queued.add(existing.id);
     return { reused: true, linkedTrack: { ...track, canonicalJobId: existing.id } };
   }

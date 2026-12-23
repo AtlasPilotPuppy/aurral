@@ -1256,3 +1256,17 @@ test("linkTracksToLibrary matches Unicode library job names and deduplicates rep
   assert.equal(linked.tracks[2]!.canonicalJobId, linked.tracks[1]!.canonicalJobId);
   assert.equal(linked.createdJobIds.length, 1);
 });
+
+test("adding a track with another video leaves the shared job's video as it was", async () => {
+  const track = { artistName: "Rock Hall Band", trackName: "While My Guitar Gently Weeps" };
+  const link = (youtubeId?: string) =>
+    linkTracksToLibrary([normalizePlaylistTrack({ ...track, youtubeId })!], {
+      startedByPlaylist: null,
+      download: false,
+    });
+  const [first] = (await link("dWRCooFKk3c")).tracks;
+  const [second] = (await link("VgCKs9qxO1Q")).tracks;
+
+  assert.equal(second?.canonicalJobId, first?.canonicalJobId);
+  assert.equal(downloadTracker.getJob(first?.canonicalJobId)?.youtubeId, "dWRCooFKk3c");
+});

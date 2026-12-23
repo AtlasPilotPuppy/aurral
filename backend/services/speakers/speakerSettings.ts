@@ -37,13 +37,11 @@ export type SpeakerSettingsUpdate = Partial<SpeakerSettings> & { token?: string 
 export function saveSpeakerSettings(update: SpeakerSettingsUpdate) {
   const current = readStored();
   const { token, ...rest } = update;
-  const next: Stored = {
-    ...current,
-    ...rest,
-    token:
-      token === undefined
-        ? current.token
-        : (encryptWithKey(token, getSettingsEncryptionKey()) ?? ""),
-  };
+  // A token belongs to the address it was saved for, so it never follows a new one.
+  const moved = !!current.haUrl && rest.haUrl !== undefined && rest.haUrl !== current.haUrl;
+  const next: Stored = { ...current, ...rest, token: moved ? "" : current.token };
+  if (token !== undefined) {
+    next.token = encryptWithKey(token, getSettingsEncryptionKey()) ?? "";
+  }
   dbOps.setJSONSetting(SETTING_KEY, next);
 }

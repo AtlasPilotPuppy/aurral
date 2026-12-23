@@ -58,8 +58,9 @@ export default new Hono<AppEnv>()
   })
   .post("/players", validate("json", playersBody), async (c) => {
     const body = c.req.valid("json");
-    const url = body.haUrl || getSpeakerSettings().haUrl;
-    const token = body.token || getSpeakerToken();
+    const saved = getSpeakerSettings().haUrl;
+    const url = body.haUrl || saved;
+    const token = body.token || (url === saved ? getSpeakerToken() : "");
     if (!url || !token) {
       return c.json(
         { error: "missing_settings", message: "Enter the Home Assistant address and token first" },

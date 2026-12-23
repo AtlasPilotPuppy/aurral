@@ -160,3 +160,29 @@ test("finding speakers uses the saved or typed credentials and reports Home Assi
     await ha.stop();
   }
 });
+
+test("the saved token is only ever sent to the address it was saved for", async () => {
+  const ha = await startFakeHomeAssistant();
+  const other = await startFakeHomeAssistant();
+  try {
+    await call(admin(), "/speakers", "PUT", { haUrl: ha.url, token: "good-token" });
+
+    const elsewhere = await call(admin(), "/speakers/players", "POST", { haUrl: other.url });
+    assert.equal(elsewhere.status, 400, "the saved token must not go to a typed address");
+    const same = await call(admin(), "/speakers/players", "POST", { haUrl: ha.url });
+    assert.equal(same.status, 200);
+
+    const kept = await call(admin(), "/speakers", "PUT", { haUrl: `${ha.url}/` });
+    assert.equal(kept.body.tokenSet, true);
+    const moved = await call(admin(), "/speakers", "PUT", { haUrl: other.url });
+    assert.equal(moved.body.tokenSet, false, "a new address needs its own token");
+
+    await call(admin(), "/speakers", "PUT", { haUrl: ha.url, token: "good-token" });
+    await call(admin(), "/speakers", "PUT", { haUrl: "" });
+    const blanked = await call(admin(), "/speakers", "PUT", { haUrl: other.url });
+    assert.equal(blanked.body.tokenSet, false, "clearing the address first changes nothing");
+  } finally {
+    await ha.stop();
+    await other.stop();
+  }
+});
