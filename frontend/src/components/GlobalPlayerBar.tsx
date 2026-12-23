@@ -1,3 +1,4 @@
+import { asLibraryCandidate, isLiveStation } from "../media/policy.ts";
 import { useTasteMenuItem } from "../hooks/useTasteMenuItem";
 import PlayerShuffleButton from "./PlayerShuffleButton.tsx";
 import { RepeatIcon, repeatLabels } from "./RepeatIcon.tsx";
@@ -1449,6 +1450,10 @@ export function buildPlayerMenuItems({
   onLoungeAction: () => void;
   pluginItems: ReturnType<typeof usePluginActions>;
 }): LibraryMenuItem[] {
+  // A station is not a song: nothing here applies to it.
+  if (isLiveStation(currentTrack)) {
+    return [{ id: "info", label: "View info", icon: Info, onSelect: onViewInfo }];
+  }
   const canStartRadio = !currentTrack.isPreview;
   const trackId = currentTrack.libraryTrackId;
   return groupMenuItems(
@@ -1558,7 +1563,7 @@ function GlobalPlayerBar({
   const tasteItem = useTasteMenuItem();
   const { addToast } = useToast();
   const { currentTrack, meta } = activePlayerTrack(audio);
-  const favorite = usePlayerFavorite(currentTrack);
+  const favorite = usePlayerFavorite(asLibraryCandidate(currentTrack));
   const { hasPermission } = useAuth();
   const { lounge, startLounge } = useLounge();
   const location = useLocation();

@@ -69,6 +69,7 @@ function eagerLazy<Props extends object>(
 }
 
 const ActivityPage = eagerLazy(routeModules.activity);
+const StationsPage = lazy(() => import("./media/StationsPage"));
 const Login = lazy(() => import("./pages/Login"));
 const SsoComplete = lazy(() => import("./pages/SsoComplete"));
 const Onboarding = lazy(() => import("./pages/Onboarding"));
@@ -482,6 +483,7 @@ const appRoutes = createRoutesFromElements(
         <Route path="/favorites" element={<FavoritesPage />} />
         <Route path="/library/favorites" element={<LegacyFavoritesRedirect />} />
         <Route path="/library/album-artists" element={<LegacyAlbumArtistsRedirect />} />
+        <Route path="/library/stations" element={<StationsPage />} />
         <Route path="/library/:section?" element={<LibraryPage />} />
         <Route
           path="/flows"

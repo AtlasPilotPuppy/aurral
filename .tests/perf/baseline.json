@@ -443,6 +443,20 @@
     "bytes": 118,
     "scans": []
   },
+  "stations": {
+    "queries": {
+      "cold": 8,
+      "warm": 8
+    },
+    "bytes": 188,
+    "scans": [],
+    "calls": {
+      "all.api.radio-browser.info": {
+        "cold": 1,
+        "warm": 1
+      }
+    }
+  },
   "aurral.org account": {
     "queries": {
       "cold": 3,

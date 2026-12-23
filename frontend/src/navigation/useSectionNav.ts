@@ -1,3 +1,4 @@
+import { MEDIA_LIBRARY_VIEWS } from "../media/nav.ts";
 import { FAVORITE_FILTERS, favoriteFilter } from "../../../lib/favoriteFilter.ts";
 import { useMemo } from "react";
 import { useLocation } from "react-router";
@@ -50,7 +51,7 @@ function buildDiscoverNav(root: boolean, here: string) {
 function buildLibraryNav(root: boolean, segment: string | undefined) {
   const items = [
     { id: "home", label: "Overview", path: "/library", active: segment === "" },
-    ...LIBRARY_VIEWS.map((view) => ({
+    ...[...LIBRARY_VIEWS, ...MEDIA_LIBRARY_VIEWS].map((view) => ({
       id: view.id,
       label: view.label,
       path: view.path,

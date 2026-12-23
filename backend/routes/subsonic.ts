@@ -21,6 +21,7 @@ import { parseFriendMediaPath } from "../services/friendLibraries/friendLibraryS
 import { streamLibraryAudioPath } from "../services/friendLibraries/peerClient.ts";
 import { sendFile } from "../services/fileResponses.ts";
 import { sendViaNode } from "./shared/sendViaNode.ts";
+import { subsonicStations } from "../services/media/subsonicStations.ts";
 import { sendImageFile } from "./shared/sendImageFile.ts";
 import {
   findUniqueLibrarySong,
@@ -889,7 +890,8 @@ const SUBSONIC_HANDLERS: Partial<Record<string, SubsonicHandler>> = {
       },
     });
   },
-  getinternetradiostations: ({ ok }) => ok({ internetRadioStations: { internetRadioStation: [] } }),
+  getinternetradiostations: ({ user, ok }) =>
+    ok({ internetRadioStations: { internetRadioStation: subsonicStations(user.id) } }),
   getpodcasts: ({ ok }) => ok({ podcasts: { channel: [] } }),
   getsimilarsongs: handleGetSimilarSongs,
   getsimilarsongs2: handleGetSimilarSongs,

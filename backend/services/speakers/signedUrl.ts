@@ -8,6 +8,7 @@ export const SIGNED_MEDIA_TTL_MS = 12 * 60 * 60 * 1000;
 
 const SIGNABLE_PATHS = [
   /^\/api\/library\/stream\/[^/]+\/[^/]+$/i,
+  /^\/api\/media\/stream\/station\/\d+$/i,
   /^\/api\/library\/artwork\/(?:album|track)\/[^/]+$/i,
   /^\/api\/library\/(?:albums|artists)\/[1-9]\d*\/cover$/i,
   /^\/api\/playlists\/stream\/[^/]+$/i,

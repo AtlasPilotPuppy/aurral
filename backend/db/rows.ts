@@ -523,6 +523,23 @@ export interface ListenHistorySourcesRow {
   account: string;
 }
 
+export interface MediaStationFavoritesRow {
+  user_id: number;
+  station_id: number;
+}
+
+export interface MediaStationsRow {
+  id: number;
+  owner_id: number | null;
+  url: string;
+  name: string;
+  homepage: string | null;
+  favicon: string | null;
+  country: string | null;
+  codec: string | null;
+  bitrate: number | null;
+}
+
 export interface MetadataProviderBudgetRow {
   base_url: string | null;
   next_request_at: number;

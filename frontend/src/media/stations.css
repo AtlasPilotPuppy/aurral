@@ -1,0 +1,59 @@
+.stations-search,
+.stations-add form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.stations-search .input,
+.stations-add .input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.stations-heading {
+  margin: 1.5rem 0 0.5rem;
+  font-size: var(--aurral-font-lg);
+  font-weight: 600;
+}
+
+.stations-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.stations-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.stations-list__copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stations-list__name,
+.stations-list__detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stations-list__detail {
+  font-size: var(--aurral-font-sm);
+  opacity: 0.7;
+}
+
+.stations-add {
+  margin-top: 2rem;
+}
+
+.stations-add summary {
+  cursor: pointer;
+  padding: 0.5rem 0;
+}

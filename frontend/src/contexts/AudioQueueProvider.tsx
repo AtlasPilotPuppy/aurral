@@ -1,3 +1,4 @@
+import { createReconnectBudget, isLiveStation } from "../media/policy.ts";
 import { playlistTasteKey } from "../../../lib/tasteProfile.ts";
 import {
   useCallback,
@@ -470,6 +471,7 @@ function resolveRadioRefillSource(
   autoplayEnabled: boolean,
 ) {
   if (state.repeatMode !== "off" || upcoming.length > RADIO_REFILL_AT) return null;
+  if (isLiveStation(currentTrack)) return null;
   const radio = resolveActiveRadioStation(state, currentTrack);
   if (!radio && !(autoplayEnabled && upcoming.every(({ track }) => isAutoplayEntry(track)))) {
     return null;
@@ -610,6 +612,8 @@ export function AudioQueueProvider({ children }: { children: ReactNode }) {
     (s: QueueState, playbackIndex: number, options?: LoadTrackOptions) => void
   >(() => {});
 
+  const reconnectStationRef = useRef(createReconnectBudget());
+
   const consumeResumePosition = useCallback((entryId: string) => {
     const resumeAt = resumeAtRef.current;
     if (resumeAt?.entryId === entryId) return resumeAt.position;
@@ -640,6 +644,11 @@ export function AudioQueueProvider({ children }: { children: ReactNode }) {
         startAt,
         onLoadError: async (error) => {
           loadedSignatureRef.current = null;
+          if (isLiveStation(track)) {
+            dispatch({ type: "SET_ERROR", error: "This station isn't responding." });
+            engine.pause();
+            return;
+          }
           const missing = track.isPreview || (!flac && (await isMissing(src)));
           const cur = stateRef.current;
           if (trackAt(cur, cur.currentIndex)?.entryId !== track.entryId) return;
@@ -670,6 +679,11 @@ export function AudioQueueProvider({ children }: { children: ReactNode }) {
         onEnd: () => {
           const cur = stateRef.current;
           if (cur.currentIndex < 0) return;
+          if (isLiveStation(track) && reconnectStationRef.current(track.entryId)) {
+            loadedSignatureRef.current = null;
+            loadTrackRef.current(cur, playbackIndex);
+            return;
+          }
           const action: QueueAction = { type: trackEnded(cur.repeatMode) };
           const next = queueReducer(cur, action);
           if (next.autoplay) loadTrackRef.current(next, next.currentIndex);

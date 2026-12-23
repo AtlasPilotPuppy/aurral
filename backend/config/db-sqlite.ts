@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import { SCHEMA_VERSION, missingUpgradeSteps } from "./upgrade-gate.ts";
 import { ensureYoutubeIdColumns } from "./youtube-id-columns.ts";
+import { ensureMediaTables } from "../services/media/schema.ts";
 import { migrateToJobQueue } from "./job-queue-migration.ts";
 import { convertLidarrLibrary } from "./lidarr-conversion.ts";
 import { migrate } from "./migrations.ts";
@@ -109,6 +110,7 @@ function prepareDatabase() {
   }
   migrate(db);
   ensureYoutubeIdColumns(db);
+  ensureMediaTables(db);
   initializeLibraryGenreIndex(db);
   initializeLibrarySearchIndex(db);
   initializeLibraryRevision(db);

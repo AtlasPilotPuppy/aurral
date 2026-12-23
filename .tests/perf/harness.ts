@@ -407,6 +407,10 @@ async function fakeExternalApis() {
       calls.set(url.host, (calls.get(url.host) ?? 0) + 1);
       return new Response(music, { headers: { "content-type": "application/json" } });
     }
+    if (url.hostname === "all.api.radio-browser.info") {
+      calls.set(url.host, (calls.get(url.host) ?? 0) + 1);
+      return Response.json([{ name: "Perf Jazz", url_resolved: "https://radio.example/jazz" }]);
+    }
     if (!url.hostname.endsWith("listenbrainz.org") && url.hostname !== "aurral.org") {
       return realFetch(input, init);
     }
