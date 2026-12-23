@@ -82,6 +82,9 @@ function requestArtistNames(request: SearchTrackRequest) {
   return [request.artistName, ...(request.artistAliases || [])].filter(Boolean);
 }
 
+const candidateYoutubeId = (candidate: NormalizedCandidate) =>
+  candidate.source === "ytdlp" ? String(candidate.raw.id ?? "").trim() || null : null;
+
 function youtubeMatcherCandidate(candidate: NormalizedCandidate, request: SearchTrackRequest) {
   const names = requestArtistNames(request);
   const claim = parseYoutubeTitle(candidate.title, names, request.trackName);
@@ -93,6 +96,7 @@ function youtubeMatcherCandidate(candidate: NormalizedCandidate, request: Search
     artists: [claim.artist, upload.channelArtist].filter(Boolean),
     durationMs: candidate.durationMs,
     recordingMbid: candidate.recordingMbid,
+    youtubeId: candidateYoutubeId(candidate),
   };
 }
 
@@ -128,6 +132,7 @@ function matcherCandidate(
     artists: resolveCandidateArtists(candidate, request, evidence),
     durationMs: candidate.durationMs,
     recordingMbid: candidate.recordingMbid,
+    youtubeId: candidateYoutubeId(candidate),
   };
 }
 
@@ -156,6 +161,11 @@ function isCandidateRejected(params: {
   );
 }
 
+// The video the track was imported from is the recording, so nothing but its length or a locked
+// source can turn it down; the title it was uploaded under need not be the track's.
+const isImportedVideo = (match: AssessedCandidate, locked: boolean, contradiction: boolean) =>
+  match.evidence.includes("youtube-id") && !locked && !contradiction;
+
 function resolveCandidateDecision(params: {
   locked: boolean;
   contradiction: boolean;
@@ -180,6 +190,7 @@ function resolveCandidateDecision(params: {
     evidence,
     strongFolder,
   } = params;
+  if (isImportedVideo(match, locked, contradiction)) return "accept";
   if (
     isCandidateRejected({
       locked,
@@ -192,6 +203,29 @@ function resolveCandidateDecision(params: {
     return "reject";
   }
   if (evidence?.folder.titleOnly) return "review";
+  return decideAccepted({
+    exactSong,
+    songOnRequestedAlbum,
+    selectedIndex,
+    index,
+    match,
+    evidence,
+    strongFolder,
+  });
+}
+
+// A candidate nothing turned down: taken outright, verified after download, or left to the user.
+function decideAccepted(params: {
+  exactSong: boolean;
+  songOnRequestedAlbum: boolean;
+  selectedIndex: number | null;
+  index: number;
+  match: AssessedCandidate;
+  evidence: ProviderEvidence | null;
+  strongFolder: boolean;
+}): Decision {
+  const { exactSong, songOnRequestedAlbum, selectedIndex, index, match, evidence, strongFolder } =
+    params;
   if (exactSong) return songOnRequestedAlbum ? "accept" : "verify";
   if (selectedIndex === index && !evidence?.folder.yearConflicting) return "accept";
   const verifiable =
@@ -539,6 +573,42 @@ export function formatNoSuitableResultsReason<Raw extends RawSearchResult>(
   }
   if (closestDurationMs == null) return baseReason;
   return `${baseReason} (closest length ${formatLength(closestDurationMs)}, expected ${formatLength(expected)})`;
+}
+
+// The first reason a candidate was turned down. Version and artist contradictions come from the matcher; a title below the matching
+// threshold carries none, so it is named here.
+function primaryRejection<Raw extends RawSearchResult>(entry: CandidateEvaluation<Raw>) {
+  if (entry.reason === "locked") return "locked";
+  const [contradiction] = entry.contradictions;
+  if (contradiction) return contradiction;
+  if (entry.reason) return entry.reason;
+  return entry.titleSimilarity < MATCH_POLICY.minTitleSimilarity ? "title-similarity" : "other";
+}
+
+// Why a search that found results still had nothing to try: how many candidates each reason turned down, and the one that came closest
+// (a "title-similarity" of 0.59 on a title that differs by a film credit reads very differently from a live version).
+export function summarizeRejections<Raw extends RawSearchResult>(
+  evaluation: TrackEvaluation<Raw> | null | undefined,
+) {
+  const rejections: Record<string, number> = {};
+  let closest: { entry: CandidateEvaluation<Raw>; reason: string } | null = null;
+  for (const entry of evaluation?.evaluations ?? []) {
+    if (entry.decision !== "reject") continue;
+    const reason = primaryRejection(entry);
+    rejections[reason] = (rejections[reason] ?? 0) + 1;
+    if (reason !== "locked" && (!closest || entry.distance < closest.entry.distance)) {
+      closest = { entry, reason };
+    }
+  }
+  return {
+    rejections,
+    closest: closest && {
+      title: String(closest.entry.candidate.title).slice(0, 80),
+      titleSimilarity: Math.round(closest.entry.titleSimilarity * 100) / 100,
+      reason: closest.reason,
+      durationGapMs: closest.entry.aurralEvidence.duration?.diffMs ?? null,
+    },
+  };
 }
 
 export async function evaluateTrackCandidates<Raw extends RawSearchResult = RawSearchResult>({

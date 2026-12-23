@@ -753,6 +753,7 @@ const flowDreams: SearchTrack = {
   artistAliases: [],
   manualReplacementSearch: false,
   upgradeForJobId: null,
+  youtubeId: null,
 };
 
 test("yt-dlp keeps a song's cover for a flow, whose files no album cover is written beside", async () => {

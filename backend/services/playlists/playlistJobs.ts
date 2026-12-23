@@ -142,6 +142,7 @@ function synthesizeLibraryTrackJob(
     albumTrackCount: null,
     albumTrackTitles: [],
     artistAliases,
+    youtubeId: stringOrNull(track.youtubeId),
     playlistId: "library",
     playlistType: "library",
     playlistGeneration: 0,

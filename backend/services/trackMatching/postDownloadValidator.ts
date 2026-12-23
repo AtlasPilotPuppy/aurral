@@ -41,7 +41,7 @@ import {
   titleSimilarity,
   verifyDownloadedRecording,
 } from "./nativeMatcher.ts";
-import { judgeRelease } from "./releaseJudge.ts";
+import { CATALOGUE_DURATION_GAP_MS, judgeRelease } from "./releaseJudge.ts";
 import { resolveListingFileIsrcs } from "./isrcRecording.ts";
 import { manifestIndexFor, type ReleaseManifest } from "../releaseManifest.ts";
 import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
@@ -68,6 +68,8 @@ type ValidationOptions = {
   strict?: boolean;
   manualSelection?: boolean;
   albumImport?: boolean;
+  // The file comes from a catalogue edition (Tidal's), whose lengths agree with the release's within a few seconds of mastering.
+  catalogue?: boolean;
   release?: ReleaseManifest | null;
   isrcRecordingMbid?: string | null;
 };
@@ -280,6 +282,7 @@ const NAMED_VARIANT_TAGS = [
 function computeReleaseDurationWindow(
   trackRequest: ReturnType<typeof normalizeValidationRequest>,
   isrcRecordingMbid: string | null,
+  catalogue: boolean,
 ) {
   const requestedRecordingIds = new Set(
     [trackRequest.recordingMbid, ...trackRequest.recordingMbidAliases]
@@ -289,9 +292,8 @@ function computeReleaseDurationWindow(
   const isrcRecordingId = readRecordingMbid(isrcRecordingMbid);
   const isrcNamesRequestedRecording =
     isrcRecordingId !== null && requestedRecordingIds.has(isrcRecordingId);
-  return isrcNamesRequestedRecording
-    ? MATCH_POLICY.maxDurationGapMs
-    : MATCH_POLICY.selectedDurationGapMs;
+  if (isrcNamesRequestedRecording) return MATCH_POLICY.maxDurationGapMs;
+  return catalogue ? CATALOGUE_DURATION_GAP_MS : MATCH_POLICY.selectedDurationGapMs;
 }
 
 function resolveCandidateFilenameTitle(
@@ -481,6 +483,7 @@ function runDownloadedRecordingVerification(params: {
       durationMs: actual.durationMs,
       recordingMbid: actual.recordingMbid,
       isrcRecordingMbid,
+      youtubeId: source === "ytdlp" ? readTagText(actual.provider.id) || null : null,
       album: actual.album,
       path: actual.path,
       filename: hasYtdlpIdFilename ? null : actual.filename,
@@ -571,8 +574,12 @@ function classifyIdentityDecision(params: {
   });
   const durationUncertain = hasDurationUncertainty(verification, maxDurationGapMs);
   // Uploaders add words such as "Concept" or "Reworked" that no version rule
-  // knows, so a YouTube title must match exactly.
-  const titleAgrees = source !== "ytdlp" || verification.titleSimilarity === 1;
+  // knows, so a YouTube title must match exactly, unless it is the very video the
+  // track was imported from.
+  const titleAgrees =
+    source !== "ytdlp" ||
+    verification.evidence.includes("youtube-id") ||
+    verification.titleSimilarity === 1;
   const exactCleanDurationMatch =
     exactIdentity && verification.contradictions.length === 0 && verification.durationGapMs != null;
   const matched = titleAgrees && (verification.decision === "matched" || exactCleanDurationMatch);
@@ -607,7 +614,11 @@ function evaluateDownloadedRecordingIdentity(params: {
     album && album === normalizeAlbumKey(params.trackRequest.albumName)
       ? withRomanizedArtistAlias(params.trackRequest)
       : params.trackRequest;
-  const releaseDurationGapMs = computeReleaseDurationWindow(trackRequest, isrcRecordingMbid);
+  const releaseDurationGapMs = computeReleaseDurationWindow(
+    trackRequest,
+    isrcRecordingMbid,
+    options.catalogue === true,
+  );
   const requestedArtists = [trackRequest.artistName, ...trackRequest.artistAliases].filter(
     (name): name is string => Boolean(name),
   );

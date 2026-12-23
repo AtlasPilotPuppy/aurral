@@ -40,6 +40,7 @@ async function enqueueFetchedPlaylistImport(params: {
   requestedInterval: number;
   syncEnabled: boolean | null | undefined;
   keepRemovedTracks: boolean | null | undefined;
+  downloadMissing: boolean | null | undefined;
 }) {
   const syncIntervalHours = params.list.sync ? params.requestedInterval : 0;
   const syncEnabled = params.syncEnabled !== false && syncIntervalHours > 0;
@@ -63,6 +64,7 @@ async function enqueueFetchedPlaylistImport(params: {
     syncEnabled,
     syncIntervalHours,
     keepRemovedTracks: params.keepRemovedTracks !== false,
+    downloadMissing: params.downloadMissing !== false,
   });
   if (result.alreadyQueued) {
     return { success: true, alreadyAdded: true, playlistId: result.playlistId };
@@ -179,6 +181,7 @@ export default new Hono<AppEnv>()
           requestedInterval,
           syncEnabled: body.syncEnabled,
           keepRemovedTracks: body.keepRemovedTracks,
+          downloadMissing: body.downloadMissing,
         });
         return c.json(result, 200);
       } catch (error) {

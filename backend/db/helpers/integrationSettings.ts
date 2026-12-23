@@ -77,6 +77,7 @@ export const integrationSettingsSchema = v.looseObject({
     enabled: flag,
     url: text,
     apiKey: text,
+    searchSongs: flag,
     priority: count,
     albumPriority: count,
   }),
@@ -98,7 +99,11 @@ export const integrationSettingsSchema = v.looseObject({
     albumPriority: count,
   }),
   metadata: service({ baseUrl: text }),
-  general: service({ apiKey: text }),
+  general: service({
+    apiKey: text,
+    searchMusicBrainzSongs: flag,
+    searchYoutubeSongs: flag,
+  }),
   google: service({ enabled: flag, clientId: text, clientSecret: text, redirectUri: text }),
 });
 

@@ -609,11 +609,14 @@ async function acquireSingleRelease(
       { edition },
     );
     if (isLibraryFailure(album)) {
-      logger.warn("library", "Aurral monitoring could not acquire an album", {
-        artistMbid,
-        releaseGroupId: release.id,
-        message: album.error,
-      });
+      // An album the provider credits to another artist, or the Library files under one, is not
+      // for this artist to acquire: expected.
+      const expected = album.code === "ambiguous_identity" || album.code === "album_owner_conflict";
+      logger[expected ? "info" : "warn"](
+        "library",
+        "Aurral monitoring could not acquire an album",
+        { artistMbid, releaseGroupId: release.id, message: album.error },
+      );
       return { releaseGroupId: release.id, status: "failed" };
     }
     return {

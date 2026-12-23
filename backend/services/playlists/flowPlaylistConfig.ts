@@ -519,7 +519,7 @@ const insertTracksBatchStmt = db.prepare<[string, string]>(`
     membership_id, playlist_id, position, library_track_id, library_album_id,
     canonical_job_id, artist_name, track_name, album_name, artist_mbid, album_mbid,
     track_mbid, release_mbid, release_year, duration_ms, track_number, disc_number,
-    artist_aliases_json, reason, added_by_user_id, smart_pending, added_at
+    artist_aliases_json, reason, added_by_user_id, smart_pending, added_at, youtube_id
   )
   SELECT
     json_extract(value, '$.membershipId'),
@@ -543,7 +543,8 @@ const insertTracksBatchStmt = db.prepare<[string, string]>(`
     json_extract(value, '$.reason'),
     json_extract(value, '$.addedByUserId'),
     json_extract(value, '$.smartPending'),
-    json_extract(value, '$.addedAt')
+    json_extract(value, '$.addedAt'),
+    json_extract(value, '$.youtubeId')
   FROM json_each(?)
 `);
 const deletePlaylistStmt = db.prepare<[string]>("DELETE FROM playlists WHERE id = ?");
@@ -677,6 +678,14 @@ function rowOptionalTrackFields(row: PlaylistTracksRow) {
     ...(row.release_mbid && UUID_REGEX.test(row.release_mbid) && { releaseMbid: row.release_mbid }),
     ...(row.track_number != null && row.track_number > 0 && { trackNumber: row.track_number }),
     ...(row.disc_number != null && row.disc_number > 0 && { discNumber: row.disc_number }),
+    ...(row.youtube_id && { youtubeId: row.youtube_id }),
+    ...rowLinkFields(row),
+  };
+}
+
+// Where the track sits in the Library and who added it.
+function rowLinkFields(row: PlaylistTracksRow) {
+  return {
     ...(row.canonical_job_id && { canonicalJobId: row.canonical_job_id }),
     ...(row.library_track_id != null && { libraryTrackId: row.library_track_id }),
     ...(row.library_album_id != null && { libraryAlbumId: row.library_album_id }),
@@ -895,6 +904,7 @@ function writeStaticPlaylistRow(playlist: StaticPlaylist, position: number, wasE
         reason: track.reason,
         addedByUserId: track.addedByUserId ?? null,
         addedAt: track.addedAt ?? null,
+        youtubeId: track.youtubeId ?? null,
       };
     });
     insertTracksBatchStmt.run(playlist.id, JSON.stringify(batch));

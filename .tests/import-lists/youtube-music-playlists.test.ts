@@ -132,7 +132,7 @@ test("validateYoutubePlaylistId accepts raw IDs but not URLs or malformed values
 test("client follows continuations, normalizes songs and videos, and reuses one session", async () => {
   const second = {
     contents: [
-      video({ id: "video-1", title: "Video Track", author: "Video Artist", seconds: 62 }),
+      video({ id: "video1fghIJ", title: "Video Track", author: "Video Artist", seconds: 62 }),
       song({ id: "duplicate-id", title: "Song One", artist: "Artist One", album: "Album One" }),
       { item_type: "podcast_show", id: "podcast", title: text("Podcast") },
       song({ id: "incomplete", title: "No Artist" }),
@@ -151,7 +151,7 @@ test("client follows continuations, normalizes songs and videos, and reuses one 
     },
     contents: [
       song({
-        id: "song-1",
+        id: "song1abcDE_",
         title: "Song One",
         artist: "Artist One",
         album: "Album One",
@@ -173,11 +173,12 @@ test("client follows continuations, normalizes songs and videos, and reuses one 
   assert.equal(result.name, "Public playlist");
   assert.equal(result.artworkUrl, "https://images.example.test/large.jpg");
   assert.deepEqual(
-    result.tracks.map(({ artistName, trackName, albumName, durationMs }) => ({
+    result.tracks.map(({ artistName, trackName, albumName, durationMs, youtubeId }) => ({
       artistName,
       trackName,
       albumName,
       durationMs,
+      youtubeId,
     })),
     [
       {
@@ -185,8 +186,15 @@ test("client follows continuations, normalizes songs and videos, and reuses one 
         trackName: "Song One",
         albumName: "Album One",
         durationMs: 123_000,
+        youtubeId: "song1abcDE_",
       },
-      { artistName: "Video Artist", trackName: "Video Track", albumName: null, durationMs: 62_000 },
+      {
+        artistName: "Video Artist",
+        trackName: "Video Track",
+        albumName: null,
+        durationMs: 62_000,
+        youtubeId: "video1fghIJ",
+      },
     ],
   );
   assert.deepEqual(result.stats, {

@@ -26,6 +26,7 @@ export interface PlaylistTrackInput {
   trackNumber?: unknown;
   discNumber?: unknown;
   artistAliases?: unknown;
+  youtubeId?: unknown;
   reason?: unknown;
   canonicalJobId?: unknown;
   libraryJobId?: unknown;
@@ -41,6 +42,9 @@ export interface PlaylistTrackInput {
 export type SourceAddedAt = number | "unknown";
 
 type PlaylistJob = PlaylistTrackInput & { id: string; createdAt?: unknown };
+
+// The id of the YouTube video an imported track came from.
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 const positiveInteger = (value: unknown) =>
   Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
@@ -72,12 +76,14 @@ const normalizeOptionalTrackExtras = (track: PlaylistTrackInput) => {
   const releaseMbid = firstText(track.releaseMbid);
   const trackNumber = positiveInteger(track.trackNumber);
   const discNumber = positiveInteger(track.discNumber);
+  const youtubeId = firstText(track.youtubeId);
   const canonicalJobId = firstText(track.canonicalJobId, track.libraryJobId);
   const libraryTrackId = positiveInteger(track.libraryTrackId);
   const libraryAlbumId = positiveInteger(track.libraryAlbumId);
   const membershipId = String(track.membershipId || "").trim();
   const addedByUserId = positiveInteger(track.addedByUserId);
   return {
+    ...(YOUTUBE_ID.test(youtubeId) && { youtubeId }),
     ...(UUID_REGEX.test(releaseMbid) && { releaseMbid }),
     ...(trackNumber && { trackNumber }),
     ...(discNumber && { discNumber }),

@@ -460,7 +460,7 @@ async function assignAlbumFiles(
         verified: getPayloadCandidate<AlbumGrabCandidate>(payload)?.releaseVerified === true,
         manualSelection: payload.manualSelection === true,
       })
-    : { accepted: [], rejected: [], unreadableCount: 0 };
+    : { accepted: [], rejected: [], unreadableCount: 0, detail: null };
   const joined = picked
     ? assigned.accepted.filter((match) => match.filePath !== picked.filePath)
     : assigned.accepted;
@@ -506,6 +506,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
       jobId: payload.jobId,
       album,
       rejected: assigned.rejected,
+      detail: assigned.detail,
     });
   }
   const reasons = new Map(

@@ -219,6 +219,28 @@ function importDedupeKey(
   return importIdentityKey(ownerUserId, { ...importSource, externalId: importSource.externalId });
 }
 
+function syncedSource(source: {
+  provider: string;
+  externalId: string;
+  externalUsername?: string | null;
+  externalName: string;
+  artworkUrl?: string | null;
+  syncEnabled: boolean;
+  syncIntervalHours: number;
+  keepRemovedTracks: boolean;
+  trackCount: number;
+}) {
+  if (!(source.syncEnabled && source.syncIntervalHours > 0)) return null;
+  const { trackCount, ...rest } = source;
+  return normalizeImportSource({
+    ...rest,
+    syncDescription: true,
+    syncEnabled: true,
+    lastSyncAt: Date.now(),
+    lastSyncTrackCount: trackCount,
+  });
+}
+
 function otherQueuedPlaylistId(operationId: number, playlistId: string) {
   const queued = parseJobPayload(playlistOperationJobs.getJob(operationId)?.payload)?.playlistId;
   return typeof queued === "string" && queued !== playlistId ? queued : null;
@@ -240,6 +262,7 @@ export async function enqueueImportedPlaylist({
   syncEnabled,
   syncIntervalHours,
   keepRemovedTracks,
+  downloadMissing = true,
 }: {
   ownerUserId: number;
   name: string;
@@ -256,24 +279,20 @@ export async function enqueueImportedPlaylist({
   syncEnabled: boolean;
   syncIntervalHours: number;
   keepRemovedTracks: boolean;
+  downloadMissing?: boolean;
 }) {
   const safePlaylistId = randomUUID();
-  const isSynced = syncEnabled && syncIntervalHours > 0;
-  const importSource = isSynced
-    ? normalizeImportSource({
-        provider,
-        externalId,
-        externalUsername,
-        externalName: externalName || name,
-        syncDescription: true,
-        artworkUrl,
-        syncEnabled: true,
-        syncIntervalHours,
-        keepRemovedTracks,
-        lastSyncAt: Date.now(),
-        lastSyncTrackCount: tracks.length,
-      })
-    : null;
+  const importSource = syncedSource({
+    provider,
+    externalId,
+    externalUsername,
+    externalName: externalName || name,
+    artworkUrl,
+    syncEnabled,
+    syncIntervalHours,
+    keepRemovedTracks,
+    trackCount: tracks.length,
+  });
   const result = await playlistOperationQueue.enqueuePayload(
     {
       kind: "static-playlist-create",
@@ -285,6 +304,7 @@ export async function enqueueImportedPlaylist({
       tracks,
       ownerUserId,
       importSource,
+      downloadMissing,
       browseCover,
       ...(!importSource && { importProvider: provider }),
       ...(!importSource && artworkUrl && { artworkUrl }),

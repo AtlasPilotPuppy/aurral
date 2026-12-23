@@ -131,6 +131,7 @@ interface StaticPlaylistTrackInput {
   albumMbid?: string;
   releaseMbid?: string | null;
   trackMbid?: string;
+  youtubeId?: string | null;
   releaseYear?: string | null;
   durationMs?: number | null;
   trackNumber?: number | null;

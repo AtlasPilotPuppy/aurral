@@ -90,6 +90,12 @@ type JudgedListing = Omit<ReleaseListing, "files"> & {
   files: ReleaseListingFile[];
 };
 
+// A catalogue edition (Tidal's) lists the release's own tracks at their places, with lengths that agree within a few seconds of mastering, so a
+// track whose title reads differently ("Raga Marwa (Alap, Jod & Jhala)" for "Raga Marwa (Alap, Jod & Jhala - Santoor)") is still that track.
+export const CATALOGUE_DURATION_GAP_MS = 6000;
+
+export type JudgeOptions = { catalogue?: boolean };
+
 type Policy = typeof MATCH_POLICY;
 type Position = ReturnType<typeof comparePosition>;
 type VariantPrep = ReturnType<typeof prepareVariantRequest>;
@@ -118,6 +124,8 @@ type PairEdge = {
   evidence?: string[];
   durationGapMs?: number | null;
   titleSimilarity?: number;
+  // Paired by its place and length alone, the title reading differently.
+  structural?: boolean;
 };
 
 type FileCandidate = ReturnType<typeof fileCandidate>;
@@ -128,6 +136,7 @@ type JudgeContext = {
   labelArtists: NameList;
   artistVouched: boolean;
   ordered: boolean;
+  catalogue: boolean;
   fileTitles: TitleFacts[];
   fileCandidates: FileCandidate[];
   labels: Map<string, string[][] | null>;
@@ -380,6 +389,7 @@ function hasPairRecordingIdentity(params: {
   titled: boolean;
   placed: boolean;
   gap: number | null;
+  structural: boolean;
   artistVouched: boolean;
   hasArtistEvidence: boolean;
 }) {
@@ -391,12 +401,14 @@ function hasPairRecordingIdentity(params: {
     titled,
     placed,
     gap,
+    structural,
     artistVouched,
     hasArtistEvidence,
   } = params;
   return (
     recording ||
     sameIsrc ||
+    structural ||
     (titleEvidence && gap != null) ||
     (exactTitle && placed) ||
     (!titled && placed && gap != null && (artistVouched || hasArtistEvidence))
@@ -407,9 +419,10 @@ function collectPairBlockers(
   comparison: ReturnType<typeof compareRecording>,
   sameIsrc: boolean,
   policy: Policy,
+  titleDiffers: boolean,
 ) {
   const blockers = comparison.contradictions.filter(
-    (variant) => !RELEASE_MIX_VARIANTS.has(variant),
+    (variant) => !RELEASE_MIX_VARIANTS.has(variant) && !(titleDiffers && variant === "title"),
   );
   // An unambiguous ISRC names the recording, so its length only has to fit
   // the matcher's full window. Other identity stays on the selected window.
@@ -424,6 +437,14 @@ function collectPairBlockers(
   return blockers;
 }
 
+const isSameSong = (params: {
+  recording: boolean;
+  sameIsrc: boolean;
+  exactTitle: boolean;
+  titled: boolean;
+  placed: boolean;
+}) => params.recording || params.sameIsrc || params.exactTitle || (!params.titled && params.placed);
+
 function scoreMatchedPairEdge(params: {
   fileIndex: number;
   trackIndex: number;
@@ -432,6 +453,8 @@ function scoreMatchedPairEdge(params: {
   position: Position;
   titled: boolean;
   sameIsrc: boolean;
+  titleDiffers: boolean;
+  placedInCatalogue: boolean;
   artistVouched: boolean;
   policy: Policy;
   comparison: ReturnType<typeof compareRecording>;
@@ -444,16 +467,20 @@ function scoreMatchedPairEdge(params: {
     position,
     titled,
     sameIsrc,
+    titleDiffers,
+    placedInCatalogue,
     artistVouched,
     policy,
     comparison,
   } = params;
-  const blockers = collectPairBlockers(comparison, sameIsrc, policy);
+  const blockers = collectPairBlockers(comparison, sameIsrc, policy, titleDiffers);
   const gap = comparison.durationGapMs;
   const recording = comparison.evidence.includes("recording-mbid");
   const titleEvidence = comparison.evidence.includes("title");
   const exactTitle = comparison.titleSimilarity === 1;
   const placed = position === "same";
+  // Paired by its place and length alone, the title reading differently.
+  const structural = titleDiffers && placedInCatalogue && gap != null;
   const identity = hasPairRecordingIdentity({
     recording,
     sameIsrc,
@@ -462,6 +489,7 @@ function scoreMatchedPairEdge(params: {
     titled,
     placed,
     gap,
+    structural,
     artistVouched,
     hasArtistEvidence: comparison.evidence.includes("artist"),
   });
@@ -473,12 +501,13 @@ function scoreMatchedPairEdge(params: {
     position,
     named: recording || sameIsrc || titleEvidence,
     eligible: blockers.length === 0 && identity,
-    sameSong: recording || sameIsrc || exactTitle || (!titled && placed),
+    sameSong: isSameSong({ recording, sameIsrc, exactTitle, titled, placed }),
     implausible,
     score: implausible ? 0 : comparison.score + (placed ? 0.05 : 0),
     evidence: [...comparison.evidence, ...(placed ? ["position"] : [])],
     durationGapMs: gap,
     titleSimilarity: comparison.titleSimilarity,
+    structural,
   };
 }
 
@@ -486,6 +515,14 @@ function matchesRecordingIdList(id: string | null | undefined, recordingIds: (st
   const normalized = readRecordingMbid(id);
   return normalized !== null && recordingIds.includes(normalized);
 }
+
+// A file whose title reads as a title, but not as this track's, and that no recording ID or ISRC vouches for.
+const titleReadsDifferently = (params: {
+  titled: boolean;
+  similarTitle: boolean;
+  sameRecording: boolean;
+  sameIsrc: boolean;
+}) => params.titled && !params.similarTitle && !params.sameRecording && !params.sameIsrc;
 
 // A release track and a file are the same place on the release when nothing
 // contradicts them, a known length agrees within the selection window, and
@@ -499,7 +536,7 @@ function judgePair(
   file: ReleaseListingFile,
   fileIndex: number,
 ): PairEdge {
-  const { policy, artistVouched, ordered, fileTitles, fileCandidates, labels } = context;
+  const { policy, artistVouched, ordered, catalogue, fileTitles, fileCandidates, labels } = context;
   const { track } = entry;
   const fileTitle = fileTitles[fileIndex] ?? titleFacts(file.title);
   const titled = entry.titles.some((title) => readsAsTitle(title, fileTitle));
@@ -510,10 +547,12 @@ function judgePair(
       readsAsTitle(title, fileTitle) &&
       keySimilarity(title.key, fileTitle.key) >= policy.minTitleSimilarity,
   );
-  if (titled && !similarTitle && !sameRecording && !sameIsrc) {
+  const position = comparePosition(track, file, ordered ? trackIndex + 1 : null);
+  const placedInCatalogue = catalogue && position === "same";
+  const titleDiffers = titleReadsDifferently({ titled, similarTitle, sameRecording, sameIsrc });
+  if (titleDiffers && !placedInCatalogue) {
     return buildBlockedPairEdge(fileIndex, trackIndex, ["title"], false, null);
   }
-  const position = comparePosition(track, file, ordered ? trackIndex + 1 : null);
   if (position === "different" && !sameIsrc) {
     return buildBlockedPairEdge(
       fileIndex,
@@ -540,6 +579,8 @@ function judgePair(
     position,
     titled,
     sameIsrc,
+    titleDiffers,
+    placedInCatalogue,
     artistVouched,
     policy,
     comparison,
@@ -630,6 +671,7 @@ function buildReleaseJudgeContext(
   prepared: PreparedManifest,
   listing: ReleaseListing,
   policy: Policy,
+  catalogue: boolean,
 ): JudgeContext {
   const files = listing.files || [];
   const judgedListing: JudgedListing = { ...listing, files };
@@ -644,6 +686,7 @@ function buildReleaseJudgeContext(
     labelArtists,
     artistVouched,
     ordered: prepared.ordered,
+    catalogue,
     fileTitles: files.map((file) => titleFacts(file.title)),
     fileCandidates: files.map((file) => fileCandidate(judgedListing, file, labelArtists)),
     labels: new Map(),
@@ -702,7 +745,37 @@ function resolveRejectionReason(
   return markers.length ? "unrequested-variant" : "missing-tracks";
 }
 
-function prepareListing(manifest: ReleaseManifest, listing: ReleaseListing, policy: Policy) {
+// A catalogue edition's lengths agree within a few seconds of mastering, so its window is wider.
+const policyFor = (basePolicy: Policy, catalogue: boolean): Policy =>
+  catalogue
+    ? {
+        ...basePolicy,
+        selectedDurationGapMs: Math.max(
+          basePolicy.selectedDurationGapMs,
+          CATALOGUE_DURATION_GAP_MS,
+        ),
+      }
+    : basePolicy;
+
+// The tracks whose file was paired by its place and length alone, the title reading differently.
+function structuralTracks(
+  pairs: { trackIndex: number; fileIndex: number }[],
+  judged: PairEdge[][],
+) {
+  return new Set(
+    pairs
+      .filter((pair) => judged[pair.trackIndex]?.[pair.fileIndex]?.structural === true)
+      .map((pair) => pair.trackIndex),
+  );
+}
+
+function prepareListing(
+  manifest: ReleaseManifest,
+  listing: ReleaseListing,
+  basePolicy: Policy,
+  { catalogue = false }: JudgeOptions = {},
+) {
+  const policy = policyFor(basePolicy, catalogue);
   const prepared = preparedRequest(manifest);
   const files = listing.files ?? [];
   const label = labelRejection(manifest, prepared, { ...listing, files }, policy);
@@ -710,7 +783,11 @@ function prepareListing(manifest: ReleaseManifest, listing: ReleaseListing, poli
     label,
     policy,
     match: () =>
-      buildEligibleEdges(prepared, buildReleaseJudgeContext(prepared, listing, policy), files),
+      buildEligibleEdges(
+        prepared,
+        buildReleaseJudgeContext(prepared, listing, policy, catalogue),
+        files,
+      ),
     fileCount: files.length,
   };
 }
@@ -725,6 +802,7 @@ function releaseVerdict(
     edges.length,
     assignment.pairs,
   );
+  const structural = structuralTracks(assignment.pairs, judged);
   const missing = assignment.unassignedTrackIndexes;
   const extras = classifyUnassignedReleaseFiles({
     unassignedFileIndexes: assignment.unassignedFileIndexes,
@@ -740,6 +818,7 @@ function releaseVerdict(
   if (!label && !implausible && missing.length === 0) {
     return {
       kind: "exact" as const,
+      structural,
       fileForTrack,
       copiesForTrack,
       fit,
@@ -749,6 +828,7 @@ function releaseVerdict(
   }
   return {
     kind: "rejected" as const,
+    structural,
     reason: resolveRejectionReason(label, implausible, markers),
     missing,
     extras,
@@ -770,8 +850,9 @@ export function judgeRelease(
   manifest: ReleaseManifest,
   listing: ReleaseListing,
   policy: Policy = MATCH_POLICY,
+  options: JudgeOptions = {},
 ) {
-  const prepared = prepareListing(manifest, listing, policy);
+  const prepared = prepareListing(manifest, listing, policy, options);
   return releaseVerdict(prepared, prepared.match());
 }
 

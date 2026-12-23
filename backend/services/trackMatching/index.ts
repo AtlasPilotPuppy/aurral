@@ -25,6 +25,7 @@ export {
   DECISION_RANK,
   evaluateTrackCandidates,
   formatNoSuitableResultsReason,
+  summarizeRejections,
   hasSoulseekMatches,
   prefilterCandidates,
 } from "./decisionEngine.ts";

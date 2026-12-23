@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import {
   decideRecording,
   MATCH_POLICY,
-  parseListingTitle,
+  bestArtistSimilarity,
   titleSimilarity,
+  parseListingTitle,
   verifyDownloadedRecording,
 } from "../../backend/services/trackMatching/nativeMatcher.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
@@ -87,6 +88,116 @@ test("script-safe identity preserves canonical equivalents and allowed title suf
       `${expected}/${offered}`,
     );
   }
+});
+
+test("a credit written in two scripts matches a file tagged in either one", () => {
+  const credited = {
+    title: "Geet Govind - Mangal Geet  गीत गोविन्द - मंगल गीत",
+    artists: ["Manoj Bub : मनोज बुब : KrishnYog"],
+    durationMs: 289000,
+  };
+  for (const file of [
+    { title: "Mangal Geet", artists: ["Manoj Bub"] },
+    { title: "मंगल गीत", artists: ["मनोज बुब"] },
+  ]) {
+    const candidate = { ...file, durationMs: 289000 };
+    assert.equal(decideRecording(credited, [candidate]).decision, "selectable", file.title);
+    assert.equal(verifyDownloadedRecording(credited, candidate).decision, "matched", file.title);
+  }
+  for (const other of [
+    { title: "Hanuman Chalisa", artists: ["Manoj Bub"], durationMs: 289000 },
+    { title: "Geet Govind Mangal Geet", artists: ["Shyam Parida"], durationMs: 578000 },
+    { title: "Mangal Geet भजन", artists: ["Manoj Bub"], durationMs: 289000 },
+  ]) {
+    assert.notEqual(decideRecording(credited, [other]).decision, "selectable", other.title);
+    assert.notEqual(verifyDownloadedRecording(credited, other).decision, "matched", other.title);
+  }
+});
+
+test("a script rendition keeps its numbers and never comes from a guest, a version, or another mixed credit", () => {
+  const pick = (request: { title: string; artists: string[] }, file: typeof request) =>
+    decideRecording({ ...request, durationMs: 200000 }, [{ ...file, durationMs: 200000 }]).decision;
+  const numbered = { title: "Geet 1 गीत 1", artists: ["X"] };
+  assert.equal(pick(numbered, { title: "गीत 1", artists: ["X"] }), "selectable");
+  assert.equal(pick(numbered, { title: "Geet 1", artists: ["X"] }), "selectable");
+  assert.notEqual(pick(numbered, { title: "गीत 2", artists: ["X"] }), "selectable");
+
+  assert.notEqual(
+    pick({ title: "花", artists: ["X"] }, { title: "Rain (feat. 花)", artists: ["X"] }),
+    "selectable",
+  );
+  assert.notEqual(
+    pick({ title: "Live", artists: ["X"] }, { title: "別の曲 - Live", artists: ["X"] }),
+    "selectable",
+  );
+  assert.equal(
+    pick({ title: "Rain", artists: ["X"] }, { title: "Rain (feat. 花)", artists: ["X"] }),
+    "selectable",
+  );
+
+  const band = { title: "Song", artists: ["The Band (feat. 山田)"] };
+  assert.notEqual(pick(band, { title: "Song", artists: ["山田"] }), "selectable");
+  assert.equal(pick(band, { title: "Song", artists: ["The Band"] }), "selectable");
+
+  const dj = { title: "Song", artists: ["DJ 田中太郎"] };
+  assert.notEqual(pick(dj, { title: "Song", artists: ["DJ アレックス"] }), "selectable");
+  assert.equal(pick(dj, { title: "Song", artists: ["DJ 田中太郎"] }), "selectable");
+  assert.equal(pick(dj, { title: "Song", artists: ["田中太郎"] }), "selectable");
+});
+
+test("a track imported from a YouTube video accepts that video under any title and channel, and nothing else", () => {
+  const imported = {
+    title: "Geet Govind - Mangal Geet",
+    artists: ["music addicted"],
+    durationMs: 289000,
+    youtubeId: "abc123DEF45",
+  };
+  const upload = { title: "Bhajan | Full Audio", artists: ["Some Channel"], durationMs: 289500 };
+  const verdict = (request: typeof imported, candidate: typeof upload & { youtubeId: string }) =>
+    decideRecording(request, [candidate]).candidates[0];
+  const same = verdict(imported, { ...upload, youtubeId: "abc123DEF45" });
+  assert.deepEqual(same?.contradictions, []);
+  assert.ok(same?.evidence.includes("youtube-id"));
+  assert.ok(verdict(imported, { ...upload, youtubeId: "zzz999ZZZ99" })?.contradictions.length);
+  assert.ok(
+    verdict({ ...imported, youtubeId: "" }, { ...upload, youtubeId: "abc123DEF45" })?.contradictions
+      .length,
+  );
+  assert.deepEqual(
+    verdict(imported, { ...upload, durationMs: 400000, youtubeId: "abc123DEF45" })?.contradictions,
+    ["duration"],
+  );
+});
+
+test("a pinned video is the recording even when its title does or does not say live", () => {
+  const picked = {
+    title: "While My Guitar Gently Weeps (live)",
+    artists: ["Tom Petty", "Prince"],
+    durationMs: 380000,
+    youtubeId: "dWRCooFKk3c",
+  };
+  const upload = {
+    title: '2021 Remaster "While My Guitar Gently Weeps" | Rock Hall 2004 Induction',
+    artists: ["Rock & Roll Hall of Fame"],
+    durationMs: 382000,
+    youtubeId: "dWRCooFKk3c",
+  };
+  const verdict = (requested: typeof picked, candidate: typeof upload) =>
+    decideRecording(requested, [candidate]).candidates[0];
+  assert.deepEqual(verdict(picked, upload)?.contradictions, []);
+  assert.deepEqual(
+    verdict(
+      { ...picked, title: "While My Guitar Gently Weeps" },
+      { ...upload, title: "While My Guitar Gently Weeps (Live at the Hall of Fame)" },
+    )?.contradictions,
+    [],
+  );
+  assert.deepEqual(verdict(picked, { ...upload, durationMs: 500000 })?.contradictions, [
+    "duration",
+  ]);
+  assert.ok(
+    verdict(picked, { ...upload, youtubeId: "zzz999ZZZ99" })?.contradictions.includes("live"),
+  );
 });
 
 test("bracketed with credits match other featured-artist spellings", () => {
@@ -528,6 +639,39 @@ test("a Various Artists credit on the request neither conflicts with nor confirm
   );
 });
 
+test("an honorific before an artist's name does not make another artist", () => {
+  const song = { title: "Raga Yamani Bilawal", durationMs: 568000 };
+  for (const [wanted, offered] of [
+    ["Ravi Shankar", "Pt. Ravi Shankar"],
+    ["Ravi Shankar", "Pandit Ravi Shankar"],
+    ["Pt. Ravi Shankar", "Ravi Shankar"],
+    ["Bhimsen Joshi", "Pandit Bhimsen Joshi"],
+    ["Ustad Vilayat Khan", "Vilayat Khan"],
+    ["Pandit Jasraj", "Pt Jasraj"],
+  ]) {
+    assert.ok(
+      (bestArtistSimilarity([wanted], [offered]) ?? 0) >= MATCH_POLICY.minArtistSimilarity,
+      `${wanted} / ${offered}`,
+    );
+    const verified = verifyDownloadedRecording(
+      { ...song, artists: [wanted] },
+      { ...song, artists: [offered] },
+    );
+    assert.equal(verified.decision, "matched", `${wanted} / ${offered}`);
+  }
+  // The title is dropped, never the name: a different person is still another artist.
+  for (const [wanted, offered] of [
+    ["Ravi Shankar", "Anoushka Shankar"],
+    ["Pandit Jasraj", "Pandit Ravi Shankar"],
+    ["Pt. Ravi Shankar", "Pt. Bhimsen Joshi"],
+  ]) {
+    assert.ok(
+      (bestArtistSimilarity([wanted], [offered]) ?? 0) < MATCH_POLICY.minArtistSimilarity,
+      `${wanted} / ${offered}`,
+    );
+  }
+});
+
 test("an artist written only in symbols or emoji is verified by the same symbols and no other", () => {
   for (const [expected, offered, decision] of [
     ["⛧⛧", "⛧⛧", "matched"],
@@ -572,6 +716,20 @@ test("a punctuation-only artist neither conflicts with nor confirms an artist", 
   );
 });
 
+test("a soundtrack attribution in brackets is not part of the song's title", () => {
+  const wanted = {
+    title: 'Christmas Time to Me (from "The Best Man Holiday Original Motion Picture Soundtrack")',
+    artists: ["Jordin Sparks"],
+    durationMs: 200000,
+  };
+  const offered = { ...wanted, title: "Christmas Time to Me" };
+  assert.equal(verifyDownloadedRecording(wanted, offered).decision, "matched");
+  assert.equal(titleSimilarity('Khoya Khoya Chand (From "Kala Bazar")', "Khoya Khoya Chand"), 1);
+  assert.equal(titleSimilarity("Song (From the Motion Picture Film)", "Song"), 1);
+  assert.equal(titleSimilarity('Song - From "Film"', "Song"), 1);
+  assert.ok(titleSimilarity("Song (From Here to Eternity)", "Song") < 0.7);
+});
+
 test("dual-script requests and files match across single-script renditions without dash-splitting (#2528)", () => {
   for (const [reqTitle, reqArtist, candTitle, candArtist] of [
     [
@@ -613,6 +771,7 @@ test("dual-script requests and files match across single-script renditions witho
     );
   }
 
+  // This fork also reads the Latin and other-script words of a mixed text as spellings of their own.
   for (const [reqTitle, reqArtist, candTitle, candArtist] of [
     [
       "Geet Govind - Mangal Geet  गीत गोविन्द - मंगल गीत",
@@ -620,13 +779,20 @@ test("dual-script requests and files match across single-script renditions witho
       "Mangal Geet",
       "Manoj Bub",
     ],
+    ["Song がみ", "DJ 田中太郎", "Song", "DJ"],
+  ] satisfies [string, string, string, string][]) {
+    const wanted = { title: reqTitle, artists: [reqArtist], durationMs: 289000 };
+    const candidate = { ...wanted, title: candTitle, artists: [candArtist] };
+    assert.equal(decideRecording(wanted, [candidate]).decision, "selectable", candTitle);
+  }
+
+  for (const [reqTitle, reqArtist, candTitle, candArtist] of [
     [
       "Geet Govind - Mangal Geet  गीत गोविन्द - मंगल गीत",
       "Manoj Bub : मनोज बुब",
       "गीत गोविन्द - अन्य गीत",
       "मनोज बुब",
     ],
-    ["Song がみ", "DJ 田中太郎", "Song", "DJ"],
     ["Song がみ", "DJ 田中太郎", "Song かみ", "DJ アレックス"],
     ["Rain (feat. 花)", "The Band", "花", "The Band"],
     ["別の曲 - Live", "The Band", "Live", "The Band"],

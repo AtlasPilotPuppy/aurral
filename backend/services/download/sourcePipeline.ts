@@ -50,6 +50,7 @@ import {
 import {
   buildSourceCandidates,
   formatNoSuitableResultsReason,
+  summarizeRejections,
   selectVerifiedDownloadedFile,
   toPipelineCandidate,
   usableEvaluationEntries,
@@ -133,7 +134,7 @@ export type SourceHelpers = {
     payload: SourcePayload,
     job: DownloadJob,
     message: string,
-    logDetails?: Record<string, number>,
+    logDetails?: Record<string, unknown>,
   ) => Promise<PipelinePayload | null>;
 };
 
@@ -364,6 +365,7 @@ async function handleSearch(
       {
         rawResultCount: results.length,
         rankedCount: evaluation.evaluations.length,
+        ...summarizeRejections(evaluation),
       },
     );
   return {

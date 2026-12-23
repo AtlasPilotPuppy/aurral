@@ -189,6 +189,18 @@ const definitions = {
       toggleField("Tidarr"),
       urlField("http://localhost:8484"),
       apiKeyField({ required: true }),
+      {
+        key: "searchSongs",
+        label: "Also search Tidal for songs",
+        type: "toggle",
+        hint: "Adds Tidal's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists. Each search asks Tidal once more, through Tidarr.",
+      },
+      {
+        key: "acceptLossy",
+        label: "Accept lossy Tidal albums",
+        type: "toggle",
+        hint: "Tidal serves some albums, such as old Indian classical series, only as 96 kbps AAC that Aurral cannot rate. Off skips them before anything downloads.",
+      },
       ...priorityFields,
     ],
     defaults: { enabled: false, url: "", apiKey: "", priority: 20 },

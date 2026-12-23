@@ -562,6 +562,19 @@ async function appendStaticPlaylistTracks({
   };
 }
 
+// What a re-read of the same track keeps from the stored one when the new read lacks it.
+function preservedTrackFields(current: StaticPlaylist["tracks"][number], track: PlaylistTrack) {
+  const youtubeId = track.youtubeId || current.youtubeId;
+  return {
+    albumName: track.albumName || current.albumName,
+    artistMbid: track.artistMbid || current.artistMbid,
+    albumMbid: track.albumMbid || current.albumMbid,
+    trackMbid: track.trackMbid || current.trackMbid,
+    releaseYear: track.releaseYear || current.releaseYear,
+    ...(youtubeId && { youtubeId }),
+  };
+}
+
 function mergePreservedPlaylistTrack(
   current: StaticPlaylist["tracks"][number],
   track: PlaylistTrack,
@@ -571,16 +584,7 @@ function mergePreservedPlaylistTrack(
     (!track.albumName &&
       !track.albumMbid &&
       buildCoreTrackIdentity(track) === buildCoreTrackIdentity(current));
-  return {
-    ...track,
-    ...(sameTrack && {
-      albumName: track.albumName || current.albumName,
-      artistMbid: track.artistMbid || current.artistMbid,
-      albumMbid: track.albumMbid || current.albumMbid,
-      trackMbid: track.trackMbid || current.trackMbid,
-      releaseYear: track.releaseYear || current.releaseYear,
-    }),
-  };
+  return { ...track, ...(sameTrack && preservedTrackFields(current, track)) };
 }
 
 function matchCurrentTracks(
@@ -652,6 +656,23 @@ function buildStaticPlaylistMetadataPatch(
     ...(payload.hasNameUpdate && { name: safeName }),
     ...(payload.hasImportSourceUpdate && { importSource: nextImportSource() }),
   };
+}
+
+// A track saved before its source was known learns it from the next sync. A job that failed without knowing it is searched again,
+// now that yt-dlp can look the video up.
+function learnYoutubeIds(
+  normalizedTracks: PlaylistTrack[],
+  assigned: Map<number, StaticPlaylist["tracks"][number]>,
+) {
+  const healedJobIds: string[] = [];
+  for (const [index, current] of assigned) {
+    const youtubeId = normalizedTracks[index]?.youtubeId;
+    const job = youtubeId ? downloadTracker.getJob(current.canonicalJobId) : null;
+    if (job && youtubeId && !job.youtubeId && downloadTracker.setYoutubeId(job.id, youtubeId)) {
+      if (job.status === "failed") healedJobIds.push(job.id);
+    }
+  }
+  return healedJobIds;
 }
 
 function combineAssignedAndLinkedTracks(
@@ -749,6 +770,7 @@ async function applyStaticPlaylistUpdateInsideLock({
       ? [buildPlaylistTrackIdentity, buildImportTrackIdentity, buildCoreTrackIdentity]
       : [buildPlaylistTrackIdentity],
   );
+  const healedJobIds = learnYoutubeIds(normalizedTracks, assigned);
   const linked = await linkTracksToLibrary(
     normalizedTracks.filter((_, index) => !assigned.has(index)),
     {
@@ -767,10 +789,24 @@ async function applyStaticPlaylistUpdateInsideLock({
       }),
     ),
     linked,
+    healedJobIds,
     tracksReused: assigned.size + linked.reusedCount,
     removedJobIds: unusedJobIds.filter((jobId) => !keptJobIds.has(jobId)),
     dropFiles: Boolean(mergeImportSource && lockedImportSource?.keepRemovedTracks === false),
   };
+}
+
+// A job that failed without its video is searched again now that the video is known.
+function requeueHealedJobs(healedJobIds: string[]) {
+  let healed = 0;
+  for (const jobId of healedJobIds) {
+    if (downloadTracker.getJob(jobId)?.status !== "failed") continue;
+    const reason = "Its YouTube video is known now";
+    if (!downloadTracker.setPending(jobId, reason, { asRetryCycle: true })) continue;
+    recordTrackJobSearching(downloadTracker.getJob(jobId));
+    healed += 1;
+  }
+  return healed;
 }
 
 async function finalizeStaticPlaylistUpdate(
@@ -782,9 +818,16 @@ async function finalizeStaticPlaylistUpdate(
     >;
   },
 ) {
-  const { playlist, linked, tracksReused = 0, removedJobIds = [], dropFiles } = result;
+  const {
+    playlist,
+    linked,
+    healedJobIds = [],
+    tracksReused = 0,
+    removedJobIds = [],
+    dropFiles,
+  } = result;
   await releaseLibraryJobs(safePlaylistId, removedJobIds, { dropFiles });
-  const tracksQueued = linked?.queuedJobIds.length ?? 0;
+  const tracksQueued = (linked?.queuedJobIds.length ?? 0) + requeueHealedJobs(healedJobIds);
   playlistManager.requestPlaylistSync([safePlaylistId]);
   if (tracksQueued > 0) recordPlaylistHistory(safePlaylistId, { tracksQueued });
   schedulePlaylistMbidEnrichment(safePlaylistId, {

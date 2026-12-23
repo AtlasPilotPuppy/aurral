@@ -14,6 +14,7 @@ import {
   type RawCandidate,
 } from "../candidateNormalizer.ts";
 import type { SearchTrackRequest } from "../trackIdentity.ts";
+import { withoutHonorifics } from "../artistHonorifics.ts";
 import { getNormalizedText } from "../../providers/metadataRanking.ts";
 import {
   groupSoulseekSearchResults,
@@ -71,7 +72,8 @@ function artistNames(request: SearchTrackRequest) {
     .filter((name) => name && !isVariousArtistsCredit(name));
 }
 
-const artistLabel = (name: string) => getNormalizedText(name) || name.trim();
+// A leading honorific is not part of a name: "Pt. Ravi Shankar" is "Ravi Shankar".
+const artistLabel = (name: string) => withoutHonorifics(getNormalizedText(name)) || name.trim();
 
 function prepareSoulseekRequest(
   request: SearchTrackRequest,

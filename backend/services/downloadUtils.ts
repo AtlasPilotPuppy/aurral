@@ -48,6 +48,7 @@ export type DownloadTrackFields = {
   albumTrackCount?: number | null;
   albumTrackTitles?: string[] | null;
   artistAliases?: string[] | null;
+  youtubeId?: string | null;
   manualReplacementSearch?: boolean;
 };
 
@@ -266,6 +267,11 @@ const pickNonEmptyList = (
 const pickTextField = (primary: string | null | undefined, fallback: string | null | undefined) =>
   primary || fallback;
 
+const resolveArtistAliases = (job: DownloadTrackFields, track: DownloadTrackFields) =>
+  Array.isArray(job.artistAliases) && job.artistAliases.length
+    ? job.artistAliases
+    : normalizeStringList(track.artistAliases);
+
 export function buildResolvedJobTrack(
   job: DownloadTrackFields,
   payloadTrack: DownloadTrackFields = {},
@@ -286,10 +292,8 @@ export function buildResolvedJobTrack(
     discNumber: normalizePositiveInteger(job.discNumber ?? track.discNumber),
     albumTrackCount: normalizePositiveInteger(job.albumTrackCount ?? track.albumTrackCount),
     albumTrackTitles: pickNonEmptyList(job.albumTrackTitles, track.albumTrackTitles),
-    artistAliases:
-      Array.isArray(job.artistAliases) && job.artistAliases.length
-        ? job.artistAliases
-        : normalizeStringList(track.artistAliases),
+    artistAliases: resolveArtistAliases(job, track),
+    youtubeId: pickTextField(job.youtubeId, track.youtubeId) || null,
     manualReplacementSearch: job.manualReplacementSearch === true,
   };
 }

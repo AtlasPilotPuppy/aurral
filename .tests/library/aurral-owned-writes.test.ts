@@ -523,3 +523,171 @@ function getJob(id: Parameters<typeof downloadTracker.getJob>[0]) {
   assert.ok(job, `Expected download job ${id}`);
   return job;
 }
+
+// Rahul Sharma's page lists Deep Forest's Deep India; asked for from there, the add failed with "does not unambiguously identify the requested artist".
+test("an album asked for from an artist page that lists it beside a collaborator's own is filed under the artist it is credited to", async () => {
+  const creditedMbid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const otherCreditedMbid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const collabAlbum = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const otherCollabAlbum = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const creditedAlbum = (mbid: string, artistId: string, artistName: string, title: string) => ({
+    ...metadataAlbum(mbid, trackMbids, title),
+    artistId,
+    artists: [{ id: artistId, name: artistName }],
+  });
+  const server = await createMockHttpServer((request, response) => {
+    const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    const bodies: Record<string, unknown> = {
+      [`/v1/artist/${artistMbid}`]: { id: artistMbid, name: "Aurral Artist" },
+      [`/v1/artist/${creditedMbid}`]: { id: creditedMbid, name: "Credited Artist" },
+      [`/v1/artist/${otherCreditedMbid}`]: { id: otherCreditedMbid, name: "Other Credited" },
+      [`/v1/album/${collabAlbum}`]: creditedAlbum(
+        collabAlbum,
+        creditedMbid,
+        "Credited Artist",
+        "Collab Album",
+      ),
+      [`/v1/album/${otherCollabAlbum}`]: creditedAlbum(
+        otherCollabAlbum,
+        otherCreditedMbid,
+        "Other Credited",
+        "Other Collab",
+      ),
+    };
+    if (bodies[pathname]) return void response.end(JSON.stringify(bodies[pathname]));
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  const originalSettings = dbOps.getSettings();
+  const originalWorkerStart = downloadWorker.start;
+  dbOps.updateSettings({
+    ...originalSettings,
+    integrations: {
+      ...originalSettings.integrations,
+      slskd: { enabled: true, url: "http://127.0.0.1:9", apiKey: "test-key" },
+      metadata: { ...originalSettings.integrations?.metadata, baseUrl: server.url },
+    },
+  });
+  const { clearMetadataProviderCaches } =
+    await import("../../backend/services/providers/metadataProvider.ts");
+  clearMetadataProviderCaches();
+  downloadWorker.start = async () => {};
+  try {
+    const artist = await libraryManager.addArtist(artistMbid, "Aurral Artist");
+    assert.ok(!("error" in artist), JSON.stringify(artist));
+    const user = { id: 1, username: "test", role: "user", permissions: { addArtist: true } };
+
+    const added = await libraryManager.addAlbum(
+      requireFixture(artist.id),
+      collabAlbum,
+      "Collab Album",
+      { user },
+    );
+    assert.ok(!("error" in added), JSON.stringify(added));
+    assert.equal(added.artistMbid, creditedMbid);
+    assert.equal(added.artistName, "Credited Artist");
+    const holder = libraryManager.getArtist(creditedMbid);
+    assert.ok(holder && !("error" in holder));
+    assert.notEqual(
+      managementStore.getLibraryManagementEntry("artist", holder.id)?.monitorMode,
+      "all",
+    );
+
+    // Asked for again from the first artist's page, it is the same album and no conflict.
+    const again = await libraryManager.addAlbum(
+      requireFixture(artist.id),
+      collabAlbum,
+      "Collab Album",
+      { user },
+    );
+    assert.ok(!("error" in again), JSON.stringify(again));
+    assert.equal(again.id, added.id);
+
+    // A user who may not add artists is not given one.
+    const denied = await libraryManager.addAlbum(
+      requireFixture(artist.id),
+      otherCollabAlbum,
+      "Other Collab",
+      {
+        user: { id: 2, username: "limited", role: "user", permissions: {} },
+      },
+    );
+    assert.ok("error" in denied);
+    assert.equal(denied.statusCode, 403);
+    assert.equal(libraryManager.getArtist(otherCreditedMbid), null);
+  } finally {
+    downloadWorker.start = originalWorkerStart;
+    dbOps.updateSettings(originalSettings);
+    clearMetadataProviderCaches();
+    await server.close();
+  }
+});
+
+// Found while porting the test above onto upstream's refactored library code: an album the Library files under one artist, whose track list is
+// incomplete and which the provider credits to another, was sent to the credited artist, refiled from there to its owner, and sent again.
+test("an album the Library files under an artist is not handed back and forth with the artist the provider credits it to", async () => {
+  const creditedMbid = "c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1";
+  const loopAlbum = "d1d1d1d1-d1d1-41d1-81d1-d1d1d1d1d1d1";
+  let creditedTo = artistMbid;
+  const server = await createMockHttpServer((request, response) => {
+    const pathname = new URL(request.url || "/", "http://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    const credited = creditedTo === artistMbid ? "Aurral Artist" : "Credited Artist";
+    const bodies: Record<string, unknown> = {
+      [`/v1/artist/${artistMbid}`]: { id: artistMbid, name: "Aurral Artist" },
+      [`/v1/artist/${creditedMbid}`]: { id: creditedMbid, name: "Credited Artist" },
+      [`/v1/album/${loopAlbum}`]: {
+        ...metadataAlbum(loopAlbum, trackMbids, "Loop Album"),
+        artistId: creditedTo,
+        artists: [{ id: creditedTo, name: credited }],
+      },
+    };
+    if (bodies[pathname]) return void response.end(JSON.stringify(bodies[pathname]));
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  const originalSettings = dbOps.getSettings();
+  const originalWorkerStart = downloadWorker.start;
+  dbOps.updateSettings({
+    ...originalSettings,
+    integrations: {
+      ...originalSettings.integrations,
+      slskd: { enabled: true, url: "http://127.0.0.1:9", apiKey: "test-key" },
+      metadata: { ...originalSettings.integrations?.metadata, baseUrl: server.url },
+    },
+  });
+  const { clearMetadataProviderCaches } =
+    await import("../../backend/services/providers/metadataProvider.ts");
+  clearMetadataProviderCaches();
+  downloadWorker.start = async () => {};
+  try {
+    const artist = await libraryManager.addArtist(artistMbid, "Aurral Artist");
+    assert.ok(!("error" in artist), JSON.stringify(artist));
+    const user = { id: 1, username: "test", role: "user", permissions: { addArtist: true } };
+    const added = await libraryManager.addAlbum(artist.id, loopAlbum, "Loop Album", { user });
+    assert.ok(!("error" in added), JSON.stringify(added));
+
+    // The album is the artist's, with a track list that is not complete, and the provider now credits it to someone else.
+    db.prepare(
+      `UPDATE library_albums SET metadata_json = json_set(metadata_json, '$.trackListComplete', json('false'))
+       WHERE lower(mbid) = ? OR lower(release_group_mbid) = ?`,
+    ).run(loopAlbum, loopAlbum);
+    creditedTo = creditedMbid;
+    clearMetadataProviderCaches();
+
+    const again = await libraryManager.addAlbum(artist.id, loopAlbum, "Loop Album", { user });
+    assert.ok(!("error" in again), JSON.stringify(again));
+    assert.equal(again.id, added.id);
+    assert.equal(
+      libraryManager.getArtist(creditedMbid),
+      null,
+      "no artist is created to hold an album that has a home",
+    );
+  } finally {
+    downloadWorker.start = originalWorkerStart;
+    dbOps.updateSettings(originalSettings);
+    clearMetadataProviderCaches();
+    await server.close();
+  }
+});

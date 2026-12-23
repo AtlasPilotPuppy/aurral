@@ -8,12 +8,13 @@ import {
   downloadedFileEvidence,
   validateDownloadedTrackFile,
 } from "./trackMatching/postDownloadValidator.ts";
-import { resolveListingFileIsrcs } from "./trackMatching/isrcRecording.ts";
+import { resolveListingFileIsrcs, type ResolvedIsrcFile } from "./trackMatching/isrcRecording.ts";
 import { mapRequest, trackRequestFor, type ReleaseManifest } from "./releaseManifest.ts";
 import { judgeRelease } from "./trackMatching/releaseJudge.ts";
 
 type ManifestJob = Parameters<typeof mapRequest>[1][number];
 type AlbumJob = ManifestJob & { upgradeForJobId?: string | null };
+type ListedFile = ResolvedIsrcFile<ReturnType<typeof downloadedFileEvidence>>;
 
 const ALBUM_PARSE_CONCURRENCY = 4;
 const albumValidationConcurrency = () => Math.min(4, Math.max(1, availableParallelism()));
@@ -80,16 +81,19 @@ function isAlbumReleaseConfirmed(
   verdict: ReturnType<typeof judgeRelease>,
   wanted: Map<number, string>,
   files: Awaited<ReturnType<typeof resolveListingFileIsrcs>>,
+  wholeEdition: boolean,
   manualSelection: boolean,
 ) {
-  if (wanted.size === 0) return false;
-  const allWantedMatched = [...wanted.keys()].every(
+  const matchedWanted = [...wanted.keys()].filter(
     (trackIndex) => verdict.fileForTrack[trackIndex] != null,
-  );
+  ).length;
+  if (wanted.size === 0) return false;
+  const allWantedMatched = matchedWanted === wanted.size;
   // A download the user picked may lack requested tracks, such as an edition
-  // without the bonus tracks. Automatic grabs need every requested track so
-  // they never mix editions.
-  if (!allWantedMatched && !manualSelection) return false;
+  // without the bonus tracks, and so may a catalogue edition. Other automatic
+  // grabs need every requested track so they never mix editions.
+  const partialAllowed = manualSelection || (wholeEdition && matchedWanted > 0);
+  if (!allWantedMatched && !partialAllowed) return false;
   if (verdict.assignment.pairs.length >= Math.min(2, manifest.tracks.length)) return true;
   return [...wanted.keys()].every((trackIndex) => {
     const fileIndex = verdict.fileForTrack[trackIndex];
@@ -98,48 +102,89 @@ function isAlbumReleaseConfirmed(
   });
 }
 
+const namedTrack = (title: string | undefined, durationMs: number | null | undefined) =>
+  `${title || "untitled"} (${durationMs ? Math.round(durationMs / 1000) : "?"}s)`;
+
+// What the release lists that the download lacks, and what the download holds that the release does not list.
+function describeMisses(
+  manifest: ReleaseManifest,
+  verdict: ReturnType<typeof judgeRelease>,
+  files: ListedFile[],
+) {
+  if (verdict.kind !== "rejected") return null;
+  return {
+    missing: verdict.missing.map((index) =>
+      namedTrack(manifest.tracks[index]?.title, manifest.tracks[index]?.durationMs),
+    ),
+    unplaced: verdict.assignment.unassignedFileIndexes.map((index) =>
+      namedTrack(files[index]?.title, files[index]?.durationMs),
+    ),
+  };
+}
+
+// A track this download has no file for goes on to the next source.
+function tracksWithoutFile(
+  fileForTrack: (number | null)[],
+  wanted: Map<number, string>,
+  reason: string,
+) {
+  return [...wanted]
+    .filter(([trackIndex]) => fileForTrack[trackIndex] == null)
+    .map(([, jobId]) => ({ jobId, reason }));
+}
+
 async function validateAssignedAlbumPairs({
   jobs,
   wanted,
-  pairs,
+  verdict,
   readable,
   files,
   manifest,
   source,
+  catalogue,
   parseAudio,
 }: {
   jobs: AlbumJob[];
   wanted: Map<number, string>;
-  pairs: ReturnType<typeof judgeRelease>["assignment"]["pairs"];
+  verdict: ReturnType<typeof judgeRelease>;
   readable: Awaited<ReturnType<typeof parseReadableAlbumFiles>>;
-  files: Awaited<ReturnType<typeof resolveListingFileIsrcs>>;
+  files: ListedFile[];
   manifest: ReleaseManifest;
   source: string;
+  catalogue: boolean;
   parseAudio: typeof parseFile;
 }) {
-  const outcomes = await mapWithConcurrency(pairs, albumValidationConcurrency(), async (pair) => {
-    const job = jobs.find((entry) => entry.id === wanted.get(pair.trackIndex));
-    const entry = readable[pair.fileIndex];
-    const track = manifest.tracks[pair.trackIndex];
-    if (!job || !entry || !track) return null;
-    const validation = await validateDownloadedTrackFile({
-      request: {
-        ...trackRequestFor(job, manifest, pair.trackIndex),
-        upgradeForJobId: job.upgradeForJobId,
-      },
-      filePath: entry.filePath,
-      source,
-      options: {
-        parseFile: parseAudio,
-        parsed: entry.parsed,
-        strict: true,
-        release: manifest,
-        albumImport: true,
-        isrcRecordingMbid: files[pair.fileIndex]?.isrcRecordingMbid ?? null,
-      },
-    });
-    return { job, entry, track, validation };
-  });
+  const outcomes = await mapWithConcurrency(
+    verdict.assignment.pairs,
+    albumValidationConcurrency(),
+    async (pair) => {
+      const job = jobs.find((entry) => entry.id === wanted.get(pair.trackIndex));
+      const entry = readable[pair.fileIndex];
+      const track = manifest.tracks[pair.trackIndex];
+      if (!job || !entry || !track) return null;
+      // A file the judge placed by its place and length alone is judged on the title it carries: its identity was settled by the place.
+      const carried = verdict.structural.has(pair.trackIndex) ? files[pair.fileIndex]?.title : null;
+      const validation = await validateDownloadedTrackFile({
+        request: {
+          ...trackRequestFor(job, manifest, pair.trackIndex),
+          ...(carried && { trackName: carried }),
+          upgradeForJobId: job.upgradeForJobId,
+        },
+        filePath: entry.filePath,
+        source,
+        options: {
+          parseFile: parseAudio,
+          parsed: entry.parsed,
+          strict: true,
+          release: manifest,
+          albumImport: true,
+          catalogue,
+          isrcRecordingMbid: files[pair.fileIndex]?.isrcRecordingMbid ?? null,
+        },
+      });
+      return { job, entry, track, validation };
+    },
+  );
   const accepted = [];
   const rejected = [];
   for (const outcome of outcomes) {
@@ -157,6 +202,32 @@ async function validateAssignedAlbumPairs({
     }
   }
   return { accepted, rejected };
+}
+
+// A download that is not whole leaves the tracks it has no file for to the next source, and says what it lacked.
+function settleAssignment(params: {
+  accepted: Awaited<ReturnType<typeof validateAssignedAlbumPairs>>["accepted"];
+  rejected: Awaited<ReturnType<typeof validateAssignedAlbumPairs>>["rejected"];
+  verdict: ReturnType<typeof judgeRelease>;
+  wanted: Map<number, string>;
+  verified: boolean;
+  manualSelection: boolean;
+  manifest: ReleaseManifest;
+  files: ListedFile[];
+  unreadableCount: number;
+}) {
+  const { accepted, rejected, verdict, wanted, verified, manifest, files, unreadableCount } =
+    params;
+  // A download the user picked leaves its missing tracks to the album grab, which fills them.
+  if (!verified && !params.manualSelection && verdict.kind !== "exact") {
+    rejected.unshift(...tracksWithoutFile(verdict.fileForTrack, wanted, verdict.reason));
+  }
+  return {
+    accepted,
+    rejected,
+    unreadableCount,
+    detail: rejected.length > 0 && !verified ? describeMisses(manifest, verdict, files) : null,
+  };
 }
 
 export async function assignDownloadedAlbumFiles({
@@ -178,33 +249,48 @@ export async function assignDownloadedAlbumFiles({
 }) {
   const readable = await parseReadableAlbumFiles(filePaths, manifest.title, source, parseAudio);
   const unreadableCount = (filePaths || []).length - readable.length;
-  const failedRelease = (reason: string) => ({
+  const failedRelease = (reason: string, detail: ReturnType<typeof describeMisses> = null) => ({
     accepted: [],
     rejected: jobs.map((job) => ({ jobId: job.id, reason })),
     unreadableCount,
+    detail,
   });
   const files = await resolveListingFileIsrcs(
     readable.map((entry) => entry.evidence),
     manifest,
   );
-  const verdict = judgeRelease(manifest, { files });
+  // Tidarr hands over Tidal's finished edition, which lists the release's own tracks at their places and lengths whatever it titles them,
+  // and a track the two catalogues disagree on is not a cut-short download: the tracks that matched are kept.
+  const catalogue = source === "tidarr";
+  const verdict = judgeRelease(manifest, { files }, undefined, { catalogue });
   const { wanted } = mapRequest(manifest, jobs);
   if (!verified && unreadableCount) return failedRelease("The album contains unreadable audio");
   const partialExact =
     verdict.reason === "missing-tracks" &&
-    isAlbumReleaseConfirmed(manifest, verdict, wanted, files, manualSelection);
+    isAlbumReleaseConfirmed(manifest, verdict, wanted, files, catalogue, manualSelection);
   if (!verified && verdict.kind !== "exact" && !partialExact) {
-    return failedRelease(verdict.reason);
+    return failedRelease(verdict.reason, describeMisses(manifest, verdict, files));
   }
   const { accepted, rejected } = await validateAssignedAlbumPairs({
     jobs,
     wanted,
-    pairs: verdict.assignment.pairs,
+    verdict,
     readable,
     files,
     manifest,
     source,
+    catalogue,
     parseAudio,
   });
-  return { accepted, rejected, unreadableCount };
+  return settleAssignment({
+    accepted,
+    rejected,
+    verdict,
+    wanted,
+    verified,
+    manualSelection,
+    manifest,
+    files,
+    unreadableCount,
+  });
 }

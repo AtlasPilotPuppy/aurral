@@ -25,6 +25,7 @@ import {
   DECISION_RANK,
   soulseekEntries,
   formatNoSuitableResultsReason,
+  summarizeRejections,
   hasSoulseekMatches,
   toPipelineCandidate,
   usableEvaluationEntries,
@@ -1525,6 +1526,7 @@ async function finalizeTrackSearchStep(params: {
     MAX_DOWNLOAD_CANDIDATES,
   );
   if (candidates.length === 0) {
+    const why = summarizeRejections(evaluation);
     logger.info("slskd", "No slskd download candidates after search", {
       jobId: job.id,
       artistName: job.artistName,
@@ -1533,6 +1535,7 @@ async function finalizeTrackSearchStep(params: {
       rawResultCount: aggregated.length,
       rankedCount: evaluation.evaluations.length,
       eligibleCount,
+      ...why,
     });
     return helpers.failOrTryNextSource(
       payload,
@@ -1551,6 +1554,7 @@ async function finalizeTrackSearchStep(params: {
         rawResultCount: aggregated.length,
         rankedCount: evaluation.evaluations.length,
         eligibleCount,
+        ...why,
       },
     );
   }

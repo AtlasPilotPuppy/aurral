@@ -778,6 +778,9 @@ type ValidatedReleaseTrack = NormalizedRelease["tracks"][number] & {
   title: string;
 };
 
+type CreditedArtist = { id: string; name: string };
+type CreditedElsewhere = { kind: "credited"; artist: CreditedArtist };
+
 type ValidatedAlbumPayload = {
   metadata: NormalizedAlbum;
   selectedRelease: NormalizedRelease;
@@ -824,11 +827,24 @@ function selectReleaseAndTracks(
   return { selectedRelease, tracks };
 }
 
+// The artist a provider credits an album to: its lead credit, else the first artist it lists.
+function creditedArtistOf({
+  artistId,
+  artists,
+}: Pick<NormalizedAlbum, "artistId" | "artists">): CreditedArtist | null {
+  const leadId = normId(artistId);
+  const lead = artists.find((entry) => normId(entry.id) === leadId) ?? artists[0];
+  const id = (lead?.id || leadId).trim();
+  const name = lead?.name.trim() ?? "";
+  return id && name ? { id, name } : null;
+}
+
 function verifyAlbumIdentity(
   metadata: NormalizedAlbum,
   normalizedAlbumMbid: string,
   artistMbid: string,
-): LibraryFailure | null {
+  userRequest: boolean,
+): LibraryFailure | CreditedElsewhere | null {
   if (metadata.id && normId(metadata.id) !== normalizedAlbumMbid.toLowerCase()) {
     return {
       error: "Album metadata does not unambiguously identify the requested album",
@@ -840,6 +856,10 @@ function verifyAlbumIdentity(
     .map(normId)
     .filter(Boolean);
   if (artistMbid && providerArtistIds.length > 0 && !providerArtistIds.includes(artistMbid)) {
+    // A user who asks for an album an artist page lists beside a collaborator's own gets it under
+    // the artist it is credited to. Monitoring never files an album under another artist.
+    const artist = userRequest ? creditedArtistOf(metadata) : null;
+    if (artist) return { kind: "credited", artist };
     return {
       error: "Album metadata does not unambiguously identify the requested artist",
       statusCode: 422,
@@ -857,9 +877,10 @@ function validateAlbumMetadata(
   edition: string,
   existingAlbum: LibraryAlbumRecord | null,
   requestedReleaseMbid: string | null | undefined,
-): ValidatedAlbumPayload | LibraryFailure {
+  userRequest: boolean,
+): ValidatedAlbumPayload | LibraryFailure | CreditedElsewhere {
   const artistMbid = normId(artist.mbid);
-  const identityError = verifyAlbumIdentity(metadata, normalizedAlbumMbid, artistMbid);
+  const identityError = verifyAlbumIdentity(metadata, normalizedAlbumMbid, artistMbid, userRequest);
   if (identityError) return identityError;
 
   const selected = selectReleaseAndTracks(metadata, edition, existingAlbum, requestedReleaseMbid);
@@ -1091,8 +1112,14 @@ async function fetchAndValidateAlbum(
   edition: string,
   existingAlbum: LibraryAlbumRecord | null,
   releaseMbid: string | null | undefined,
+  userRequest: boolean,
   monitoringAllowed: () => boolean,
-): Promise<{ kind: "skipped" } | { kind: "ok"; payload: ValidatedAlbumPayload } | LibraryFailure> {
+): Promise<
+  | { kind: "skipped" }
+  | { kind: "ok"; payload: ValidatedAlbumPayload }
+  | CreditedElsewhere
+  | LibraryFailure
+> {
   let metadata: NormalizedAlbum;
   try {
     metadata = await metadataLookups.add(() =>
@@ -1118,14 +1145,21 @@ async function fetchAndValidateAlbum(
     edition,
     existingAlbum,
     releaseMbid,
+    userRequest,
   );
-  return isLibraryFailure(payload) ? payload : { kind: "ok", payload };
+  if (isLibraryFailure(payload)) return payload;
+  return "kind" in payload ? payload : { kind: "ok", payload };
 }
 
-function loadExistingAlbum(normalizedAlbumMbid: string, artistId: string) {
+function loadExistingAlbum(normalizedAlbumMbid: string, artistId: string, userRequest: boolean) {
   const existing = libraryAlbumForReference(normalizedAlbumMbid);
   if (existing && String(existing.artistId) !== String(artistId)) {
-    return albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
+    // Asked for from an artist page that lists it beside its own artist's, an album already in the
+    // Library is asked for under the artist it is filed under. Monitoring never moves an album
+    // from one artist to another.
+    return userRequest
+      ? { kind: "refile" as const, ownerId: existing.artistId }
+      : albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
   }
   const wasMonitored = existing !== null && isMonitoredAlbum(existing.id);
   const existingAlbum = existing ? (libraryForAlbum(existing.id).albums[0] ?? null) : null;
@@ -1133,7 +1167,7 @@ function loadExistingAlbum(normalizedAlbumMbid: string, artistId: string) {
     existing && existingAlbum && existingAlbum.trackIds.length > 0
       ? { existing, existingAlbum }
       : null;
-  return { existing, existingAlbum, tracked, wasMonitored };
+  return { kind: "ready" as const, existing, existingAlbum, tracked, wasMonitored };
 }
 
 function isTrackedComplete(
@@ -1171,6 +1205,8 @@ const makeMonitoringGuard = (guard: MonitoredAcquireGuard | null, albumMbid: str
   return () => !token || canAcquireMonitoredAlbum(guard?.artistMbid, albumMbid, token);
 };
 
+const isUserRequest = (guard: MonitoredAcquireGuard | null) => !guard?.monitoringToken;
+
 function resolveAlbumAddTarget(
   artistId: string | number | undefined,
   releaseGroupMbid: string,
@@ -1182,9 +1218,36 @@ function resolveAlbumAddTarget(
   if (!normalizedAlbumMbid) return { error: "releaseGroupMbid is required", statusCode: 400 };
   const monitoringAllowed = makeMonitoringGuard(guard, normalizedAlbumMbid);
   if (!monitoringAllowed()) return { kind: "skipped" as const };
-  const loaded = loadExistingAlbum(normalizedAlbumMbid, artist.id);
-  if (isLibraryFailure(loaded)) return loaded;
-  return { kind: "ready" as const, normalizedAlbumMbid, artist, monitoringAllowed, ...loaded };
+  const loaded = loadExistingAlbum(normalizedAlbumMbid, artist.id, isUserRequest(guard));
+  if (isLibraryFailure(loaded) || loaded.kind === "refile") return loaded;
+  return { normalizedAlbumMbid, artist, monitoringAllowed, ...loaded };
+}
+
+type ReadyAlbumTarget = Extract<ReturnType<typeof resolveAlbumAddTarget>, { kind: "ready" }>;
+
+async function addUnderCreditedArtist(
+  credited: CreditedArtist,
+  releaseGroupMbid: string,
+  albumName: string,
+  options: AlbumAddOptions,
+  guard: MonitoredAcquireGuard | null,
+): Promise<MonitoredAlbumAddResult> {
+  let owner = libraryArtistFallback(credited.id);
+  if (!owner) {
+    if (!hasPermission(options.user, "addArtist")) {
+      return {
+        error: "Permission required: addArtist to create the album artist",
+        statusCode: 403,
+      };
+    }
+    const created = await addArtistCore(credited.id, credited.name, {
+      user: options.user,
+      albumOnly: true,
+    });
+    if (isLibraryFailure(created)) return created;
+    owner = created;
+  }
+  return addAlbumInternal(owner.id, releaseGroupMbid, albumName, options, guard);
 }
 
 async function addAlbumInternal(
@@ -1197,6 +1260,18 @@ async function addAlbumInternal(
   const target = resolveAlbumAddTarget(artistId, releaseGroupMbid, guard);
   if (isLibraryFailure(target)) return target;
   if (target.kind === "skipped") return { status: "skipped" };
+  if (target.kind === "refile") {
+    return addAlbumInternal(target.ownerId, releaseGroupMbid, albumName, options, guard);
+  }
+  return addResolvedAlbum(target, albumName, options, guard);
+}
+
+async function addResolvedAlbum(
+  target: ReadyAlbumTarget,
+  albumName: string,
+  options: AlbumAddOptions,
+  guard: MonitoredAcquireGuard | null,
+): Promise<MonitoredAlbumAddResult> {
   const {
     normalizedAlbumMbid,
     artist,
@@ -1206,7 +1281,7 @@ async function addAlbumInternal(
     tracked,
     wasMonitored,
   } = target;
-  const userRequest = !guard?.monitoringToken;
+  const userRequest = isUserRequest(guard);
   if (userRequest) clearAlbumMonitoringExclusion(normalizedAlbumMbid);
 
   const edition = options.edition || albumEditionForArtist(artist);
@@ -1214,6 +1289,8 @@ async function addAlbumInternal(
     return finishTrackedAlbum(tracked, userRequest, wasMonitored, options, guard);
   }
 
+  // An album the Library already files under this artist is not moved to the artist the provider credits it to: that artist's request
+  // would refile it straight back here, and the two would hand it to each other forever.
   const validated = await fetchAndValidateAlbum(
     normalizedAlbumMbid,
     artist,
@@ -1221,6 +1298,7 @@ async function addAlbumInternal(
     edition,
     existingAlbum,
     options.releaseMbid,
+    userRequest && existing === null,
     monitoringAllowed,
   );
   if (isLibraryFailure(validated)) {
@@ -1229,6 +1307,9 @@ async function addAlbumInternal(
       : validated;
   }
   if (validated.kind === "skipped") return { status: "skipped" };
+  if (validated.kind === "credited") {
+    return addUnderCreditedArtist(validated.artist, normalizedAlbumMbid, albumName, options, guard);
+  }
 
   const albumRecord = db
     .transaction(() =>
@@ -1277,13 +1358,7 @@ export async function addAlbum(
   if (!albumKey) return addAlbumUnmonitored(artistId, releaseGroupMbid, albumName, options);
 
   const existingRequest = albumAddInflight.get(albumKey);
-  if (existingRequest) {
-    const result = await existingRequest;
-    if ("artistId" in result && String(result.artistId) !== String(artistId)) {
-      return albumConflict(ALBUM_OWNED_BY_DIFFERENT_ARTIST_ERROR);
-    }
-    return result;
-  }
+  if (existingRequest) return existingRequest;
 
   const request = addAlbumUnmonitored(artistId, releaseGroupMbid, albumName, options).finally(
     () => {

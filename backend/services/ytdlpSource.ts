@@ -165,11 +165,29 @@ function buildYtdlpSearchQueries(track: ResolvedTrack) {
   return { queries, fallbackQuery: artistName ? `${trackName} ${artistName}` : null };
 }
 
+// A track imported from a YouTube video is that video: it is looked up by its id, and only a
+// video that is gone or was turned down since sends the search.
+async function lookupKnownVideo(track: ResolvedTrack, denied: ReadonlySet<string>) {
+  if (!track.youtubeId || denied.has(track.youtubeId)) return null;
+  try {
+    const known = await ytdlpClient.lookup(track.youtubeId);
+    return known && !isYtdlpLiveResult(known) ? toResults([known]) : null;
+  } catch (error) {
+    if (error instanceof SourceBusyError) throw error;
+    logger.info("ytdlp", "Could not look up the video a track was imported from", {
+      error: asAppError(error)?.message || String(error),
+    });
+    return null;
+  }
+}
+
 async function searchTrack(
   track: ResolvedTrack,
   { denied, ephemeral = false }: { denied: ReadonlySet<string>; ephemeral?: boolean },
 ) {
   assertYoutubeReady();
+  const known = await lookupKnownVideo(track, denied);
+  if (known) return known;
   const { queries, fallbackQuery } = buildYtdlpSearchQueries(track);
   let lastError = "";
   const searchOnce = async <Result extends YtdlpResult>(

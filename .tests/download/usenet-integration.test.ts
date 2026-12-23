@@ -10,9 +10,16 @@ import {
   createMockHttpServer,
   resetDatabase,
 } from "../helpers/backendTestHarness.ts";
-import { brainzmashGroup, serveGroups } from "../helpers/releaseFixture.ts";
+import { brainzmashGroup, releaseManifest, serveGroups } from "../helpers/releaseFixture.ts";
 import { OTHER_VERSION_LABELS, SAME_VERSION_LABELS } from "../track-matching/version-labels.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
+
+vi.mock("../../backend/services/providers/metadataProvider.ts", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../backend/services/providers/metadataProvider.ts")
+  >()),
+  lookupIds: vi.fn(),
+}));
 
 const [
   isolatedState,
@@ -27,9 +34,11 @@ const [
   { getEnabledDownloadSources },
   { getDownloadClient },
   { logger },
-  { newznabQueryText, rankUsenetReleases, selectRankedUsenetCandidates },
+  { newznabQueryText, rankUsenetReleases, releaseNamesArtist, selectRankedUsenetCandidates },
   { dbOps },
   { db },
+  { toReleaseManifest },
+  { lookupIds },
 ] = await setupIsolatedBackend(
   "usenet-integration",
   () => import("../../backend/services/prowlarrClient.ts"),
@@ -46,6 +55,8 @@ const [
   () => import("../../backend/services/downloadJobs/usenetReleaseSearch.ts"),
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/config/db-sqlite.ts"),
+  () => import("../../backend/services/releaseManifest.ts"),
+  () => import("../../backend/services/providers/metadataProvider.ts"),
 );
 
 beforeEach(() => {
@@ -293,7 +304,7 @@ type UsenetPayload = Parameters<typeof processSourcePipelinePayload>[0];
 type UsenetResult = UsenetPayload & {
   error?: string;
   message?: string;
-  details?: Record<string, number>;
+  details?: Record<string, unknown>;
 };
 type ProwlarrRelease = Awaited<ReturnType<typeof prowlarrClient.search>>[number];
 
@@ -759,10 +770,29 @@ ${items.join("\n")}
 }
 
 async function fakeTidarr(
-  albums: Parameters<typeof tidarrFeed>[0],
-  { noToken = false }: { noToken?: boolean } = {},
+  albums:
+    | Parameters<typeof tidarrFeed>[0]
+    | ((query: string | null) => Parameters<typeof tidarrFeed>[0]),
+  {
+    noToken = false,
+    dropSearches = 0,
+    albumQualities = {},
+    albumTracks = {},
+    trackAlbumTitle = "Studio Set",
+  }: {
+    noToken?: boolean;
+    dropSearches?: number;
+    albumQualities?: Record<string, string>;
+    // Tidal's track list per album id. An album without an entry cannot be read (404).
+    albumTracks?: Record<
+      string,
+      { title: string; duration: number; version?: string; isrc?: string }[]
+    >;
+    trackAlbumTitle?: string;
+  } = {},
 ) {
   const searches: (string | null)[] = [];
+  const trackLists: string[] = [];
   const server = await createMockHttpServer((req, res) => {
     const url = new URL(req.url || "/", "http://mock");
     const chunks: Buffer[] = [];
@@ -770,10 +800,38 @@ async function fakeTidarr(
     req.on("end", () => {
       if (url.searchParams.get("apikey") !== "tidarr-key") return sendJson(res, 403, {});
       if (url.pathname === "/api/settings") return sendJson(res, 200, { noToken });
+      const listed = /^\/proxy\/tidal\/v1\/albums\/(\d+)\/tracks$/.exec(url.pathname)?.[1];
+      if (listed) {
+        trackLists.push(listed);
+        const tracks = albumTracks[listed];
+        if (!tracks) return sendJson(res, 404, {});
+        return sendJson(res, 200, {
+          items: tracks.map((track, index) => ({
+            id: Number(listed) * 100 + index,
+            title: track.title,
+            version: track.version ?? null,
+            isrc: track.isrc ?? null,
+            duration: track.duration,
+            trackNumber: index + 1,
+            volumeNumber: 1,
+            album: { id: Number(listed), title: trackAlbumTitle },
+            artists: [{ name: "Tidal Band", type: "MAIN" }],
+          })),
+        });
+      }
+      const tidalAlbum = /^\/proxy\/tidal\/v1\/albums\/(\d+)$/.exec(url.pathname)?.[1];
+      if (tidalAlbum && albumQualities[tidalAlbum])
+        return sendJson(res, 200, {
+          id: Number(tidalAlbum),
+          audioQuality: albumQualities[tidalAlbum],
+        });
       if (url.pathname === "/api/lidarr") {
         searches.push(url.searchParams.get("q"));
+        if (searches.length <= dropSearches) return req.socket.destroy();
         res.writeHead(200, { "Content-Type": "application/xml" });
-        return res.end(tidarrFeed(albums));
+        return res.end(
+          tidarrFeed(typeof albums === "function" ? albums(url.searchParams.get("q")) : albums),
+        );
       }
       const download = /^\/api\/lidarr\/download\/(\d+)\/(\w+)$/.exec(url.pathname);
       if (download) {
@@ -800,7 +858,7 @@ async function fakeTidarr(
       sendJson(res, 400, { error: "Invalid mode" });
     });
   });
-  return { ...server, searches };
+  return { ...server, searches, trackLists };
 }
 
 const useTidarr = (url: string) =>
@@ -1134,9 +1192,504 @@ test("Tidarr tries each album once, at its best allowed quality", async () => {
   }
 });
 
-test("a Tidarr album grab skips albums whose track count differs from the release", async (t) => {
+test("Tidarr skips an album Tidal serves only as lossy AAC, unless lossy is accepted", async () => {
+  const albumName = "Maestro's Choice";
+  const server = await fakeTidarr(
+    [
+      { id: "111", artist: "Tidal Band", title: albumName, tracks: 4 },
+      { id: "222", artist: "Tidal Band", title: albumName, tracks: 4 },
+      { id: "333", artist: "Tidal Band", title: albumName, tracks: 4 },
+    ],
+    // 333 cannot be checked at all, so it is still tried.
+    { albumQualities: { "111": "HIGH", "222": "LOSSLESS" } },
+  );
+  try {
+    for (const [acceptLossy, expected] of [
+      [false, ["222-hires_lossless", "333-hires_lossless"]],
+      [true, ["111-hires_lossless", "222-hires_lossless", "333-hires_lossless"]],
+    ] as const) {
+      dbOps.updateSettings({
+        integrations: {
+          tidarr: { enabled: true, url: server.url, apiKey: "tidarr-key", acceptLossy },
+        },
+      });
+      const jobId = createTrackedJob(
+        downloadTracker,
+        { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+        `tidarr-lossy-${acceptLossy}`,
+      );
+      assert.ok(jobId != null);
+      const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+      assert.deepEqual(guids(result).sort(), expected);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// Albums Tidal had were downloaded whole, rejected by the check against the release, and denied for good. The same check run on the tracklist Tidal
+// itself lists says so before anything downloads, and keeps what the check keeps: an album whose tracks all pair, and a finished edition that
+// pairs at least two, since the rest go on to the next source.
+test("a Tidarr album search skips an album whose Tidal tracklist the download check would refuse, and keeps one it would keep or cannot read", async () => {
+  const albumName = "Fit Check";
+  const own = [
+    { title: "First", duration: 181 },
+    { title: "Second", duration: 200 },
+    { title: "Third", duration: 240 },
+  ];
+  const server = await fakeTidarr(
+    [
+      { id: "855", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "833", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "822", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "866", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "811", artist: "Tidal Band", title: albumName, tracks: 3 },
+      { id: "844", artist: "Tidal Band", title: albumName, tracks: 3 },
+    ],
+    {
+      albumTracks: {
+        "811": own,
+        // Only one track pairs: the rest would be refused with the whole album.
+        "822": [
+          own[0]!,
+          { title: "Bonus Mix", duration: 300 },
+          { title: "Other Song", duration: 210 },
+        ],
+        // 833 has no tracklist to read: it is still tried.
+        // A live edition of the album: the same titles, each marked live.
+        "844": own.map((track) => ({ ...track, version: "Live" })),
+        // Two of three pair: Tidal's edition is kept and the third track goes to the next source.
+        "855": [own[0]!, own[1]!, { title: "Bonus Mix", duration: 300 }],
+        // Tidal names every track another way, at the same places and lengths (a few seconds apart): the same album.
+        "866": own.map((track, index) => ({
+          title: ["Raga Marwa", "Raga Bhairavi", "Raga Todi"][index]!,
+          duration: track.duration + 3,
+        })),
+      },
+      trackAlbumTitle: albumName,
+    },
+  );
+  try {
+    useTidarr(server.url);
+    const manifest = await releaseManifest({
+      id: "fit-check-group",
+      title: albumName,
+      artist: "Tidal Band",
+      releases: [
+        {
+          id: "fit-check-release",
+          tracks: own.map((track, index) => ({
+            title: track.title,
+            position: index + 1,
+            durationMs: track.duration * 1000,
+          })),
+        },
+      ],
+    });
+    assert.ok(manifest);
+    const album = {
+      artist: "Tidal Band",
+      title: albumName,
+      releaseMbid: manifest.releaseMbid,
+      releaseGroupMbid: null,
+      tracks: manifest.tracks.map((track) => ({
+        title: track.title,
+        trackNumber: track.trackNumber,
+        discNumber: track.discNumber,
+        durationMs: track.durationMs,
+      })),
+    };
+    const found = await tidarrSource.albums.search(album, {
+      upgrade: null,
+      track: null,
+      denied: new Set(),
+      release: manifest,
+    });
+    // The albums whose tracks all pair come first, then the one that cannot be read, then the one that pairs two of three.
+    assert.deepEqual(
+      found.map(({ id }) => id),
+      ["tidarr:866", "tidarr:811", "tidarr:833", "tidarr:855"],
+    );
+    assert.ok(server.trackLists.includes("822"));
+
+    // Without the release there is nothing to pair with, so every album is tried.
+    const unchecked = await tidarrSource.albums.search(album, {
+      upgrade: null,
+      track: null,
+      denied: new Set(),
+      release: null,
+    });
+    assert.equal(unchecked.length, 5);
+  } finally {
+    await server.close();
+  }
+});
+
+// Hail to the Thief, 14 tracks, Tidarr delivered whole: MusicBrainz names "2 + 2 = 5 (The Lukewarm.)" where Tidal says "2 + 2 = 5", and no title pairs. The files
+// carry ISRCs, and the check after the download pairs by them.
+test("a Tidarr album whose Tidal titles read differently still fits when its ISRCs name the release's recordings", async () => {
+  const albumName = "Isrc Fit";
+  const recordings = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+  ];
+  const isrcs = ["XXABC2600001", "XXABC2600002", "XXABC2600003"];
+  const lengths = [181, 200, 240];
+  const server = await fakeTidarr(
+    [{ id: "871", artist: "Tidal Band", title: albumName, tracks: 3 }],
+    {
+      albumTracks: {
+        // Tidal lists the tracks in another order, so no place and length pairs them; only the ISRCs name them.
+        "871": [1, 2, 0].map((index) => ({
+          title: ["Sunrise", "Noon", "Dusk"][index]!,
+          duration: lengths[index]!,
+          isrc: isrcs[index],
+        })),
+      },
+      trackAlbumTitle: albumName,
+    },
+  );
+  try {
+    useTidarr(server.url);
+    const manifest = toReleaseManifest(
+      {
+        id: "isrc-fit-group",
+        title: albumName,
+        artistId: "tidal-band",
+        artists: [{ id: "tidal-band", name: "Tidal Band" }],
+      },
+      {
+        id: "isrc-fit-release",
+        tracks: ["Alpha Song", "Bravo Song", "Charlie Song"].map((title, index) => ({
+          title,
+          recordingId: recordings[index],
+          trackPosition: index + 1,
+          durationMs: lengths[index]! * 1000,
+        })),
+      },
+    );
+    assert.ok(manifest);
+    const search = () =>
+      tidarrSource.albums.search(
+        {
+          artist: "Tidal Band",
+          title: albumName,
+          releaseMbid: manifest.releaseMbid,
+          releaseGroupMbid: null,
+          tracks: manifest.tracks.map(({ title, trackNumber, discNumber, durationMs }) => ({
+            title,
+            trackNumber,
+            discNumber,
+            durationMs,
+          })),
+        },
+        { upgrade: null, track: null, denied: new Set(), release: manifest },
+      );
+    vi.mocked(lookupIds).mockResolvedValue(
+      new Map(
+        isrcs.map((isrc, index) => [
+          `isrc:${isrc}`,
+          { trackMbid: recordings[index]!, albumMbid: null, artistMbid: null },
+        ]),
+      ),
+    );
+    assert.deepEqual(
+      (await search()).map(({ id }) => id),
+      ["tidarr:871"],
+    );
+    assert.equal(vi.mocked(lookupIds).mock.calls.length, 1);
+
+    // The catalogue does not know the ISRCs, so no track pairs and the download check would refuse the album.
+    vi.mocked(lookupIds).mockResolvedValue(new Map());
+    assert.deepEqual(await search(), []);
+  } finally {
+    await server.close();
+  }
+});
+
+test("an artist is named by a credit that runs the same words together or apart, on whole words only", () => {
+  const context = { artistName: "Shivkumar Sharma" };
+  for (const [credit, named] of [
+    ["Shivkumar Sharma", true],
+    ["Shiv Kumar Sharma", true],
+    ["Pandit Shiv Kumar Sharma, Zakir Hussain", true],
+    ["Shiv Kumar", false],
+    ["Shivkumar Sharmas", false],
+    ["Kishori Amonkar", false],
+  ] as const)
+    assert.equal(releaseNamesArtist(context, credit), named, credit);
+  // A short name never matches by its letters alone.
+  assert.equal(releaseNamesArtist({ artistName: "Rem" }, "R E M"), false);
+});
+
+test("a Tidarr album search that finds nothing says what it listed and what took each album out", async () => {
+  const albumName = "Nothing Usable";
+  const server = await fakeTidarr([
+    { id: "911", artist: "Someone Else", title: albumName, tracks: 3 },
+    { id: "922", artist: "Tidal Band", title: albumName, tracks: 3 },
+    { id: "933", artist: "Tidal Band", title: albumName, tracks: 30 },
+  ]);
+  const info = vi.spyOn(logger, "info");
+  try {
+    useTidarr(server.url);
+    const found = await tidarrSource.albums.search(
+      {
+        artist: "Tidal Band",
+        title: albumName,
+        releaseMbid: null,
+        releaseGroupMbid: null,
+        tracks: ["a", "b", "c"].map((title, index) => ({
+          title,
+          trackNumber: index + 1,
+          discNumber: 1,
+          durationMs: 180000,
+        })),
+      },
+      { upgrade: null, track: null, denied: new Set(["tidarr:922"]), release: null },
+    );
+    assert.deepEqual(found, []);
+    const [, , data] = info.mock.calls.find(
+      ([, message]) => message === "No Tidarr download candidates after search",
+    )!;
+    assert.deepEqual(data, {
+      artistName: "Tidal Band",
+      albumName,
+      queries: ["Tidal Band Nothing Usable", "Nothing Usable"],
+      listed: 3,
+      dropped: { denied: 1, artist: 1, trackCount: 1, title: 0, lossy: 0, trackList: 0 },
+      closest: { artist: "Someone Else", album: albumName, tracks: 3 },
+    });
+  } finally {
+    info.mockRestore();
+    await server.close();
+  }
+});
+
+// Tidal credits "Shiv Kumar Sharma" where MusicBrainz says "Shivkumar Sharma", and Tidarr's list for the MusicBrainz spelling did not hold four such
+// albums, though Tidal had them.
+for (const [label, albumOnly, expected] of [
+  ["by the title alone", true, ["tidarr:951"]],
+  [
+    "by another spelling of the artist, when the title alone lists 20 other albums",
+    false,
+    ["tidarr:951"],
+  ],
+] as const) {
+  test(`a Tidarr album search that lists nothing finds the album ${label}, and takes only an exact title`, async () => {
+    const albumName = `The Inner Path ${albumOnly ? "A" : "B"}`;
+    const wanted = { id: "951", artist: "Fall Back Sharma", title: albumName, tracks: 5 };
+    const server = await fakeTidarr((query) => {
+      if (query === "Fallback Sharma Inner Path " + (albumOnly ? "A" : "B")) {
+        return [{ id: "961", artist: "Fallback Sharma", title: "Archive Series", tracks: 5 }];
+      }
+      if (albumOnly && query === `Inner Path A`)
+        return [
+          wanted,
+          // Another album that only holds the words, another artist's album of the title, and the artist's other album.
+          { id: "952", artist: "Fallback Sharma", title: "Inner Path Wisdom A", tracks: 5 },
+          { id: "953", artist: "Other Artist", title: albumName, tracks: 5 },
+        ];
+      if (!albumOnly && query === "fall back sharma Inner Path B") return [wanted];
+      return [{ id: "962", artist: "Someone", title: "Unrelated", tracks: 5 }];
+    });
+    try {
+      useTidarr(server.url);
+      const manifest = toReleaseManifest(
+        {
+          id: `inner-path-group-${albumOnly}`,
+          title: albumName,
+          artistId: "fallback-sharma",
+          artists: [
+            {
+              id: "fallback-sharma",
+              name: "Fallback Sharma",
+              aliases: ["Pandit Fallback Sharma", "Fall Back Sharma"],
+            },
+          ],
+        },
+        {
+          id: `inner-path-release-${albumOnly}`,
+          tracks: [1, 2, 3, 4, 5].map((n) => ({
+            title: `Track ${n}`,
+            recordingId: `inner-${n}`,
+            trackPosition: n,
+          })),
+        },
+      );
+      assert.ok(manifest);
+      const found = await tidarrSource.albums.search(
+        {
+          artist: "Fallback Sharma",
+          title: albumName,
+          releaseMbid: manifest.releaseMbid,
+          releaseGroupMbid: null,
+          tracks: manifest.tracks.map(({ title, trackNumber, discNumber, durationMs }) => ({
+            title,
+            trackNumber,
+            discNumber,
+            durationMs,
+          })),
+        },
+        { upgrade: null, track: null, denied: new Set(), release: manifest },
+      );
+      assert.deepEqual(
+        found.map(({ id }) => id),
+        expected,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+// 43 album downloads on one day held no such track, or held it at another length (live albums asked for from studio ones).
+test("a Tidarr track search skips an album whose track list lacks the track or has it at another length", async () => {
+  const albumName = "Studio Set";
+  const lists = {
+    "711": [
+      { title: "First", duration: 181 },
+      { title: "Second", duration: 200 },
+    ],
+    "722": [
+      { title: "Other One", duration: 180 },
+      { title: "Another", duration: 200 },
+    ],
+    "733": [
+      { title: "First", duration: 300 },
+      { title: "Second", duration: 200 },
+    ],
+    "755": [{ title: "First (Live)", duration: 180 }],
+  };
+  const server = await fakeTidarr(
+    ["711", "722", "733", "744", "755"].map((id) => ({
+      id,
+      artist: "Tidal Band",
+      title: albumName,
+      tracks: 2,
+    })),
+    // 444 cannot be read at all, so it is still tried.
+    { albumTracks: lists },
+  );
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-track-list",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result).sort(), ["711-hires_lossless", "744-hires_lossless"]);
+    assert.deepEqual([...new Set(server.trackLists)].sort(), ["711", "722", "733", "744", "755"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a Tidarr track search keeps a live album's own tracks, which Tidal titles with (Live)", async () => {
+  const albumName = "Live Set";
+  const server = await fakeTidarr(
+    [{ id: "766", artist: "Tidal Band", title: albumName, tracks: 2 }],
+    {
+      albumTracks: {
+        "766": [
+          { title: "First (Live)", duration: 181 },
+          { title: "Second (Live)", duration: 200 },
+        ],
+      },
+      trackAlbumTitle: albumName,
+    },
+  );
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-live-track-list",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), ["766-hires_lossless"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Tidarr tries a Dolby Atmos listing of an album after its stereo ones", async () => {
+  const albumName = "Remain in Light";
+  const server = await fakeTidarr([
+    { id: "900", artist: "Tidal Band", title: `${albumName} (Atmos Mix)`, tracks: 8 },
+    { id: "123", artist: "Tidal Band", title: `${albumName} [Remastered]`, tracks: 8 },
+    { id: "456", artist: "Tidal Band", title: `${albumName} [Remastered]`, tracks: 8 },
+  ]);
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: "Tidal Band", trackName: "First", albumName, durationMs: 180000 },
+      "tidarr-atmos",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), [
+      "123-hires_lossless",
+      "456-hires_lossless",
+      "900-hires_lossless",
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a Tidarr search that loses its connection is asked again before the album goes to another source", async () => {
+  const server = await fakeTidarr(
+    [{ id: "123", artist: "Tidal Band", title: "Album", tracks: 10 }],
+    {
+      dropSearches: 2,
+    },
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    const client = new TidarrClient({ enabled: true, url: server.url, apiKey: "tidarr-key" });
+    let settled = false;
+    const search = client.search("Tidal Band Album").finally(() => (settled = true));
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    assert.equal((await search)[0]?.guid, "123-hires_lossless");
+    assert.equal(server.searches.length, 3);
+
+    const refused = new TidarrClient({
+      enabled: true,
+      url: "http://127.0.0.1:9",
+      apiKey: "tidarr-key",
+    });
+    settled = false;
+    const failing = refused
+      .search("Tidal Band Album")
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+      .finally(() => (settled = true));
+    while (!settled) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    assert.ok(await failing, "a Tidarr that stays down still fails the search");
+  } finally {
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+test("a Tidarr album grab tries the release's own track count first, then the artist's other editions, and never another artist's album", async (t) => {
   const server = await fakeTidarr([
     { id: "123", artist: "Tidal Duo", title: "Album", tracks: 3 },
+    { id: "789", artist: "Cover Duo", title: "Tidal Duo's Album Recycled", tracks: 2 },
+    { id: "321", artist: "Tidal Duo", title: "Album", tracks: 9 },
     { id: "456", artist: "Tidal Duo", title: "Album", tracks: 2 },
   ]);
   try {
@@ -1176,7 +1729,7 @@ test("a Tidarr album grab skips albums whose track count differs from the releas
       albumGrab: true,
       releaseMbid: "tidarr-album-release",
     });
-    assert.deepEqual(guids(result), ["456-hires_lossless"]);
+    assert.deepEqual(guids(result), ["456-hires_lossless", "123-hires_lossless"]);
   } finally {
     await server.close();
   }

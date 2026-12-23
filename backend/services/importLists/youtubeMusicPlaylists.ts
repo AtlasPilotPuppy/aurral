@@ -181,6 +181,7 @@ type ParsedYoutubeTrack = {
   trackName: string;
   albumName: string | null;
   durationMs: number | null;
+  youtubeId: string;
 };
 
 const excludedYoutubeRow = (
@@ -228,7 +229,13 @@ const parseYoutubeRow = (
   }
   return {
     kind: "track",
-    track: { artistName, trackName, albumName, durationMs: normalizeDuration(row.duration) },
+    track: {
+      artistName,
+      trackName,
+      albumName,
+      durationMs: normalizeDuration(row.duration),
+      youtubeId: row.id,
+    },
   };
 };
 

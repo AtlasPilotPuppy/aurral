@@ -148,6 +148,7 @@ export interface DownloadJobsRow {
   active_attempt_id: string | null;
   cancelled_at: number | null;
   quality_upgrade_misses: number;
+  youtube_id: string | null;
 }
 
 export interface DownloadJobsRevisionRow {
@@ -597,6 +598,7 @@ export interface PlaylistTracksRow {
   added_by_user_id: number | null;
   smart_pending: number;
   added_at: number | null;
+  youtube_id: string | null;
 }
 
 export interface PlaylistsRow {

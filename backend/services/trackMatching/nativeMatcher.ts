@@ -1,5 +1,6 @@
 import { maximumWeightColumns } from "../maximumWeightColumns.ts";
 import { distance } from "fastest-levenshtein";
+import { withoutHonorifics } from "./artistHonorifics.ts";
 import {
   checkVariantCompatibility,
   compareVariantProfiles,
@@ -9,6 +10,7 @@ import {
   RELEASE_MIX_VARIANTS,
 } from "./semanticPolicy.ts";
 import { foldDiacritics, hasNonAscii, symbolText } from "../providers/metadataRanking.ts";
+import { mixedRenditions } from "./scriptRenditions.ts";
 import {
   discFolderNumber,
   dualScriptRenditions,
@@ -84,6 +86,7 @@ type RecordingRequest = {
   recordingMbid?: unknown;
   recording_mbid?: unknown;
   recordingMbidAliases?: NameList;
+  youtubeId?: string | null;
 };
 
 type RecordingCandidate = {
@@ -99,6 +102,7 @@ type RecordingCandidate = {
   recordingMbid?: unknown;
   recording_mbid?: unknown;
   isrcRecordingMbid?: unknown;
+  youtubeId?: string | null;
   durationMs?: unknown;
   duration_ms?: unknown;
   sizeBytes?: unknown;
@@ -244,6 +248,10 @@ function variants(title: string | null | undefined) {
 
 const BRACKETED_GUEST_CREDIT = /\s*[([]\s*(?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]/giu;
 
+// '(From "Film")' and "(From the Motion Picture ...)" say where a song appeared, not which song it is.
+const SOURCE_ATTRIBUTION =
+  /\s*[[(]\s*from\s+(?:["\u201C\u2018'][^\])]*|[^\])]*\b(?:soundtrack|motion picture)\b[^\])]*)[\])]|\s+[-\u2013\u2014]\s+from\s+["\u201C][^"\u201D]*["\u201D].*$/giu;
+
 function stripMatchTitleNoise(title: string | null | undefined) {
   const raw = String(title || "").trim();
   const withoutPromo = raw.replace(/[([]([^)\]]*)[)\]]/gu, (group: string, inner: string) =>
@@ -252,6 +260,7 @@ function stripMatchTitleNoise(title: string | null | undefined) {
   const base = withoutPromo.trim() ? withoutPromo : raw;
   return withoutFeaturedArtists(
     base
+      .replace(SOURCE_ATTRIBUTION, "")
       .replace(BRACKETED_GUEST_CREDIT, " ")
       .replace(
         /\s*[[(][^\])]*\b(?:live|remix|acoustic|instrumental|demo|edit|karaoke|cover|nightcore|mix|mono|stereo|remaster(?:ed)?|feat\.?|ft\.?|featuring|official audio|official video|visualizer|lyrics|album version|original version|bonus|hidden track)\b[^\])]*[\])]/giu,
@@ -288,8 +297,9 @@ function creditedArtists(credit: string | null | undefined) {
 
 function artistKey(name: string | null | undefined) {
   return (
-    normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, "") ||
-    symbolText(name)
+    withoutHonorifics(
+      normalizeMatchText(String(name || "").replace(/&/g, " and ")).replace(/^the (?=\S)/u, ""),
+    ) || symbolText(name)
   );
 }
 
@@ -310,7 +320,7 @@ function toArtistMatchKeys(raw: string | null | undefined): ArtistMatchKeys | nu
   if (!keys.length) return null;
   const mixed = isMixedScript(whole);
   const renditionKeys = mixed
-    ? dualScriptRenditions(whole)
+    ? mixedRenditions(whole)
         .map(artistKeys)
         .filter((entry) => entry.length > 0)
     : [];
@@ -401,7 +411,7 @@ function toPreparedTitleVariant(raw: string | null | undefined): PreparedTitleVa
   if (!key) return null;
   const mixed = isMixedScript(stripped);
   const renditions = mixed
-    ? dualScriptRenditions(stripped)
+    ? mixedRenditions(stripped)
         .map((part) => {
           const partCore = normalizeMatchText(part);
           const partKey = partCore || symbolText(part);
@@ -557,18 +567,37 @@ function evaluateRecordingDuration(
   return gap;
 }
 
+function recordingScore(params: {
+  title: number;
+  artist: number | null;
+  gap: number | null;
+  policy: MatchPolicy;
+  identified: boolean;
+}) {
+  const { title, artist, gap, policy, identified } = params;
+  return Math.min(
+    1,
+    title * 0.55 +
+      (artist ?? 0) * 0.2 +
+      (gap == null ? 0 : Math.max(0, 1 - gap / policy.maxDurationGapMs)) * 0.25 +
+      (identified ? 0.2 : 0),
+  );
+}
+
 function collectRecordingEvidence(params: {
   sameRecording: boolean;
   sameIsrc: boolean;
+  sameVideo: boolean;
   title: number;
   artist: number | null;
   gap: number | null;
   policy: MatchPolicy;
 }) {
-  const { sameRecording, sameIsrc, title, artist, gap, policy } = params;
+  const { sameRecording, sameIsrc, sameVideo, title, artist, gap, policy } = params;
   const evidence: string[] = [];
   if (sameRecording) evidence.push("recording-mbid");
   if (sameIsrc) evidence.push("isrc");
+  if (sameVideo) evidence.push("youtube-id");
   if (title >= policy.minTitleSimilarity) evidence.push("title");
   if (artist != null && artist >= policy.minArtistSimilarity) {
     evidence.push("artist");
@@ -576,14 +605,8 @@ function collectRecordingEvidence(params: {
   if (gap != null && gap <= policy.maxDurationGapMs) {
     evidence.push("duration");
   }
-  const score = Math.min(
-    1,
-    title * 0.55 +
-      (artist ?? 0) * 0.2 +
-      (gap == null ? 0 : Math.max(0, 1 - gap / policy.maxDurationGapMs)) * 0.25 +
-      (sameRecording || sameIsrc ? 0.2 : 0),
-  );
-  return { evidence, score };
+  const identified = sameRecording || sameIsrc || sameVideo;
+  return { evidence, score: recordingScore({ title, artist, gap, policy, identified }) };
 }
 
 function matchesScriptRendition(
@@ -684,6 +707,27 @@ function collectTitleAndVariantContradictions(
   }
 }
 
+// A pinned video is the recording, so what its title says (artist, version
+// wording such as "live") cannot contradict it. Identifiers and length still do.
+const VIDEO_BOUND_CONTRADICTIONS = new Set([
+  "recording-mbid",
+  "isrc-recording-mbid",
+  "duration",
+  "implausible-file",
+]);
+
+function standingContradictions(contradictions: string[], sameIsrc: boolean, sameVideo: boolean) {
+  if (sameVideo) {
+    return contradictions.filter((contradiction) => VIDEO_BOUND_CONTRADICTIONS.has(contradiction));
+  }
+  if (sameIsrc) {
+    return contradictions.filter(
+      (contradiction) => contradiction !== "title" && contradiction !== "artist",
+    );
+  }
+  return contradictions;
+}
+
 // `labels` remembers the names read for this request across the candidates
 // of one search or one listing.
 export function compareRecording(
@@ -712,15 +756,15 @@ export function compareRecording(
   }
   // The ISRC names the recording, so a different title or artist credit
   // cannot contradict it. Length still can, under the same window as a
-  // recording ID.
-  const effectiveContradictions = sameIsrc
-    ? contradictions.filter(
-        (contradiction) => contradiction !== "title" && contradiction !== "artist",
-      )
-    : contradictions;
+  // recording ID. So does a track imported from a YouTube video that is offered
+  // as that very video: the uploader and the title it was given can differ from
+  // the artist and title the track carries, and its length still must not.
+  const sameVideo = Boolean(request.youtubeId) && request.youtubeId === candidate.youtubeId;
+  const effectiveContradictions = standingContradictions(contradictions, sameIsrc, sameVideo);
   const { evidence, score } = collectRecordingEvidence({
     sameRecording,
     sameIsrc,
+    sameVideo,
     title,
     artist,
     gap,
@@ -918,13 +962,17 @@ function isRequestedTrackPosition(
   );
 }
 
+// An ISRC names its recording, and so does the video a track was imported from.
+const identifiesRecording = (result: ReturnType<typeof compareRecording>) =>
+  result.evidence.includes("isrc") || result.evidence.includes("youtube-id");
+
 function hasFilenameTitleContradiction(
   prepared: ReturnType<typeof prepareRecordingRequest>,
   observed: RecordingCandidate,
   result: ReturnType<typeof compareRecording>,
   policy: MatchPolicy,
 ) {
-  if (!observed.fileNameTitle || result.evidence.includes("isrc")) {
+  if (!observed.fileNameTitle || identifiesRecording(result)) {
     return false;
   }
   if (
@@ -954,7 +1002,7 @@ function classifyVerifiedRecordingDecision(params: {
 }) {
   const { request, observed, prepared, result, sameAlbum, policy } = params;
   if (result.contradictions.length) return "no_match";
-  if (result.evidence.includes("recording-mbid") || result.evidence.includes("isrc")) {
+  if (result.evidence.includes("recording-mbid") || identifiesRecording(result)) {
     return "matched";
   }
   if (!result.evidence.includes("title") || !result.evidence.includes("artist")) {
@@ -981,12 +1029,12 @@ export function verifyDownloadedRecording(
   );
   // compareRecording normalizes the request's recording IDs before recording
   // the ISRC evidence, so this check reuses that result.
-  const sameIsrc = result.evidence.includes("isrc");
+  const identified = identifiesRecording(result);
   // A file placed at another track keeps its place unless its ISRC names this
   // recording; the resolver only stamps codes that are unambiguous.
   if (
     sameAlbum &&
-    !sameIsrc &&
+    !identified &&
     isSiblingTrackPosition(request, observed.trackNumber, observed.discNumber)
   ) {
     result.contradictions.push("sibling-track-index");
@@ -999,7 +1047,7 @@ export function verifyDownloadedRecording(
   // resolved ISRC is its recording ID.
   if (
     !result.evidence.includes("recording-mbid") &&
-    !sameIsrc &&
+    !identified &&
     !result.evidence.includes("title") &&
     !result.contradictions.includes("title")
   ) {

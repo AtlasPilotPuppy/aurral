@@ -50,6 +50,7 @@ import {
 } from "./downloadCancellation.ts";
 import {
   clearRejectedSources,
+  forgetRejectedSource,
   getRejectedSourcesForTarget,
   recordRejectedSource,
   type RejectedSourceEntry,
@@ -727,6 +728,7 @@ class StoredDownloadJob {
   albumTrackCount: number | null;
   albumTrackTitles: string[];
   artistAliases: string[];
+  youtubeId: string | null;
   playlistId: string | null;
   playlistGeneration: number;
   playlistType: string;
@@ -785,6 +787,7 @@ class StoredDownloadJob {
     this.albumTrackCount = normalizePositiveInteger(row.album_track_count);
     this.albumTrackTitles = parseStringListJson(row.album_track_titles);
     this.artistAliases = parseStringListJson(row.artist_aliases);
+    this.youtubeId = textOrNull(row.youtube_id);
     this.playlistId = row.owner_id || row.owner_type;
     this.playlistGeneration = Number(row.playlist_generation);
     this.playlistType = row.owner_type || row.owner_id || "";
@@ -969,6 +972,9 @@ const deleteStmt = db.prepare(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`);
 const deleteJobRows = db.transaction((ids: string[]) => {
   for (const id of ids) deleteStmt.run(id);
 });
+const updateYoutubeIdStmt = db.prepare<[string | null, string]>(
+  `UPDATE ${JOBS_TABLE} SET youtube_id = ? WHERE id = ?`,
+);
 const updateStartedByPlaylistStmt = db.prepare<[string | null, string]>(
   `UPDATE ${JOBS_TABLE} SET started_by_playlist = ? WHERE id = ?`,
 );
@@ -1285,6 +1291,16 @@ export class DownloadTracker {
     if (this.slskdDispatched.has(id)) return true;
     const job = this.getJob(id);
     return !!job?.slskdBatchId || !!job?.slskdSearchId;
+  }
+
+  // The video the track was imported from. A rejection of that video from before it was known
+  // is dropped, since it was judged as a search result by a name that is not the playlist's.
+  setYoutubeId(id: string, youtubeId: string | null) {
+    const job = this.getJob(id);
+    if (!job || job.youtubeId === youtubeId) return false;
+    updateYoutubeIdStmt.run(youtubeId, id);
+    if (youtubeId) forgetRejectedSource(job, "ytdlp", youtubeId);
+    return true;
   }
 
   setStartedByPlaylist(id: string, playlistId: string | null) {
@@ -2034,6 +2050,7 @@ export class DownloadTracker {
       albumTrackCount: normalizePositiveInteger(track.albumTrackCount),
       albumTrackTitles: normalizeStringList(track.albumTrackTitles),
       artistAliases: normalizeStringList(track.artistAliases),
+      youtubeId: null,
       requestGroupId: trimOrNull(track.requestGroupId),
     };
   }
@@ -2093,6 +2110,7 @@ export class DownloadTracker {
     const id = randomUUID();
     const job = this._buildNewJobRecord(id, artistName, trackName, track, playlistType, options);
     this._insert(job);
+    if (track.youtubeId) this.setYoutubeId(id, track.youtubeId);
     if (job.status !== "pending") return id;
     emitPluginEvent("download.queued", {
       jobId: job.id,
