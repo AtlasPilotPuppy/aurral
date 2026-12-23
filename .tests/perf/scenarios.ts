@@ -252,6 +252,7 @@ export const scenarios: Scenario[] = [
     requests: () => ["/api/playlists/wanted"],
   },
   { name: "listening history", requests: () => ["/api/users/me/listening-history"] },
+  { name: "speakers settings", requests: () => ["/api/speakers"] },
   { name: "aurral.org account", requests: () => ["/api/hub-link"] },
   {
     name: "library settings",

@@ -52,6 +52,11 @@ export type ConnectTransferPayload = {
   autoplay: boolean;
 };
 
+export type ConnectHostedInfo = {
+  available: boolean;
+  unsupported: ConnectCommand["type"][];
+};
+
 export type ConnectDeviceSummary = {
   clientId: string;
   writerId: string;
@@ -63,6 +68,7 @@ export type ConnectDeviceSummary = {
   isPlaying: boolean;
   trackTitle: string | null;
   trackArtist: string | null;
+  hosted?: ConnectHostedInfo;
 };
 
 export type ConnectPlayerState = {

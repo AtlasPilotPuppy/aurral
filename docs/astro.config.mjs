@@ -176,6 +176,7 @@ export default defineConfig({
             { slug: "integrations/navidrome" },
             { slug: "integrations/plex" },
             { slug: "integrations/jellyfin" },
+            { slug: "integrations/home-assistant" },
             { slug: "integrations/listenbrainz" },
             { slug: "integrations/koito" },
             { slug: "integrations/metadata" },

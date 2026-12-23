@@ -20,6 +20,7 @@ import { queueEntryToSong, useSongMenu } from "./TrackActions";
 import type { FavoriteControl } from "./FavoriteButton";
 import { useTrackFavorites } from "../hooks/useTrackFavorites";
 import {
+  useAudioConnect,
   useAudioQueue,
   useAudioQueueActions,
   type AudioQueueValue,
@@ -408,6 +409,46 @@ function SaveQueueButton({ tracks }: { tracks: QueueTrack[] }) {
   );
 }
 
+function AutoplaySection({
+  entries,
+  enabled,
+  onToggle,
+  onReorder,
+}: {
+  entries: QueueEntry[];
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onReorder: (entryIds: string[]) => void;
+}) {
+  const headingId = useId();
+  const toggleId = useId();
+  return (
+    <section className="player-queue__section" aria-labelledby={headingId}>
+      <div className="player-queue__section-header player-queue__autoplay-row">
+        <h3 id={headingId} className="player-queue__heading">
+          <label className="player-queue__autoplay-label" htmlFor={toggleId}>
+            Autoplay
+          </label>
+        </h3>
+        <PillToggle
+          id={toggleId}
+          className="player-queue__autoplay-toggle"
+          checked={enabled}
+          onChange={(event) => onToggle(event.target.checked)}
+          aria-label="Autoplay similar music when the queue ends"
+        />
+      </div>
+      {entries.length > 0 ? (
+        <QueueList
+          entries={entries}
+          className="player-queue__list--autoplay"
+          onReorder={onReorder}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 function savableTracks({ currentTrack }: ReturnType<typeof useAudioQueue>, queued: QueueEntry[]) {
   return [
     ...(currentTrack && !isAutoplayEntry(currentTrack) ? [currentTrack] : []),
@@ -433,6 +474,34 @@ function PlayingFromSource({
   );
 }
 
+function UpNextActions({
+  savable,
+  canClear,
+  onClear,
+}: {
+  savable: QueueTrack[];
+  canClear: boolean;
+  onClear: () => void;
+}) {
+  const { hasPermission } = useAuth();
+  return (
+    <div className="player-queue__section-actions">
+      {savable.length > 0 && hasPermission("accessPlaylists") ? (
+        <SaveQueueButton tracks={savable} />
+      ) : null}
+      {canClear ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs player-queue__clear"
+          onClick={onClear}
+        >
+          Clear
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function UpNextQueue({
   className = "",
   showOrigin = false,
@@ -452,11 +521,9 @@ export function UpNextQueue({
     setAutoplayEnabled,
   } = audio;
   const { lounge, role } = useLounge();
-  const { hasPermission } = useAuth();
   const { addToast } = useToast();
+  const hosted = useAudioConnect().controlledDevice?.hosted !== undefined;
   const headingId = useId();
-  const autoplayHeadingId = useId();
-  const autoplayToggleId = useId();
   const queued = useMemo(() => upcoming.filter(({ track }) => !isAutoplayEntry(track)), [upcoming]);
   const autoplayed = useMemo(
     () => upcoming.filter(({ track }) => isAutoplayEntry(track)),
@@ -492,7 +559,9 @@ export function UpNextQueue({
   }
 
   return (
-    <div className={`player-queue__upcoming ${className}`.trim()}>
+    <div
+      className={`player-queue__upcoming${hosted ? " player-queue__upcoming--hosted" : ""} ${className}`.trim()}
+    >
       {lounge ? (
         <Suspense fallback={null}>
           <LoungeQueuePanelHeader />
@@ -506,20 +575,11 @@ export function UpNextQueue({
           <h3 id={headingId} className="player-queue__heading">
             Up next
           </h3>
-          <div className="player-queue__section-actions">
-            {savable.length > 0 && hasPermission("accessPlaylists") ? (
-              <SaveQueueButton tracks={savable} />
-            ) : null}
-            {queued.length > 0 ? (
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs player-queue__clear"
-                onClick={handleClear}
-              >
-                Clear
-              </button>
-            ) : null}
-          </div>
+          <UpNextActions
+            savable={savable}
+            canClear={queued.length > 0 && !hosted}
+            onClear={handleClear}
+          />
         </div>
         {queued.length === 0 ? (
           <p className="player-queue__empty">Use Play next or Add to queue in a track menu.</p>
@@ -527,29 +587,14 @@ export function UpNextQueue({
           <QueueList entries={queued} onReorder={reorderQueued} />
         )}
       </section>
-      <section className="player-queue__section" aria-labelledby={autoplayHeadingId}>
-        <div className="player-queue__section-header player-queue__autoplay-row">
-          <h3 id={autoplayHeadingId} className="player-queue__heading">
-            <label className="player-queue__autoplay-label" htmlFor={autoplayToggleId}>
-              Autoplay
-            </label>
-          </h3>
-          <PillToggle
-            id={autoplayToggleId}
-            className="player-queue__autoplay-toggle"
-            checked={autoplayEnabled}
-            onChange={(event) => setAutoplayEnabled(event.target.checked)}
-            aria-label="Autoplay similar music when the queue ends"
-          />
-        </div>
-        {autoplayed.length > 0 ? (
-          <QueueList
-            entries={autoplayed}
-            className="player-queue__list--autoplay"
-            onReorder={reorderAutoplayed}
-          />
-        ) : null}
-      </section>
+      {hosted ? null : (
+        <AutoplaySection
+          entries={autoplayed}
+          enabled={autoplayEnabled}
+          onToggle={setAutoplayEnabled}
+          onReorder={reorderAutoplayed}
+        />
+      )}
     </div>
   );
 }

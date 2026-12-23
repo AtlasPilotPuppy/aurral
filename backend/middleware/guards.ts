@@ -12,6 +12,7 @@ import {
   resolveRequestAuth,
   resolveTokenAuth,
 } from "../services/auth.ts";
+import { resolveSignedMediaUser } from "../services/speakers/signedUrl.ts";
 import { reauthRequiredPayload } from "../services/authMethods.ts";
 import { isBlockedForPluginUserAccess } from "../services/plugins/pluginUserTokens.ts";
 import { extractScopedBearerKey } from "../services/scopedKeys.ts";
@@ -212,7 +213,7 @@ const isTriageLogRequest = (method: string, path: string) =>
 const hasTriageBearer = (c: Context<AppEnv>) =>
   Boolean(extractScopedBearerKey("triage", c.req.header("authorization")));
 
-export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
+const authenticateCredentials = createMiddleware<AppEnv>(async (c, next) => {
   const { method, path } = c.req;
   if (!path.startsWith("/api") || isOpen(method, path)) return next();
   if (isTriageLogRequest(method, path) && hasTriageBearer(c)) return next();
@@ -227,6 +228,24 @@ export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
     : rejectUnauthenticated(c, sameSiteApi, crossSite, linkToken);
   if (blocked) return blocked;
   return next();
+});
+
+const acceptSignedMedia = (c: Context<AppEnv>) => {
+  const { method, path } = c.req;
+  const query = c.req.query();
+  const user =
+    (method === "GET" || method === "HEAD") && query.sig
+      ? resolveSignedMediaUser(path, query)
+      : null;
+  if (!user) return false;
+  c.set("user", user);
+  c.res.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+  return true;
+};
+
+export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
+  if (acceptSignedMedia(c)) return next();
+  return authenticateCredentials(c, next);
 });
 
 export const authenticateConnect = createMiddleware<AppEnv>(async (c, next) => {

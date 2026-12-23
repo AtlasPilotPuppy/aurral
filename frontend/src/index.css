@@ -13445,3 +13445,8 @@ button.section-show-all {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.player-queue__upcoming--hosted .player-queue__handle,
+.player-queue__upcoming--hosted .player-queue__remove {
+  display: none;
+}

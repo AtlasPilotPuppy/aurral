@@ -16,6 +16,8 @@ import { APP_VERSION } from "../config/constants.ts";
 import { logger } from "./logger.ts";
 import { bindLoungeTransport, loungeTransport } from "./loungeTransport.ts";
 import { createPlayerConnectRegistry, type PlayerConnectRegistry } from "./playerConnectService.ts";
+import { createSpeakerHost } from "./speakers/index.ts";
+import type { SpeakerHost } from "./speakers/speakerHost.ts";
 import { attachPluginPlaybackObserver } from "./plugins/pluginPlayback.ts";
 import {
   isCrossSite,
@@ -116,6 +118,7 @@ class WebSocketService extends EventEmitter {
   declare subscriptions: Map<string, unknown>;
   declare startTime: number;
   declare playerConnect: PlayerConnectRegistry;
+  declare speakers: SpeakerHost;
   declare heartbeatTimer: NodeJS.Timeout | null;
 
   constructor() {
@@ -127,6 +130,9 @@ class WebSocketService extends EventEmitter {
     this.startTime = Date.now();
     this.heartbeatTimer = null;
     this.playerConnect = createPlayerConnectRegistry((clientId, payload) =>
+      this.sendToClientChannel(clientId, PLAYER_CONNECT_CHANNEL, this.speakers.decorate(payload)),
+    );
+    this.speakers = createSpeakerHost(this.playerConnect, (clientId, payload) =>
       this.sendToClientChannel(clientId, PLAYER_CONNECT_CHANNEL, payload),
     );
     attachPluginPlaybackObserver(this.playerConnect);
@@ -294,7 +300,9 @@ class WebSocketService extends EventEmitter {
         PLAYER_CONNECT_CLIENT_MESSAGE_TYPES.has(parsed.type)
       ) {
         const userId = client.user?.id == null ? null : Number(client.user.id);
-        this.playerConnect.handleMessage(client.id, userId, parsed);
+        if (!this.speakers.handleMessage(client.id, userId, parsed)) {
+          this.playerConnect.handleMessage(client.id, userId, parsed);
+        }
         return;
       }
       this.dispatchStandardMessage(client, parsed);
