@@ -24,6 +24,7 @@ import {
   serializeConnectTrack,
   type LocalDeviceIdentity,
 } from "../utils/connectDevice.ts";
+import { planTransfer, runCommandPlan, type TransferPlan } from "../utils/connectChunking.ts";
 import {
   isWebSocketOpen,
   sendWebSocketMessage,
@@ -126,15 +127,6 @@ function captureLocalQueueGuard(
     queue: state.queue,
     playbackOrder: state.playbackOrder,
   };
-}
-
-function fitsTransferCommand(targetClientId: string, snapshot: ConnectTransferPayload): boolean {
-  return fitsConnectMessageBudget({
-    type: "player_command",
-    requestId: "size_check",
-    targetClientId,
-    command: { type: "transfer_in", snapshot },
-  });
 }
 
 function isLocalQueueUnchanged(before: LocalQueueGuard, current: QueueState): boolean {
@@ -752,6 +744,27 @@ export function usePlaybackConnect(adapter: LocalPlayerAdapter) {
     [sendCommand],
   );
 
+  const sendTransfer = useCallback(
+    async (target: { clientId: string; name: string }, plan: TransferPlan) => {
+      const outcome = await sendCommand(target.clientId, {
+        type: "transfer_in",
+        snapshot: plan.first,
+      });
+      if (!outcome.ok) return outcome;
+      const appended = await runCommandPlan(
+        (command) => sendCommand(target.clientId, command),
+        plan.rest.map((tracks) => ({ type: "add_to_queue" as const, tracks })),
+      );
+      if (!appended.ok) {
+        adapterRef.current.showError(
+          appended.error || `Couldn't move the whole queue to ${target.name}.`,
+        );
+      }
+      return outcome;
+    },
+    [sendCommand],
+  );
+
   const movePlaybackToDevice = useCallback(
     async (targetClientId: string) => {
       const target = devicesRef.current.find((entry) => entry.clientId === targetClientId);
@@ -766,17 +779,15 @@ export function usePlaybackConnect(adapter: LocalPlayerAdapter) {
           return true;
         }
 
-        if (!fitsTransferCommand(targetClientId, source.snapshot)) {
+        const plan = planTransfer(source.snapshot);
+        if (!plan) {
           adapterRef.current.showError("Queue is too large to move right now.");
           return false;
         }
 
         const localGuard = captureLocalQueueGuard(movingFromRemoteId, adapterRef.current.state);
         if (localGuard) adapterRef.current.pauseLocal();
-        const outcome = await sendCommand(targetClientId, {
-          type: "transfer_in",
-          snapshot: source.snapshot,
-        });
+        const outcome = await sendTransfer(target, plan);
         if (!outcome.ok) {
           adapterRef.current.showError(
             outcome.error || `Couldn't move playback to ${target.name}.`,
@@ -799,7 +810,7 @@ export function usePlaybackConnect(adapter: LocalPlayerAdapter) {
         setBusyTargetId(null);
       }
     },
-    [attachToDevice, clearVolumeThrottle, effectiveSelfClientId, resolveMoveSnapshot, sendCommand],
+    [attachToDevice, clearVolumeThrottle, effectiveSelfClientId, resolveMoveSnapshot, sendTransfer],
   );
 
   const pullPlaybackHere = useCallback(async () => {

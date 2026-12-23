@@ -1,6 +1,7 @@
 import {
   MAX_CONNECT_MESSAGE_BYTES,
   MAX_CONNECT_QUEUE_ENTRIES,
+  type ConnectCommand,
   type ConnectDeviceKind,
   type ConnectQueueSource,
   type ConnectRepeatMode,
@@ -238,6 +239,45 @@ export function deserializeConnectTrack(track: ConnectTrack): QueueEntry {
   };
 }
 
+export const CONNECT_QUEUE_LOOK_BEHIND = 20;
+
+export function windowPlaybackOrder<T>(
+  queue: T[],
+  playbackOrder: number[],
+  currentIndex: number,
+  limit: number,
+): { start: number; queue: T[]; playbackOrder: number[]; currentIndex: number } | null {
+  let start = 0;
+  let order = playbackOrder;
+  if (order.length > limit) {
+    const lookBehind = Math.min(CONNECT_QUEUE_LOOK_BEHIND, limit - 1);
+    start = Math.max(0, Math.min(currentIndex - lookBehind, order.length - limit));
+    order = order.slice(start, start + limit);
+  }
+
+  const kept = new Set(order);
+  const keptQueue: T[] = [];
+  const indexMap = new Map<number, number>();
+  for (let index = 0; index < queue.length; index += 1) {
+    if (!kept.has(index)) continue;
+    const entry = queue[index];
+    if (!entry) continue;
+    indexMap.set(index, keptQueue.length);
+    keptQueue.push(entry);
+  }
+
+  const mappedOrder = order
+    .map((queueIndex) => indexMap.get(queueIndex))
+    .filter((mapped): mapped is number => mapped !== undefined);
+  if (mappedOrder.length === 0) return null;
+  return {
+    start,
+    queue: keptQueue,
+    playbackOrder: mappedOrder,
+    currentIndex: Math.max(0, Math.min(currentIndex - start, mappedOrder.length - 1)),
+  };
+}
+
 export function buildTransferWindow(
   input: {
     queue: QueueEntry[];
@@ -253,37 +293,20 @@ export function buildTransferWindow(
 ): { payload: ConnectTransferPayload; windowStart: number } | null {
   if (input.currentIndex < 0 || input.queue.length === 0) return null;
   const windowLimit = Math.max(1, Math.min(maxEntries, MAX_CONNECT_QUEUE_ENTRIES));
-  let start = 0;
-  let order = input.playbackOrder;
-  if (order.length > windowLimit) {
-    const lookBehind = Math.min(20, windowLimit - 1);
-    start = Math.max(0, Math.min(input.currentIndex - lookBehind, order.length - windowLimit));
-    order = order.slice(start, start + windowLimit);
-  }
-
-  const kept = new Set(order);
-  const keptQueue: QueueEntry[] = [];
-  const indexMap = new Map<number, number>();
-  for (let index = 0; index < input.queue.length; index += 1) {
-    if (!kept.has(index)) continue;
-    const entry = input.queue[index];
-    if (!entry) continue;
-    indexMap.set(index, keptQueue.length);
-    keptQueue.push(entry);
-  }
-
-  const mappedOrder = order
-    .map((queueIndex) => indexMap.get(queueIndex))
-    .filter((mapped): mapped is number => mapped !== undefined);
-  const currentIndex = Math.max(0, Math.min(input.currentIndex - start, mappedOrder.length - 1));
-  if (mappedOrder.length === 0) return null;
+  const windowed = windowPlaybackOrder(
+    input.queue,
+    input.playbackOrder,
+    input.currentIndex,
+    windowLimit,
+  );
+  if (!windowed) return null;
 
   return {
-    windowStart: start,
+    windowStart: windowed.start,
     payload: {
-      queue: keptQueue.map(serializeConnectTrack),
-      playbackOrder: mappedOrder,
-      currentIndex,
+      queue: windowed.queue.map(serializeConnectTrack),
+      playbackOrder: windowed.playbackOrder,
+      currentIndex: windowed.currentIndex,
       position: Number.isFinite(input.position) && input.position > 0 ? input.position : 0,
       isShuffleEnabled: input.isShuffleEnabled,
       repeatMode: input.repeatMode,
@@ -321,6 +344,18 @@ export function fitsConnectMessageBudget(payload: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+const COMMAND_REQUEST_ID_PAD = "r".repeat(64);
+const COMMAND_CLIENT_ID_PAD = "c".repeat(128);
+
+export function fitsCommandBudget(command: ConnectCommand): boolean {
+  return fitsConnectMessageBudget({
+    type: "player_command",
+    requestId: COMMAND_REQUEST_ID_PAD,
+    targetClientId: COMMAND_CLIENT_ID_PAD,
+    command,
+  });
 }
 
 export function interpolatePosition(

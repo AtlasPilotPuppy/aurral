@@ -9,6 +9,7 @@ import {
   type RadioSeed,
 } from "../utils/audioQueue.ts";
 import { getAppRoutePath } from "../utils/basePath.ts";
+import { planTrackCommand, runCommandPlan, type TrackCommand } from "../utils/connectChunking.ts";
 import { serializeTrackInput } from "../utils/connectDevice.ts";
 import type {
   AudioQueueActionsValue,
@@ -356,6 +357,15 @@ export function useRoutedAudioValues(input: RoutingInput) {
     };
   }, [controlledId, isControllingRemote, localActions, remoteView, sendCommandTo]);
 
+  const sendTracks = useCallback(
+    async (command: TrackCommand, idle = false): Promise<ConnectCommandOutcome> => {
+      const plan = planTrackCommand(command, { idle });
+      if (!plan) return { ok: false, error: "Queue is too large to send" };
+      return runCommandPlan(sendRemoteCommand, plan);
+    },
+    [sendRemoteCommand],
+  );
+
   const playQueue = useCallback(
     (
       tracks: QueueTrackInput[],
@@ -368,7 +378,7 @@ export function useRoutedAudioValues(input: RoutingInput) {
       if (!isControllingRemote) return localActions.playQueue(tracks, options);
       const serialized = serializeTrackListForRemote(tracks);
       if (serialized.length === 0) return false;
-      void sendRemoteCommand({
+      void sendTracks({
         type: "play_queue",
         tracks: serialized,
         startTrackId: options.startTrackId ?? null,
@@ -379,7 +389,7 @@ export function useRoutedAudioValues(input: RoutingInput) {
       });
       return true;
     },
-    [isControllingRemote, localActions, sendRemoteCommand, showError],
+    [isControllingRemote, localActions, sendTracks, showError],
   );
 
   const playTrack = useCallback(
@@ -406,16 +416,19 @@ export function useRoutedAudioValues(input: RoutingInput) {
       const serialized = serializeTrackListForRemote(tracks);
       if (serialized.length === 0) return false as const;
       const started = !remoteView?.currentTrack;
-      void sendRemoteCommand({
-        type: "queue_next",
-        tracks: serialized,
-        source: serializeSourceForRemote(options?.source),
-      }).then((outcome) => {
+      void sendTracks(
+        {
+          type: "queue_next",
+          tracks: serialized,
+          source: serializeSourceForRemote(options?.source),
+        },
+        started,
+      ).then((outcome) => {
         if (!outcome.ok && outcome.error) showError(outcome.error);
       });
       return started ? ("started" as const) : ("queued" as const);
     },
-    [isControllingRemote, localActions, remoteView?.currentTrack, sendRemoteCommand, showError],
+    [isControllingRemote, localActions, remoteView?.currentTrack, sendTracks, showError],
   );
 
   const addToQueue = useCallback(
@@ -424,7 +437,7 @@ export function useRoutedAudioValues(input: RoutingInput) {
       const serialized = serializeTrackListForRemote(tracks);
       if (serialized.length === 0) return false as const;
       const started = !remoteView?.currentTrack;
-      void sendRemoteCommand({
+      void sendTracks({
         type: "add_to_queue",
         tracks: serialized,
         source: serializeSourceForRemote(options?.source),
@@ -433,7 +446,7 @@ export function useRoutedAudioValues(input: RoutingInput) {
       });
       return started ? ("started" as const) : ("queued" as const);
     },
-    [isControllingRemote, localActions, remoteView?.currentTrack, sendRemoteCommand, showError],
+    [isControllingRemote, localActions, remoteView?.currentTrack, sendTracks, showError],
   );
 
   const startRadio = useCallback(
