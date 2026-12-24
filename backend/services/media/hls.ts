@@ -9,6 +9,10 @@ export type Wait = (ms: number, signal: AbortSignal) => Promise<unknown>;
 
 const LIVE_EDGE_SEGMENTS = 3;
 const MAX_STALE_RELOADS = 10;
+// The station writes the playlist, so its size and its timing are bounded here.
+const MAX_PLAYLIST_BYTES = 256 * 1024;
+const MAX_PLAYLIST_LINES = 5000;
+const MAX_TARGET_SECONDS = 30;
 const UNSUPPORTED = /^#EXT-X-(?:KEY:(?!.*METHOD=NONE)|MAP|BYTERANGE)/m;
 
 const resolve = (value: string, base: string) => new URL(value, base).href;
@@ -21,19 +25,24 @@ const tagNumber = (text: string, tag: string, fallback: number) => {
 const uriLines = (lines: string[]) => lines.filter((line) => line && !line.startsWith("#"));
 
 function bestVariant(lines: string[]) {
-  const variants = lines.flatMap((line, index) => {
-    if (!line.startsWith("#EXT-X-STREAM-INF:")) return [];
-    const bandwidth = Number(/[:,]BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0);
-    const uri = uriLines(lines.slice(index + 1))[0];
-    return uri ? [{ bandwidth, uri }] : [];
-  });
-  return variants.sort((a, b) => b.bandwidth - a.bandwidth)[0]?.uri;
+  let best: { bandwidth: number; uri: string } | null = null;
+  let pending: number | null = null;
+  for (const line of lines) {
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      pending = Number(/[:,]BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0);
+    } else if (pending !== null && line && !line.startsWith("#")) {
+      if (!best || pending > best.bandwidth) best = { bandwidth: pending, uri: line };
+      pending = null;
+    }
+  }
+  return best?.uri;
 }
 
 function parsePlaylist(text: string, base: string) {
   if (!text.startsWith("#EXTM3U")) throw new Error("Not a playlist");
   if (UNSUPPORTED.test(text)) throw new Error("This HLS stream is encrypted or unsupported");
-  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  const lines = text.split(/\r?\n/, MAX_PLAYLIST_LINES + 1).map((line) => line.trim());
+  if (lines.length > MAX_PLAYLIST_LINES) throw new Error("The playlist is too long");
   const variant = bestVariant(lines);
   if (variant) return { variant: resolve(variant, base) };
   const first = tagNumber(text, "MEDIA-SEQUENCE", 0);
@@ -42,7 +51,8 @@ function parsePlaylist(text: string, base: string) {
       url: resolve(uri, base),
       sequence: first + index,
     })),
-    targetMs: tagNumber(text, "TARGETDURATION", 6) * 1000,
+    targetMs:
+      Math.min(Math.max(tagNumber(text, "TARGETDURATION", 6), 1), MAX_TARGET_SECONDS) * 1000,
     ended: lines.includes("#EXT-X-ENDLIST"),
   };
 }
@@ -51,6 +61,7 @@ async function loadMedia(url: string, fetchBytes: FetchBytes, signal: AbortSigna
   let current = url;
   let loaded = known ?? (await fetchBytes(current, signal));
   for (let depth = 0; depth < 3; depth += 1) {
+    if (loaded.body.length > MAX_PLAYLIST_BYTES) throw new Error("The playlist is too large");
     const parsed = parsePlaylist(loaded.body.toString("utf8"), loaded.url);
     if (!("variant" in parsed)) return { ...parsed, url: current };
     current = String(parsed.variant);
@@ -91,12 +102,16 @@ async function* followSegments(
   let stale = 0;
   while (!signal.aborted && stale < MAX_STALE_RELOADS) {
     const fresh = unplayed(media, next);
+    let heard = false;
     for (const segment of fresh) {
-      yield withoutId3((await fetchBytes(segment.url, signal)).body);
+      const audio = withoutId3((await fetchBytes(segment.url, signal)).body);
       next = segment.sequence + 1;
+      if (audio.length === 0) continue;
+      heard = true;
+      yield audio;
     }
     if (media.ended) return;
-    stale = fresh.length > 0 ? 0 : stale + 1;
+    stale = heard ? 0 : stale + 1;
     await wait(media.targetMs / 2, signal);
     media = await loadMedia(media.url, fetchBytes, signal);
   }

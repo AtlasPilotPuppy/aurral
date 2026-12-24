@@ -52,6 +52,8 @@ const MASTER = [
   "media.m3u8",
 ].join("\n");
 let liveReloads = 0;
+let emptyReloads = 0;
+const waits: number[] = [];
 const HLS: Record<string, () => string | Buffer> = {
   "/hls/master.m3u8": () => MASTER,
   "/hls/media.m3u8": () => playlist(7, ["a.aac", "b.aac"]),
@@ -60,6 +62,16 @@ const HLS: Record<string, () => string | Buffer> = {
   "/hls/locked.m3u8": () => playlist(1, ["a.aac"], '#EXT-X-KEY:METHOD=AES-128,URI="k"'),
   "/hls/private.m3u8": () => playlist(1, ["http://private.example/a.aac"]),
   "/hls/ts.m3u8": () => playlist(1, ["one.ts"]),
+  "/hls/huge.m3u8": () => playlist(1, ["a.aac"], `#EXT-X-ENDLIST\n#${"x".repeat(600_000)}`),
+  "/hls/many.m3u8": () =>
+    playlist(
+      1,
+      Array.from({ length: 6000 }, () => "a.aac"),
+    ),
+  "/hls/empty.m3u8": () => playlist(++emptyReloads, ["empty.aac"], ""),
+  "/hls/empty.aac": () => Buffer.alloc(0),
+  "/hls/slow.m3u8": () =>
+    playlist(1, ["a.aac"], "").replace("TARGETDURATION:1", "TARGETDURATION:999999999"),
   "/hls/a.aac": () => Buffer.concat([id3, frame("one;")]),
   "/hls/b.aac": () => Buffer.concat([id3, frame("two;")]),
   "/hls/c.aac": () => Buffer.concat([id3, frame("three;")]),
@@ -94,7 +106,10 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => station.listen(0, "127.0.0.1", resolve));
   port = (station.address() as AddressInfo).port;
-  transport.streamTransport.wait = async () => {};
+  transport.streamTransport.wait = async (ms: number) => {
+    waits.push(ms);
+    return undefined;
+  };
   transport.streamTransport.resolve = async (url: string) => {
     if (new URL(url).hostname !== "localhost") throw new Error("private address");
     return { url, addresses: [{ address: "127.0.0.1", family: 4 }] };
@@ -262,4 +277,22 @@ test("an encrypted playlist and a private segment address are refused", async ()
     const { body } = await add(path, path);
     assert.equal((await play(body.id)).status, 502, path);
   }
+});
+
+test("an oversized playlist is refused", async () => {
+  for (const path of ["/hls/huge.m3u8", "/hls/many.m3u8"]) {
+    const { body } = await add(path, path);
+    assert.equal((await play(body.id)).status, 502, path);
+  }
+});
+
+test("a station cannot set how often it is asked again, nor keep a silent stream open", async () => {
+  waits.length = 0;
+  const slow = await add("/hls/slow.m3u8", "Slow");
+  await play(slow.body.id);
+  assert.ok(waits.length > 0 && waits.every((ms) => ms <= 15_000), String(waits[0]));
+
+  const empty = await add("/hls/empty.m3u8", "Empty");
+  assert.equal((await play(empty.body.id)).status, 502);
+  assert.ok(emptyReloads < 20, String(emptyReloads));
 });
