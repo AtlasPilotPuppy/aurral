@@ -25,7 +25,9 @@ upstream's `.tests/perf/baseline.json` and re-add only our entries.
 
 ## Known limits (stations)
 
-- HLS stations are left out, and so are servers that answer `ICY 200 OK`.
+- HLS stations are joined into one audio stream on the server (`hls.ts`). Encrypted and fMP4
+  playlists are refused, and transport streams are expected to carry AAC.
+- Servers that answer `ICY 200 OK` do not play.
 - A station's address must be the stream itself, not a `.pls` or `.m3u` file.
 - A speaker's signed link lasts 12 hours, so a reconnect after that fails.
 - Subsonic apps get the station's own address and connect to it directly.

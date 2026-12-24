@@ -19,7 +19,6 @@ const directoryStation = v.object({
   countrycode: v.optional(text, ""),
   codec: v.optional(text, ""),
   bitrate: v.optional(v.fallback(v.number(), 0), 0),
-  hls: v.optional(v.fallback(v.number(), 0), 0),
 });
 const directoryResult = v.array(directoryStation);
 
@@ -113,7 +112,7 @@ export async function searchStations(userId: number, query: string) {
   });
   const playable = v
     .parse(directoryResult, response.data)
-    .filter((item) => item.name && !item.hls && isStreamUrl(item.url_resolved));
+    .filter((item) => item.name && isStreamUrl(item.url_resolved));
   const favorites = new Set(favoriteRows(userId).map((row) => row.id));
   return db.transaction(() =>
     playable.flatMap((item) => {

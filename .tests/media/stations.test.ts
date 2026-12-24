@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, test } from "vite-plus/test";
@@ -29,6 +30,45 @@ const [
   () => import("../../backend/services/speakers/signedUrl.ts"),
 );
 
+// Packed-audio HLS: each segment is an ID3 timestamp tag followed by ADTS frames.
+const id3 = Buffer.concat([
+  Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 3]),
+  Buffer.from("tag"),
+]);
+const frame = (text: string) => Buffer.concat([Buffer.from([0xff, 0xf1]), Buffer.from(text)]);
+const playlist = (sequence: number, segments: string[], extra = "#EXT-X-ENDLIST") =>
+  [
+    "#EXTM3U",
+    "#EXT-X-TARGETDURATION:1",
+    `#EXT-X-MEDIA-SEQUENCE:${sequence}`,
+    ...segments.flatMap((segment) => ["#EXTINF:1,", segment]),
+    extra,
+  ].join("\n");
+const MASTER = [
+  "#EXTM3U",
+  '#EXT-X-STREAM-INF:BANDWIDTH=32000,CODECS="mp4a.40.5"',
+  "missing.m3u8",
+  '#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS="mp4a.40.5"',
+  "media.m3u8",
+].join("\n");
+let liveReloads = 0;
+const HLS: Record<string, () => string | Buffer> = {
+  "/hls/master.m3u8": () => MASTER,
+  "/hls/media.m3u8": () => playlist(7, ["a.aac", "b.aac"]),
+  "/hls/live.m3u8": () =>
+    liveReloads++ === 0 ? playlist(1, ["a.aac", "b.aac"], "") : playlist(2, ["b.aac", "c.aac"]),
+  "/hls/locked.m3u8": () => playlist(1, ["a.aac"], '#EXT-X-KEY:METHOD=AES-128,URI="k"'),
+  "/hls/private.m3u8": () => playlist(1, ["http://private.example/a.aac"]),
+  "/hls/ts.m3u8": () => playlist(1, ["one.ts"]),
+  "/hls/a.aac": () => Buffer.concat([id3, frame("one;")]),
+  "/hls/b.aac": () => Buffer.concat([id3, frame("two;")]),
+  "/hls/c.aac": () => Buffer.concat([id3, frame("three;")]),
+  "/hls/one.ts": () =>
+    execFileSync("ffmpeg", [
+      ..."-v error -f lavfi -i sine=duration=1 -c:a aac -f mpegts pipe:1".split(" "),
+    ]),
+};
+
 let station: Server;
 let port = 0;
 let userId = 0;
@@ -39,7 +79,10 @@ beforeAll(async () => {
   userId = Number(userOps.createUser("listener", "hash", "user")?.id);
   otherId = Number(userOps.createUser("other", "hash", "user")?.id);
   station = createServer((req, res) => {
-    if (req.url === "/moved") {
+    const hls = HLS[req.url ?? ""];
+    if (hls) {
+      res.writeHead(200, { "content-type": "application/octet-stream" }).end(hls());
+    } else if (req.url === "/moved") {
       res.writeHead(302, { location: "http://private.example/secret" }).end();
     } else if (req.url === "/smuggled") {
       res.writeHead(200, { "content-type": "audio/mpeg, text/html" }).end("<script></script>");
@@ -51,6 +94,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => station.listen(0, "127.0.0.1", resolve));
   port = (station.address() as AddressInfo).port;
+  transport.streamTransport.wait = async () => {};
   transport.streamTransport.resolve = async (url: string) => {
     if (new URL(url).hostname !== "localhost") throw new Error("private address");
     return { url, addresses: [{ address: "127.0.0.1", family: 4 }] };
@@ -88,7 +132,7 @@ const play = async (stationId: number, method = "GET", as = userId) => {
     return {
       status: response.status,
       type: response.headers.get("content-type"),
-      text: await response.text(),
+      body: Buffer.from(await response.arrayBuffer()),
     };
   } finally {
     server.close();
@@ -118,7 +162,7 @@ test("an address that is not http is refused", async () => {
   assert.equal(response.status, 400);
 });
 
-test("search offers only stations the player can play and gives each a stream path", async (t) => {
+test("search offers only stations with an address and gives each a stream path", async (t) => {
   stubFetch(t, (url) => {
     assert.equal(url.searchParams.get("name"), "jazz");
     return json([
@@ -129,7 +173,10 @@ test("search offers only stations the player can play and gives each a stream pa
   });
   const response = await appFor(userId).request("/media/stations/search?q=jazz");
   const { stations } = await response.json();
-  assert.equal(stations.length, 1);
+  assert.deepEqual(
+    stations.map((item: { name: string }) => item.name),
+    ["Jazz One", "Jazz HLS"],
+  );
   assert.equal(stations[0].name, "Jazz One");
   assert.equal(stations[0].favorite, false);
   assert.match(stations[0].streamPath, /^\/media\/stream\/station\/\d+$/);
@@ -137,7 +184,11 @@ test("search offers only stations the player can play and gives each a stream pa
 
 test("the stream is relayed from the station", async () => {
   const { body } = await add("/live", "Test FM");
-  assert.deepEqual(await play(body.id), { status: 200, type: "audio/mpeg", text: "live-audio" });
+  const played = await play(body.id);
+  assert.deepEqual(
+    [played.status, played.type, played.body.toString()],
+    [200, "audio/mpeg", "live-audio"],
+  );
   assert.equal((await play(body.id, "HEAD")).status, 200);
 });
 
@@ -147,14 +198,14 @@ test("a redirect to a private address and a page that is not audio are refused",
   const page = await add("/page", "Page");
   const played = await play(page.body.id);
   assert.equal(played.status, 502);
-  assert.doesNotMatch(played.text, /script/);
+  assert.doesNotMatch(played.body.toString(), /script/);
 });
 
 test("a content type that also names a web page is refused", async () => {
   const { body } = await add("/smuggled", "Smuggled");
   const played = await play(body.id);
   assert.equal(played.status, 502);
-  assert.doesNotMatch(played.text, /script/);
+  assert.doesNotMatch(played.body.toString(), /script/);
 });
 
 test("a station one listener added is closed to every other listener", async () => {
@@ -181,4 +232,34 @@ test("Subsonic apps and speakers can use a favorite station", async () => {
     },
   ]);
   assert.equal(isSignablePath(`/api${body.streamPath}`), true);
+});
+
+const aacText = (body: Buffer) => body.toString("latin1").replaceAll("\u00ff\u00f1", "");
+
+test("an HLS station plays as one continuous audio stream", async () => {
+  const { body } = await add("/hls/master.m3u8", "Delhi");
+  const played = await play(body.id);
+  assert.equal(played.status, 200);
+  assert.equal(played.type, "audio/aac");
+  assert.equal(aacText(played.body), "one;two;");
+});
+
+test("a live HLS playlist is followed without repeating segments", async () => {
+  const { body } = await add("/hls/live.m3u8", "Live");
+  assert.equal(aacText((await play(body.id)).body), "one;two;three;");
+});
+
+test("HLS segments that are video transport streams are turned into audio", async () => {
+  const { body } = await add("/hls/ts.m3u8", "Chennai");
+  const played = await play(body.id);
+  assert.equal(played.type, "audio/aac");
+  assert.equal(played.body[0], 0xff);
+  assert.ok(played.body.length > 1000);
+});
+
+test("an encrypted playlist and a private segment address are refused", async () => {
+  for (const path of ["/hls/locked.m3u8", "/hls/private.m3u8"]) {
+    const { body } = await add(path, path);
+    assert.equal((await play(body.id)).status, 502, path);
+  }
 });
