@@ -1164,6 +1164,95 @@ for (const albumGrab of [false, true]) {
   });
 }
 
+test("Tidarr finds an album that Tidal abbreviates from Volume to Vol.", async () => {
+  // Tidal's search returns nothing for "Volume 2" when the album is listed as "Vol. 2".
+  const server = await fakeTidarr((query) =>
+    /volume/i.test(query || "")
+      ? []
+      : [{ id: "123", artist: "Tidal Strings", title: "Mountain Tracks, Vol. 2", tracks: 10 }],
+  );
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Tidal Strings",
+        trackName: "First",
+        albumName: "Mountain Tracks Volume 2",
+        durationMs: 180000,
+      },
+      "tidarr-volume",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), ["123-hires_lossless"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("release ranking leaves out posts of one helper file from a release", () => {
+  const ranked = rankUsenetReleases(
+    [
+      "Fragment Band - Town Songs [2001] FLAC",
+      "Fragment Band - Town Songs [2001] .sfv",
+      "Fragment Band - Town Songs [2001] .vol000+001",
+      "Fragment Band - Town Songs [2001] back.jpg",
+      "Fragment Band - Town Songs 01 of 10 .nfo",
+      '[002/111] - "Fragment Band - Town Songs.part001.rar" yEnc',
+    ].map((title) => ({ title, downloadUrl: "http://nzb", guid: title, protocol: "usenet" })),
+    { artistName: "Fragment Band", albumName: "Town Songs" },
+  );
+  assert.deepEqual(
+    ranked.filter((entry) => entry.releaseAdmissible).map((entry) => entry.raw.file),
+    ["Fragment Band - Town Songs [2001] FLAC"],
+  );
+});
+
+test("Tidarr takes a copy labelled live for an album the catalogue lists as live", async (t) => {
+  const server = await fakeTidarr([
+    { id: "123", artist: "Live Strings", title: "Mountain Sets (Live)", tracks: 1 },
+  ]);
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Live Strings",
+        trackName: "First",
+        trackNumber: 1,
+        albumName: "Mountain Sets",
+        albumMbid: "tidarr-live-album",
+        releaseMbid: "tidarr-live-release",
+        requestGroupId: "tidarr-live-album",
+        durationMs: 180000,
+      },
+      "library",
+    );
+    assert.ok(jobId != null);
+    await serveGroups(t, [
+      brainzmashGroup({
+        id: "tidarr-live-album",
+        title: "Mountain Sets",
+        artist: "Live Strings",
+        secondaryTypes: ["Live"],
+        releases: [{ id: "tidarr-live-release", tracks: [{ title: "First", durationMs: 180000 }] }],
+      }),
+    ]);
+    for (const albumGrab of [false, true]) {
+      const result = await searchUntilDone({
+        phase: "search",
+        source: "tidarr",
+        jobId,
+        ...(albumGrab && { albumGrab, releaseMbid: "tidarr-live-release" }),
+      });
+      assert.deepEqual(guids(result), ["123-hires_lossless"], `album grab: ${albumGrab}`);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
 test("Tidarr tries each album once, at its best allowed quality", async () => {
   const albumName = "I'm Still Here";
   const server = await fakeTidarr([

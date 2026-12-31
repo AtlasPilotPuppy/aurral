@@ -283,6 +283,11 @@ const searchQuality = (upgrade: Upgrade) => ({
   readName: (entry: { raw: { release: UsenetRelease } }) => entry.raw.release.title,
 });
 
+const withReleaseTypes = (
+  context: UsenetSearchContext,
+  release: ReleaseManifest | null,
+): UsenetSearchContext => ({ ...context, secondaryTypes: release?.secondaryTypes });
+
 async function startSearch(
   id: NzbSourceId,
   album: AlbumQuery,
@@ -290,12 +295,16 @@ async function startSearch(
 ): Promise<SearchState> {
   const tidarr = id === "tidarr";
   const albumGrab = !track;
-  const context: UsenetSearchContext = track ?? {
-    artistName: album.artist,
-    albumName: album.title,
-    albumTrackCount: album.tracks.length || null,
-    releaseTracks: album.tracks,
-  };
+  // A live album's releases say "(Live)"; only the release record says the album is live.
+  const context = withReleaseTypes(
+    track ?? {
+      artistName: album.artist,
+      albumName: album.title,
+      albumTrackCount: album.tracks.length || null,
+      releaseTracks: album.tracks,
+    },
+    release,
+  );
   const indexers = tidarr
     ? []
     : (await prowlarrClient.getEnabledUsenetIndexers().catch(() => [])).filter(

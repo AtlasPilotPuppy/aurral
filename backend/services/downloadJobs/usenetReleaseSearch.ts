@@ -96,6 +96,11 @@ function hasVideoOnlyTitle(title: string) {
   );
 }
 
+// Raw posts list every file of a release on its own. A checksum, repair,
+// picture, or single archive part never completes as music.
+const LONE_HELPER_FILE =
+  /(?:\.(?:sfv|nfo|par2|jpe?g|png|m3u8?|part\d+\.rar)|\.vol\d+\+\d+)(?:["'_\s]|yenc|[([]\d+[/_]\d+[)\]])*$/iu;
+
 function hasConflictingYear(title: string, expectedYear: string | null) {
   const expected = getYear(expectedYear);
   if (!expected) return false;
@@ -232,7 +237,8 @@ function titleWords(value: string) {
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()
     .split(" ")
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((word) => (word === "volume" ? "vol" : word));
 }
 
 // True when the phrase's words appear in a row in the release title. A
@@ -462,7 +468,11 @@ function scoreUsenetCandidate<Release extends UsenetRelease>(params: {
     indexer: release.indexer,
     guid: release.guid,
   };
-  const admissible = hasAudioCategory(release) && !hasVideoOnlyTitle(title) && matched.admissible;
+  const admissible =
+    hasAudioCategory(release) &&
+    !hasVideoOnlyTitle(title) &&
+    !LONE_HELPER_FILE.test(title) &&
+    matched.admissible;
   if (!admissible) return buildInadmissibleUsenetCandidate(raw, matched);
   const yearScore = expectedYear && normalizeText(title).includes(expectedYear) ? 5 : 0;
   const formatScore = scoreFormat(title);
@@ -612,7 +622,9 @@ export function buildUsenetSearchQueries(
     albumName: spellOutUmlauts(String(context.albumName || "")),
     trackName: spellOutUmlauts(String(context.trackName || "")),
   };
-  return [...new Set([...searchQueries(context, options), ...searchQueries(spelledOut, options)])];
+  const queries = [...searchQueries(context, options), ...searchQueries(spelledOut, options)];
+  // Tidal's search finds nothing for "Volume 2" when an album is listed as "Vol. 2".
+  return [...new Set(queries.flatMap((query) => [query, query.replace(/\bvolume\b/giu, "Vol")]))];
 }
 
 function resolveUsenetQueryTerms(context: UsenetSearchContext, albumGrab: boolean) {
