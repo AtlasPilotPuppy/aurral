@@ -49,6 +49,7 @@ type AlbumGrabPayload = Parameters<typeof recordAlbumGrabPhase>[0] & {
   downloadAttemptId?: string | null;
   albumResearch?: boolean;
   manualSelection?: boolean;
+  triedSources?: string[] | null;
   heldForReview?: HeldForReviewDraft | null;
   candidate?: AlbumGrabCandidate | null;
   candidates?: AlbumGrabCandidate[];
@@ -261,6 +262,8 @@ export async function fallbackAlbumGrabToTracks<Payload extends AlbumGrabPayload
     candidate: null,
     candidateIndex: 0,
     triedSources: [...leader.quickSearchedSources],
+    slskdAlbumSearched:
+      payload.source === "slskd" || Boolean(payload.triedSources?.includes("slskd")),
     sourceErrors: [],
     queueUuid: null,
     queueUuids: null,

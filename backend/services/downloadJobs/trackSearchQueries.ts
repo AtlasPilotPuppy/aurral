@@ -7,7 +7,7 @@
 
 import { getYear } from "../providers/metadataRanking.ts";
 import { getFileExtension, getPathParts } from "../trackMatching/candidateNormalizer.ts";
-import { coreAlbumTitle } from "../trackMatching/titleText.ts";
+import { coreAlbumTitle, hasNonLatinLetter } from "../trackMatching/titleText.ts";
 import { isVariousArtistsCredit } from "../../../lib/artistCredit.ts";
 
 export interface TrackSearchContext {
@@ -19,6 +19,8 @@ export interface TrackSearchContext {
   titleAliases?: string[] | null;
   compilation?: boolean;
   releaseYear?: string | number | null;
+  // Soulseek has already been asked for the album, so only the title is left.
+  albumSearched?: boolean;
 }
 
 export interface SoulseekSearchItem {
@@ -63,6 +65,19 @@ interface SearchTier {
 }
 
 type ResolvedSearchContext = ReturnType<typeof readTrackSearchContext>;
+
+// Few share a file under a title in another script, so a Latin title goes
+// first and the listed one is asked as an alternative.
+function searchedTitles(context: TrackSearchContext) {
+  const listed = String(context.trackName || "");
+  const aliases = context.titleAliases || [];
+  const latin = hasNonLatinLetter(listed)
+    ? aliases.find((alias) => !hasNonLatinLetter(alias))
+    : undefined;
+  return latin
+    ? { title: latin, aliases: [listed, ...aliases.filter((alias) => alias !== latin)] }
+    : { title: listed, aliases };
+}
 
 export function bypassBannedArtistTerm(name: string | null | undefined) {
   const trimmed = String(name || "").trim();
@@ -226,11 +241,10 @@ function readTrackSearchContext(context: TrackSearchContext) {
     .filter((alias) => !isVariousArtistsCredit(alias))
     .map(soulseekQueryText)
     .filter((alias) => alias && !sameWords(alias, artistName));
-  const trackVariants = uniqueQueries(
-    buildTrackQueryVariants(context.trackName).map(soulseekQueryText),
-  );
+  const titles = searchedTitles(context);
+  const trackVariants = uniqueQueries(buildTrackQueryVariants(titles.title).map(soulseekQueryText));
   const albumAliases = readAlbumAliases(context.albumAliases, albumName);
-  const titleAliases = readTitleAliases(context.titleAliases, trackVariants);
+  const titleAliases = readTitleAliases(titles.aliases, trackVariants);
   return {
     artistName,
     // A compilation track's job names the track's own artist as an alias.
@@ -369,12 +383,20 @@ export function buildAlbumSearchTiers(context: TrackSearchContext) {
 
 // A track search asks for the artist and album, then the artist and title.
 // The album title alone matches the most unrelated folders, so it is last.
+const TITLE_TIERS = new Set([
+  "primary_track",
+  "alternate_track",
+  "wildcard_track",
+  "alias_track",
+  "album_track",
+]);
+
 export function buildTrackSearchTiers(context: TrackSearchContext) {
   const ctx = readTrackSearchContext(context);
   const [track, ...trackVariants] = ctx.trackVariants;
   const strippedTrack = stripVersionSuffix(track);
   const wildcardArtist = bypassBannedArtistTerm(ctx.trackArtist);
-  return orderTiers([
+  const tiers = [
     { name: "base_album", queries: [artistAlbumQuery(ctx)] },
     {
       name: "primary_track",
@@ -408,7 +430,10 @@ export function buildTrackSearchTiers(context: TrackSearchContext) {
       queries: [ctx.albumName && track ? joinSearchParts(ctx.albumName, track) : ""],
     },
     { name: "album_only", queries: albumAloneQueries(ctx) },
-  ]);
+  ];
+  const titleTiers = tiers.filter((tier) => TITLE_TIERS.has(tier.name));
+  const titlesOnly = context.albumSearched && titleTiers.some((tier) => tier.queries.some(Boolean));
+  return orderTiers(titlesOnly ? titleTiers : tiers);
 }
 
 export function collectBypassQueries(tiers: SearchTier[]) {

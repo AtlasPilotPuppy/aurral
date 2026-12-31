@@ -2162,3 +2162,26 @@ test("the activity queue says whether a track is waiting for a source or searchi
   assert.equal(labels.get(fetching), "Downloading");
   assert.equal(labels.get(follower), "Downloading");
 });
+
+test("an album search that asked Soulseek says so to the track searches after it", async () => {
+  const jobId = createTrackedJob(
+    trackerModule.downloadTracker,
+    { artistName: "Artist", trackName: "Song", albumName: "Record" },
+    "library",
+  );
+  assert.ok(jobId);
+  const { fallbackAlbumGrabToTracks } = await import("../../backend/services/albumGrab.ts");
+
+  const next = await fallbackAlbumGrabToTracks(
+    {
+      jobId,
+      phase: "search",
+      source: "qbittorrent",
+      albumGrab: true,
+      triedSources: ["tidarr", "slskd"],
+    },
+    "No matching album",
+  );
+
+  assert.equal(next && Reflect.get(next, "slskdAlbumSearched"), true);
+});

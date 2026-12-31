@@ -289,3 +289,24 @@ test("deemix search queries fall back to artist aliases and title-only for non-L
     'track:"Дембельская"',
   ]);
 });
+
+test("a track in another script is searched under its Latin title first", () => {
+  const queries = buildTrackSearchTiers({
+    artistName: "Talat Mahmood",
+    trackName: "मेरी यादमें",
+    titleAliases: ["Meri Yaad Mein"],
+  }).flatMap((tier) => tier.queries);
+
+  assert.equal(queries[0], "Talat Mahmood Meri Yaad Mein");
+});
+
+test("a track whose album Soulseek already searched is asked for by its title only", () => {
+  const queries = buildTrackSearchTiers({
+    artistName: "Artist",
+    albumName: "Record",
+    trackName: "Song",
+    albumSearched: true,
+  }).flatMap((tier) => tier.queries);
+
+  assert.deepEqual(queries, ["Artist Song", "*rtist Song", "Record Song"]);
+});

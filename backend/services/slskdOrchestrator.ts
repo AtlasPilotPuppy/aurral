@@ -120,6 +120,7 @@ type SlskdPayload = PipelineStep & {
   albumFilenames?: Record<string, string> | null;
   searchQueries?: string[] | null;
   searchQueryIndex?: number;
+  slskdAlbumSearched?: boolean;
   searchIds?: string[];
   searchId?: string | null;
   activeSearch?: { id: string; query: string; startedAt: number; queued?: boolean } | null;
@@ -1374,7 +1375,10 @@ async function prepareSlskdSearchContext(payload: SlskdPayload, job: SlskdJob) {
   const albumJobs = payload.albumGrab === true ? albumGrabJobs(payload) : null;
   const tiers = albumJobs
     ? buildAlbumSearchTiers({ ...resolvedTrack, compilation: release?.compilation === true })
-    : buildTrackSearchTiers(resolvedTrack);
+    : buildTrackSearchTiers({
+        ...resolvedTrack,
+        albumSearched: payload.slskdAlbumSearched === true,
+      });
   const queries = payload.searchQueries || tiers.flatMap((tier) => tier.queries);
   const currentTier = payload.upgradeForJobId
     ? downloadTracker.getJob(payload.upgradeForJobId)?.qualityTier

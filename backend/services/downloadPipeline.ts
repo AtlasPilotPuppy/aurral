@@ -82,6 +82,7 @@ export type PipelinePayload = PipelineStep &
     | SourcePayload
   ) & {
     exhaustedSources?: string[];
+    slskdAlbumSearched?: boolean;
     sourceErrors?: SourceError[];
     releaseWaits?: number | null;
     upgradeWaits?: number;
