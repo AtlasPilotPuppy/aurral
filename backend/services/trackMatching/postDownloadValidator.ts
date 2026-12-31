@@ -63,6 +63,7 @@ type ValidationRequest = NonNullable<Parameters<typeof buildTrackRequest>[0]> & 
 };
 
 type ValidationOptions = {
+  lastResort?: boolean;
   parseFile?: typeof parseFile;
   parsed?: IAudioMetadata;
   strict?: boolean;
@@ -814,6 +815,7 @@ export async function validateDownloadedTrackFile({
     upgradeForJobId: trackRequest.upgradeForJobId || null,
     manualReplacementSearch: trackRequest.manualReplacementSearch,
     manualSelection,
+    lastResort: options.lastResort === true,
   });
   if (!quality.valid) {
     return {

@@ -112,10 +112,32 @@ export const isSourceContractStep = (
 ): payload is Extract<PipelinePayload, { source: SourcePayload["source"] }> =>
   isSourceContractId(payload.source);
 
+export type HeldBackCopy = { source: DownloadSource["id"]; candidate: SourceCandidate };
+
+const isLastResort = (candidate: SourceCandidate | null | undefined) =>
+  v.is(trackResult, candidate?.raw) && candidate.raw.lastResort === true;
+
+// Copies a source marks as a last resort wait here while the other sources
+// are searched. An upgrade never settles for one.
+function setAsideLastResorts(
+  payload: SourcePayload,
+  source: DownloadSource,
+  found: SourceCandidate[],
+) {
+  const held = payload.upgrade ? [] : found.filter(isLastResort);
+  const [best] = held;
+  const before = (payload.heldBack ?? []).filter((entry) => entry.source !== source.id);
+  return {
+    ready: found.filter((candidate) => !isLastResort(candidate)),
+    heldBack: best ? [...before, { source: source.id, candidate: best }] : before,
+  };
+}
+
 export type SourcePayload = PipelineStep & {
   source: DownloadSource["id"];
   candidates?: SourceCandidate[];
   candidate?: SourceCandidate | null;
+  heldBack?: HeldBackCopy[];
   downloadedPath?: string | null;
   pendingId?: string | null;
   importedFiles?: string[] | null;
@@ -352,7 +374,17 @@ async function handleSearch(
     results: results.filter((result) => !denied.has(result.id)),
     request: resolvedTrack,
   });
-  const candidates = usableEvaluationEntries(evaluation).map(toPipelineCandidate);
+  const { ready: candidates, heldBack } = setAsideLastResorts(
+    payload,
+    source,
+    usableEvaluationEntries(evaluation).map(toPipelineCandidate),
+  );
+  if (candidates.length === 0 && heldBack.some((entry) => entry.source === source.id))
+    return helpers.failOrTryNextSource(
+      { ...payload, heldBack },
+      job,
+      "Only a lower-quality copy, kept in case no source has a better one",
+    );
   if (candidates.length === 0)
     return helpers.failOrTryNextSource(
       payload,
@@ -1395,6 +1427,7 @@ function validateSourceDownloadFile(
     options: {
       strict: candidate?.evaluation?.decision !== "accept",
       manualSelection: payload.manualSelection === true,
+      lastResort: isLastResort(candidate),
       isrcRecordingMbid: payload.isrcRecordingMbid ?? null,
     },
   });

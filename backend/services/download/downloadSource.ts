@@ -15,6 +15,9 @@ export const trackResult = v.object({
   durationMs: v.nullish(v.pipe(v.number(), v.minValue(0))),
   format: v.nullish(v.pipe(v.string(), v.maxLength(20))),
   bitrate: v.nullish(v.pipe(v.number(), v.minValue(0))),
+  // A copy worse than the quality profile takes, like a lossy-only release.
+  // Aurral sets it aside and downloads it when no source has a better one.
+  lastResort: v.optional(v.boolean()),
   data: v.optional(v.unknown()),
 });
 export const searchResults = v.pipe(v.array(trackResult), v.maxLength(MAX_RESULTS));

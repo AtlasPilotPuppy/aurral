@@ -356,6 +356,24 @@ function summarizeSourceErrors(
   return summary || message;
 }
 
+// Starts the next copy a source marked as a last resort, once every source
+// has had its turn.
+function takeHeldBackCopy(payload: PipelinePayload, message: string): PipelinePayload | null {
+  const [held, ...heldBack] = ("heldBack" in payload && payload.heldBack) || [];
+  if (!held) return null;
+  const failed = payload.source || "slskd";
+  return {
+    ...payload,
+    ...sourceSearchReset(),
+    phase: "download",
+    source: held.source,
+    candidates: [held.candidate],
+    heldBack,
+    triedSources: [...new Set([...(payload.triedSources ?? []), failed])],
+    sourceErrors: [...(payload.sourceErrors ?? []), { source: failed, message }],
+  };
+}
+
 async function failOrTryNextSource(
   payload: PipelinePayload,
   sourceJob: { id: string },
@@ -383,6 +401,14 @@ async function failOrTryNextSource(
   }
   if (payload.quickSearch === true) return searchByReleaseAfterQuickSearch(payload, job, message);
   if (await parkHeldForReview(payload, job)) return null;
+  const heldBack = takeHeldBackCopy(payload, message);
+  if (heldBack) {
+    logger.info("downloads", "No source has a better copy; taking the one kept aside", {
+      jobId: job.id,
+      source: heldBack.source,
+    });
+    return heldBack;
+  }
   await failJob(job, summarizeSourceErrors(payload, message));
   return null;
 }

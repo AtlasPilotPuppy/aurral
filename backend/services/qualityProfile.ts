@@ -152,10 +152,16 @@ export function validateParsedQuality(
     upgradeForJobId?: string | null;
     manualReplacementSearch?: boolean;
     manualSelection?: boolean;
+    lastResort?: boolean;
   } = {},
 ) {
   const profile = getQualityProfile();
   const quality = classifyAudioQuality(parsed, filePath);
+  // A last-resort copy is taken only when nothing better exists, so the
+  // profile's floor does not apply to it. It never replaces a file.
+  if (options.lastResort && !options.upgradeForJobId) {
+    return { valid: true, quality, reason: null };
+  }
   const enabled = quality.tier !== null && profile.enabled.includes(quality.tier);
   if (!quality.tier || (!enabled && !options.manualSelection)) {
     return {

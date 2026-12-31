@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -122,13 +123,14 @@ async function installSource(
   settings: Record<string, unknown>,
   downloadSource: Record<string, unknown> = {},
   code = SOURCE,
+  { id = "tapes", priority = 5 } = {},
 ) {
-  const folder = path.join(pluginsDir(), "tapes");
+  const folder = path.join(pluginsDir(), id);
   await mkdir(folder, { recursive: true });
   await writeFile(
     path.join(folder, "manifest.json"),
     JSON.stringify({
-      id: "tapes",
+      id,
       name: "Tapes",
       version: "1.0.0",
       api: 1,
@@ -144,7 +146,7 @@ async function installSource(
   );
   await writeFile(path.join(folder, "index.js"), code);
   await refreshInstalledPlugins();
-  updatePlugin("tapes", { enabled: true, priority: 5, settings });
+  updatePlugin(id, { enabled: true, priority, settings });
 }
 
 async function runSteps(jobId: string, until: string, start: Partial<Payload> = {}) {
@@ -828,4 +830,78 @@ test("an album plugin result titled after the release group matches even when th
     payload?.candidates?.map((candidate) => candidate.raw.id),
     ["cross-group"],
   );
+});
+
+const LAST_RESORT_SOURCE = `export default { downloadSource: {
+  search: ({ track }) => [{ id: "lossy", title: track.title, artist: track.artist, album: track.album, durationMs: 1000, format: "mp3", lastResort: true }],
+  download: async ({ settings, directory }) => {
+    const { copyFile } = await import("node:fs/promises");
+    await copyFile(settings.fixture, directory + "/lossy.mp3");
+    return { path: "lossy.mp3" };
+  },
+} };`;
+
+async function runPipeline(jobId: string) {
+  let payload: Payload | null = { jobId, phase: "search", source: "plugin:tapes" };
+  const steps: string[] = [];
+  while (payload && steps.length < 12) {
+    steps.push(`${payload.source} ${payload.phase}`);
+    const next: unknown = await processPipelinePayload(payload);
+    payload = next && typeof next === "object" && "phase" in next ? (next as Payload) : null;
+  }
+  return steps;
+}
+
+async function installLastResortCase(trackName: string) {
+  const lossy = path.join(fixtureDir, "lossy.mp3");
+  execFileSync("ffmpeg", [
+    ...["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"],
+    ...["-c:a", "libmp3lame", "-b:a", "64k"],
+    ...["-metadata", `title=${trackName}`, "-metadata", "artist=Glass Coast"],
+    lossy,
+  ]);
+  await installSource({ fixture: lossy }, {}, LAST_RESORT_SOURCE);
+  return createTrackedJob(
+    downloadTracker,
+    {
+      artistName: "Glass Coast",
+      trackName,
+      albumName: "Lowlands",
+      durationMs: 1000,
+    },
+    "plugin-source",
+  );
+}
+
+test("a copy a source marks as a last resort is taken only when no source has a better one", async () => {
+  const fixture = await writeFlacFixture(
+    path.join(fixtureDir, "better.flac"),
+    { title: "Night Drive", artist: "Glass Coast", album: "Lowlands" },
+    { seconds: 1 },
+  );
+  const jobId = await installLastResortCase("Night Drive");
+  await installSource({ fixture }, {}, SOURCE, { id: "reels", priority: 6 });
+
+  assert.deepEqual(await runPipeline(jobId), [
+    "plugin:tapes search",
+    "plugin:reels search",
+    "plugin:reels download",
+    "plugin:reels finalize",
+  ]);
+  const job = trackedJob(downloadTracker, jobId);
+  assert.equal(job.status, "done");
+  assert.equal(job.downloadSource, "plugin:reels");
+});
+
+test("a last-resort copy fills a track no other source finds, even below the quality floor", async () => {
+  const jobId = await installLastResortCase("Harbor Lights");
+
+  assert.deepEqual(await runPipeline(jobId), [
+    "plugin:tapes search",
+    "plugin:tapes download",
+    "plugin:tapes finalize",
+  ]);
+  const job = trackedJob(downloadTracker, jobId);
+  assert.equal(job.status, "done", String(job.error));
+  assert.match(String(job.finalPath), /\.mp3$/);
 });
