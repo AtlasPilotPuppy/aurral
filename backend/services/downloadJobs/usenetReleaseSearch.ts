@@ -6,6 +6,7 @@
 // trackMatching engine: downloaded files are assigned to expected tracks
 // with native one-to-one assignment and validated per file.
 
+import { withoutHonorifics } from "../trackMatching/artistHonorifics.ts";
 import path from "path";
 import {
   foldDiacritics,
@@ -230,6 +231,14 @@ function matchSpelledOutUmlauts(names: string) {
     title.replace(RELEASE_WORD, (word) => requested.get(spellingKey(word)) ?? word);
 }
 
+// Releases abbreviate some words. "Pt" before a number is "Part", not the
+// honorific in "Pt. Jasraj".
+function spelledOneWay(word: string, index: number, words: string[]) {
+  if (word === "volume") return "vol";
+  if (word === "pt" && !/^(?:\d+|[ivx]+)$/u.test(words[index + 1] ?? "")) return "pandit";
+  return word;
+}
+
 function titleWords(value: string) {
   return foldDiacritics(String(value || ""))
     .toLowerCase()
@@ -238,7 +247,7 @@ function titleWords(value: string) {
     .trim()
     .split(" ")
     .filter(Boolean)
-    .map((word) => (word === "volume" ? "vol" : word));
+    .map(spelledOneWay);
 }
 
 // True when the phrase's words appear in a row in the release title. A
@@ -306,7 +315,11 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
   )
     .map((name) => normalize(String(name || "").trim()))
     .filter(Boolean)
-    .flatMap((name) => [name, name.replace(/^the\s+/iu, "")]);
+    .flatMap((name) => [
+      name,
+      name.replace(/^the\s+/iu, ""),
+      withoutHonorifics(titleWords(name).join(" ")),
+    ]);
   const albumName = normalize(readComparableAlbumName(context));
   const trackName = normalize(String(context.trackName || "").trim());
   const versionRequest = { albumName, artists, secondaryTypes: context.secondaryTypes };

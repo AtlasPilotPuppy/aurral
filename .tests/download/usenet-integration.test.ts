@@ -1253,6 +1253,54 @@ test("Tidarr takes a copy labelled live for an album the catalogue lists as live
   }
 });
 
+test("Tidarr takes an album that writes the title Pandit as Pt.", async () => {
+  const server = await fakeTidarr([
+    { id: "123", artist: "Pt. Ravindra", title: "The Genius of Pandit Ravindra", tracks: 10 },
+  ]);
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Pandit Ravindra",
+        trackName: "First",
+        albumName: "The Genius of Pt. Ravindra",
+        durationMs: 180000,
+      },
+      "tidarr-pandit",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), ["123-hires_lossless"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Tidarr takes an album credited without the artist's honorific", async () => {
+  const server = await fakeTidarr([
+    { id: "123", artist: "Mahendra", title: "Evening Ragas", tracks: 10 },
+  ]);
+  try {
+    useTidarr(server.url);
+    const jobId = createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Ustad Mahendra",
+        trackName: "First",
+        albumName: "Evening Ragas",
+        durationMs: 180000,
+      },
+      "tidarr-ustad",
+    );
+    assert.ok(jobId != null);
+    const result = await searchUntilDone({ phase: "search", source: "tidarr", jobId });
+    assert.deepEqual(guids(result), ["123-hires_lossless"]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("Tidarr tries each album once, at its best allowed quality", async () => {
   const albumName = "I'm Still Here";
   const server = await fakeTidarr([
