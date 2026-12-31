@@ -33,6 +33,7 @@ import {
   RELEASE_WAIT_SECONDS,
   resolveReleaseManifest,
 } from "./releaseResolver.ts";
+import { RecordingNameUnavailableError } from "./recordingNames.ts";
 import {
   getDownloadSourceNotConfiguredMessage,
   isDownloadSourceEnabled,
@@ -85,6 +86,8 @@ export type PipelinePayload = PipelineStep &
     slskdAlbumSearched?: boolean;
     sourceErrors?: SourceError[];
     releaseWaits?: number | null;
+    recordingWaits?: number | null;
+    heldForName?: boolean | null;
     upgradeWaits?: number;
     busySince?: number | null;
     delaySeconds?: number;
@@ -799,6 +802,7 @@ function normalizeActivePipelinePayload(payload: PipelinePayload): PipelinePaylo
   let next =
     payload.phase === "waiting" ? { ...payload, phase: "search", delaySeconds: 0 } : payload;
   if (next.busySince) next = { ...next, delaySeconds: 0 };
+  if (next.heldForName) next = { ...next, heldForName: null };
   return next;
 }
 
@@ -835,7 +839,29 @@ async function processSourcePayload(payload: PipelinePayload): Promise<PipelineP
   if (!activePayload.source) return assignInitialPipelineSource(activePayload, currentJob);
   const releaseCheck = await resolveAlbumGrabReleaseStep(activePayload, currentJob);
   if (releaseCheck.done) return releaseCheck.result;
-  return dispatchAssignedPipelineSource(releaseCheck.payload);
+  return dispatchWhenNamed(releaseCheck.payload);
+}
+
+// A track whose name cannot be looked up yet waits rather than being searched
+// under a name its sources do not know, and leaves its search slot to others.
+async function dispatchWhenNamed(payload: PipelinePayload): Promise<PipelinePayload | null> {
+  try {
+    return await dispatchAssignedPipelineSource(payload);
+  } catch (error) {
+    if (!(error instanceof RecordingNameUnavailableError)) throw error;
+    const waits = Number(payload.recordingWaits) || 0;
+    const job = downloadTracker.getJob(payload.jobId);
+    if (waits === 0)
+      logger.warn("downloads", "Waiting for MusicBrainz to name a track", { jobId: payload.jobId });
+    if (job) recordTrackJobWaiting(job, `${error.message}. Aurral continues by itself.`);
+    return {
+      ...payload,
+      phase: "waiting",
+      recordingWaits: waits + 1,
+      heldForName: true,
+      delaySeconds: RELEASE_WAIT_SECONDS,
+    };
+  }
 }
 
 export async function continuePipeline(payload: PipelinePayload | null | undefined) {

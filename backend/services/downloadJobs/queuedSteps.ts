@@ -9,6 +9,7 @@ const stepSchema = v.looseObject({
   phase: v.optional(v.string()),
   source: v.nullish(v.string()),
   searchIds: v.nullish(v.array(v.unknown())),
+  heldForName: v.nullish(v.boolean()),
   triedSources: v.nullish(v.array(v.string())),
   albumGroupJobIds: v.nullish(v.array(v.string())),
 });
@@ -60,6 +61,7 @@ function stageOf(
 ) {
   if (step.phase === "finalize") return "Moving";
   if (step.phase !== "search" && step.phase !== "waiting") return null;
+  if (step.heldForName) return "Waiting for MusicBrainz";
   const label = sourceLabel(step.source, plugins);
   // A slskd search is running once it has an id; the others search in the step.
   const searching =

@@ -2135,6 +2135,8 @@ test("the activity queue says whether a track is waiting for a source or searchi
     tracker.setDownloading(jobId);
     return jobId;
   };
+  const held = add("Held");
+  enqueuePipeline({ jobId: held, phase: "waiting", source: "slskd", heldForName: true });
   const [waiting, searching, fetching, follower] = [
     add("Waiting"),
     add("Searching"),
@@ -2157,6 +2159,7 @@ test("the activity queue says whether a track is waiting for a source or searchi
     ]),
   );
 
+  assert.equal(labels.get(held), "Waiting for MusicBrainz");
   assert.equal(labels.get(waiting), "Waiting for Soulseek");
   assert.equal(labels.get(searching), "Searching Soulseek");
   assert.equal(labels.get(fetching), "Downloading");

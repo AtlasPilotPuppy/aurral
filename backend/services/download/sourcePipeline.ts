@@ -40,7 +40,7 @@ import { getQualityProfile } from "../qualityProfile.ts";
 import { isAudioFile } from "../downloadJobs/usenetReleaseSearch.ts";
 import { attemptRelease } from "../releaseResolver.ts";
 import { type ReleaseManifest, withListedTitles } from "../releaseManifest.ts";
-import { withRecordingName } from "../recordingNames.ts";
+import { mayWaitForRecordingName, withRecordingName } from "../recordingNames.ts";
 import {
   buildNextCandidatePayload,
   finalizePipelineJobSuccess,
@@ -223,7 +223,9 @@ export const resolveTrack = (
 // and the judge compares.
 async function resolveAttemptTrack(payload: SourcePayload, job: DownloadJob) {
   const release = await attemptRelease(payload, job);
-  return withRecordingName(withListedTitles(resolveTrack(payload, job), job, release));
+  return withRecordingName(withListedTitles(resolveTrack(payload, job), job, release), {
+    holdWhenBusy: mayWaitForRecordingName(payload),
+  });
 }
 
 function trackQueryIds(track: ResolvedTrack) {

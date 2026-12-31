@@ -2,14 +2,16 @@ import { audioMetadata } from "./fixtures.ts";
 import type { IAudioMetadata } from "music-metadata";
 import type { DownloadTrackInput } from "../../backend/services/downloadJobs/downloadTracker.ts";
 import type { ReleaseManifest } from "../../backend/services/releaseManifest.ts";
-import { afterAll, test, type TestContext } from "vite-plus/test";
+import { afterAll, describe, test, type TestContext } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { HttpError } from "../../lib/http.ts";
 import { cleanupIsolatedState, setupIsolatedBackend } from "../helpers/backendTestHarness.ts";
 import { serveGroups } from "../helpers/releaseFixture.ts";
+import { useFakeClock } from "../helpers/fakeClock.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
 
 import {
@@ -43,6 +45,8 @@ const [
   { assignDownloadedAlbumFiles },
   { processSourcePipelinePayload, trackQuery },
   { downloadTracker },
+  { processPipelinePayload },
+  { dbOps },
 ] = await setupIsolatedBackend(
   "release-manifest",
   () => import("../../backend/services/releaseManifest.ts"),
@@ -56,6 +60,8 @@ const [
   () => import("../../backend/services/albumReleaseAssignment.ts"),
   () => import("../../backend/services/download/sourcePipeline.ts"),
   () => import("../../backend/services/downloadJobs/downloadTracker.ts"),
+  () => import("../../backend/services/downloadPipeline.ts"),
+  () => import("../../backend/db/helpers/index.ts"),
 );
 
 afterAll(async () => {
@@ -1512,6 +1518,8 @@ const solo = (suffix: string, recordingId: string) => ({
   ],
 });
 
+const busyResponse = { status: 503, statusText: "Busy", headers: {}, data: null };
+
 // Searches one plugin for the track of a single-edition group, answering the
 // MusicBrainz recording lookup with `recording`, or failing it with none.
 async function searchSolo(
@@ -1519,8 +1527,16 @@ async function searchSolo(
   group: ReturnType<typeof solo>,
   recordingId: string,
   recording: { title: string; length: number } | null,
+  busyAnswers = 0,
+  savedName?: { title: string; length: number },
 ) {
   const served = await serveGroups(t, [group]);
+  if (savedName)
+    await dbOps.setMetadataResponseAsync(`recording-name:${recordingId}`, {
+      value: savedName,
+      freshUntil: Date.now() + 60_000,
+      staleUntil: Date.now() + 60_000,
+    });
   const metadata = served.getMockImplementation();
   assert.ok(metadata);
   const lookups: string[] = [];
@@ -1528,6 +1544,8 @@ async function searchSolo(
     const { hostname, pathname } = new URL(url);
     if (hostname !== "musicbrainz.org") return metadata(url, ...rest);
     lookups.push(pathname);
+    if (lookups.length <= busyAnswers)
+      throw new HttpError("busy", { method: "GET", url }, { response: busyResponse });
     if (!recording) throw Object.assign(new Error("not found"), { response: { status: 404 } });
     return { status: 200, statusText: "OK", headers: {}, data: { id: recordingId, ...recording } };
   });
@@ -1587,4 +1605,56 @@ test("a recording MusicBrainz cannot answer for is searched as it was", async (t
   assert.equal(asked?.title, "इंद्रायणी कांठीं");
   assert.equal(asked?.titleAliases, undefined);
   assert.deepEqual(lookups, ["/ws/2/recording/unknown"]);
+});
+
+test("a recording name saved earlier is used without asking MusicBrainz", async (t) => {
+  const { asked, lookups } = await searchSolo(t, solo("33", "saved"), "saved", null, 0, {
+    title: "Indrayani Kathi",
+    length: 394000,
+  });
+
+  assert.deepEqual(asked?.titleAliases, ["Indrayani Kathi"]);
+  assert.deepEqual(lookups, []);
+});
+
+describe("while MusicBrainz is busy", () => {
+  useFakeClock();
+  const named = { title: "Indrayani Kathi", length: 394000 };
+
+  test("the recording is asked for again, and its name is saved", async (t) => {
+    const { asked } = await searchSolo(t, solo("34", "retried"), "retried", named, 4);
+
+    assert.deepEqual(asked?.titleAliases, ["Indrayani Kathi"]);
+    const saved = await dbOps.getMetadataResponseAsync("recording-name:retried");
+    assert.deepEqual(saved?.value, named);
+  });
+
+  test("a track waits for its name instead of being searched without it", async (t) => {
+    const before = dbOps.getSettings();
+    t.onTestFinished(() => dbOps.updateSettings(before));
+    dbOps.updateSettings({
+      ...before,
+      integrations: {
+        slskd: { enabled: true, url: "http://127.0.0.1:9", apiKey: "key", priority: 1 },
+      },
+    });
+    const served = await serveGroups(t, []);
+    served.mockImplementation(async (url) => {
+      throw new HttpError("busy", { method: "GET", url }, { response: busyResponse });
+    });
+    const jobId = downloadTracker.addJob(
+      { artistName: "Bhimsen Joshi", trackName: "इंद्रायणी कांठीं", trackMbid: "held" },
+      "held",
+    );
+    assert.ok(jobId);
+    downloadTracker.setDownloading(jobId);
+
+    const next = await processPipelinePayload({ phase: "search", source: "slskd", jobId });
+
+    assert.equal(next?.phase, "waiting");
+    assert.equal(next?.source, "slskd");
+    assert.equal(next?.delaySeconds, 60);
+    assert.equal(next && Reflect.get(next, "recordingWaits"), 1);
+    assert.equal(next && Reflect.get(next, "heldForName"), true);
+  });
 });
