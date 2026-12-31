@@ -41,6 +41,8 @@ const [
   { validateDownloadedTrackFile, selectVerifiedDownloadedFile },
   { judgeRelease },
   { assignDownloadedAlbumFiles },
+  { processSourcePipelinePayload, trackQuery },
+  { downloadTracker },
 ] = await setupIsolatedBackend(
   "release-manifest",
   () => import("../../backend/services/releaseManifest.ts"),
@@ -52,6 +54,8 @@ const [
   () => import("../../backend/services/trackMatching/postDownloadValidator.ts"),
   () => import("../../backend/services/trackMatching/releaseJudge.ts"),
   () => import("../../backend/services/albumReleaseAssignment.ts"),
+  () => import("../../backend/services/download/sourcePipeline.ts"),
+  () => import("../../backend/services/downloadJobs/downloadTracker.ts"),
 );
 
 afterAll(async () => {
@@ -1404,4 +1408,91 @@ test("pseudo-release manifests search and match official track and album titles"
     ],
   });
   assert.equal(judged.kind, "exact");
+});
+
+const HINDI = "a1a1a1a1-0000-4000-8000-000000000021";
+const hindiListing = (title: string, recordingId: string, position: number, durationMs = 0) => ({
+  id: `${title}-track`,
+  title,
+  recordingId,
+  trackPosition: position,
+  mediumNumber: 1,
+  ...(durationMs && { durationMs }),
+});
+const hindiGroup = {
+  id: HINDI,
+  title: "Madhosh",
+  artistId: "talat",
+  artists: [{ id: "talat", name: "Talat Mahmood" }],
+  releases: [
+    {
+      id: "shellac",
+      title: "मधोश",
+      status: "Official",
+      tracks: [hindiListing("मेरी यादमें तुम न आंसु बहाना", "meri-yaad", 1)],
+    },
+    {
+      id: "soundtrack",
+      title: "Madhosh",
+      status: "Official",
+      tracks: [
+        hindiListing("Dil Dhak Dhak", "dil-dhak", 1, 243000),
+        hindiListing("Meri Yaad Mein Tum Na Ansoo Bahana", "meri-yaad", 2, 181640),
+      ],
+    },
+  ],
+};
+
+test("a track in another script takes its recording's title and length from another edition", () => {
+  const manifest = toReleaseManifest(hindiGroup, hindiGroup.releases[0]);
+
+  assert.deepEqual(manifest?.tracks[0]?.titleAliases, ["Meri Yaad Mein Tum Na Ansoo Bahana"]);
+  assert.equal(manifest?.tracks[0]?.durationMs, 181640);
+});
+
+test("a source is asked for a track under its other titles, and its answer is accepted", async (t) => {
+  await serveGroups(t, [hindiGroup]);
+  const jobId = downloadTracker.addJob(
+    {
+      artistName: "Talat Mahmood",
+      trackName: "मेरी यादमें तुम न आंसु बहाना",
+      albumMbid: HINDI,
+      releaseMbid: "shellac",
+      trackMbid: "meri-yaad",
+    },
+    "other-titles",
+  );
+  assert.ok(jobId);
+  const asked: unknown[] = [];
+
+  const next = await processSourcePipelinePayload(
+    { phase: "search", source: "plugin:titles", jobId },
+    {
+      id: "plugin:titles",
+      staging: "titles",
+      tracks: {
+        search: async (wanted) => {
+          asked.push(trackQuery(wanted));
+          return [
+            {
+              id: "found",
+              title: "Meri Yaad Mein Tum Na Ansoo Bahana",
+              artist: "Talat Mahmood",
+              durationMs: 181000,
+            },
+          ];
+        },
+        download: async () => assert.fail("only searching"),
+      },
+    },
+    { failOrTryNextSource: async (_payload, _job, reason) => assert.fail(reason) },
+  );
+
+  assert.partialDeepStrictEqual(asked[0], {
+    title: "मेरी यादमें तुम न आंसु बहाना",
+    titleAliases: ["Meri Yaad Mein Tum Na Ansoo Bahana"],
+    durationMs: 181640,
+  });
+  assert.ok(next && "candidates" in next);
+  assert.equal(next.candidates?.length, 1);
 });

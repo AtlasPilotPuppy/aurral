@@ -1,3 +1,4 @@
+import { hasNonLatinLetter } from "./trackMatching/titleText.ts";
 import type {
   NormalizedAlbum,
   NormalizedArtist,
@@ -291,6 +292,42 @@ function officialPseudoAliases(
 // a metadata album and one of its releases, or a release record that uses
 // Aurral's own track field names, and refuses any tracklist that is not
 // complete and ordered.
+// An edition in another script often lists neither a length nor the name
+// services use for a recording. The album's other editions have both.
+function latinListings(group: ManifestGroupInput) {
+  const found = new Map<string, { titles: string[]; lengths: number[] }>();
+  const releases = (group.releases || []).filter(isOfficialRelease);
+  for (const track of releases.flatMap((entry) => entry.tracks || [])) {
+    const title = text(track.title);
+    if (!title || hasNonLatinLetter(title)) continue;
+    for (const recording of unique([
+      track.recordingId,
+      track.recordingMbid,
+      ...(track.oldRecordingIds || []),
+      ...(track.recordingMbidAliases || []),
+    ]).map(id)) {
+      const listing = found.get(recording) || { titles: [], lengths: [] };
+      listing.titles.push(title);
+      const length = positive(track.durationMs);
+      if (length) listing.lengths.push(length);
+      found.set(recording, listing);
+    }
+  }
+  return found;
+}
+
+function borrowedListing(listings: ReturnType<typeof latinListings>, track: ParsedTrack) {
+  const found = hasNonLatinLetter(track.title)
+    ? [track.recordingMbid, ...track.recordingMbidAliases].flatMap(
+        (recording) => listings.get(id(recording)) ?? [],
+      )
+    : [];
+  return {
+    titles: found.flatMap((listing) => listing.titles),
+    durationMs: median(found.flatMap((listing) => listing.lengths)),
+  };
+}
+
 export function toReleaseManifest(
   group: ManifestGroupInput,
   release: ManifestReleaseInput | null | undefined,
@@ -303,10 +340,15 @@ export function toReleaseManifest(
   // A release keeps the lengths it lists, since a rip of it matches those.
   // A length it lacks is the median of its pressings' lengths.
   const lengths = pressingLengths(group.releases || [], release, aliases);
-  const tracks = listed.map((track, index) => ({
-    ...track,
-    durationMs: track.durationMs ?? median(lengths[index] ?? []),
-  }));
+  const listings = latinListings(group);
+  const tracks = listed.map((track, index) => {
+    const borrowed = borrowedListing(listings, track);
+    return {
+      ...track,
+      borrowedTitles: borrowed.titles,
+      durationMs: track.durationMs ?? median(lengths[index] ?? []) ?? borrowed.durationMs,
+    };
+  });
   const otherLengths = lengths.map((found, index) => [
     ...new Set(found.filter((length) => length !== tracks[index]?.durationMs)),
   ]);
@@ -329,11 +371,12 @@ export function toReleaseManifest(
     secondaryTypes: unique(group.secondaryTypes || []),
     tracks: tracks.map((track, index) => {
       const trackKey = normalizeMatchText(track.title);
-      const titleAliases = unique(
-        [track.recordingMbid, ...track.recordingMbidAliases]
+      const titleAliases = unique([
+        ...[track.recordingMbid, ...track.recordingMbidAliases]
           .map(id)
           .flatMap((recording) => trackTitlesByRecording.get(recording) || []),
-      ).filter((alias) => normalizeMatchText(alias) !== trackKey);
+        ...track.borrowedTitles,
+      ]).filter((alias) => normalizeMatchText(alias) !== trackKey);
       return {
         title: track.title,
         ...(titleAliases.length && { titleAliases }),
@@ -501,4 +544,20 @@ export function attemptTrackRequest(
   payloadTrack: DownloadTrackFields = {},
 ) {
   return (release && trackRequestFor(job, release)) || buildResolvedJobTrack(job, payloadTrack);
+}
+
+// The job's request with the names and length its release knows the track by,
+// for a title no source lists. Any other request is left as it is.
+export function withListedTitles<Request extends { durationMs: number | null }>(
+  request: Request,
+  job: ManifestJobInput,
+  release: ReleaseManifest | null | undefined,
+): Request & { titleAliases?: string[] } {
+  const listed = release && trackRequestFor(job, release);
+  if (!listed?.titleAliases.length) return request;
+  return {
+    ...request,
+    titleAliases: listed.titleAliases,
+    durationMs: request.durationMs ?? listed.durationMs,
+  };
 }

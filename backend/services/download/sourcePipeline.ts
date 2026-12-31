@@ -39,7 +39,7 @@ import { selectPartialAlbumFolder, selectSoulseekAlbumFolder } from "../albumRel
 import { getQualityProfile } from "../qualityProfile.ts";
 import { isAudioFile } from "../downloadJobs/usenetReleaseSearch.ts";
 import { attemptRelease } from "../releaseResolver.ts";
-import type { ReleaseManifest } from "../releaseManifest.ts";
+import { type ReleaseManifest, withListedTitles } from "../releaseManifest.ts";
 import {
   buildNextCandidatePayload,
   finalizePipelineJobSuccess,
@@ -218,6 +218,13 @@ export const resolveTrack = (
   upgradeForJobId: payload.upgradeForJobId || null,
 });
 
+// The track with the names its release knows it by, which a source searches
+// and the judge compares.
+async function resolveAttemptTrack(payload: SourcePayload, job: DownloadJob) {
+  const release = await attemptRelease(payload, job);
+  return withListedTitles(resolveTrack(payload, job), job, release);
+}
+
 function trackQueryIds(track: ResolvedTrack) {
   return {
     artistMbid: track.artistMbid ?? null,
@@ -227,10 +234,11 @@ function trackQueryIds(track: ResolvedTrack) {
   };
 }
 
-export function trackQuery(track: ResolvedTrack) {
+export function trackQuery(track: ResolvedTrack & { titleAliases?: string[] }) {
   return {
     artist: trackSearchArtist(track) || track.artistName || null,
     title: track.trackName ?? null,
+    ...(track.titleAliases?.length && { titleAliases: track.titleAliases }),
     album: track.albumName ?? null,
     durationMs: track.durationMs ?? null,
     ...trackQueryIds(track),
@@ -326,7 +334,7 @@ async function handleAlbumSearch(
   try {
     results = await albums.search(albumOf(release, job), {
       upgrade: searchUpgrade(payload),
-      track: fromAlbum(payload, source) ? resolveTrack(payload, job) : null,
+      track: fromAlbum(payload, source) ? await resolveAttemptTrack(payload, job) : null,
       denied: new Set([...denied].map((key) => key.replace(/^album:/, ""))),
       release,
     });
@@ -352,7 +360,7 @@ async function handleSearch(
   const job = downloadTracker.getJob(payload.jobId);
   if (!job || job.status === "failed" || job.status === "done") return null;
   startSearch(job, source);
-  const resolvedTrack = resolveTrack(payload, job);
+  const resolvedTrack = await resolveAttemptTrack(payload, job);
   const denied = new Set(
     (job.deniedRemoteSources ?? [])
       .filter((entry) => Array.isArray(entry) && entry[0] === source.id)
@@ -461,7 +469,7 @@ async function albumTrackDownloaded(
   job: DownloadJob,
 ) {
   const found = await selectVerifiedDownloadedFile({
-    request: resolveTrack(payload, job),
+    request: await resolveAttemptTrack(payload, job),
     filePaths: await downloadedFiles(payload, source),
     source: source.id,
     options: {
@@ -525,7 +533,9 @@ async function matchRequestedListingFiles(
   const unmatchedTitles: string[] = [];
   for (const target of jobs) {
     const request =
-      target.id === payload.jobId ? resolveTrack(payload, target) : buildResolvedTrack(target);
+      target.id === payload.jobId
+        ? await resolveAttemptTrack(payload, target)
+        : buildResolvedTrack(target);
     const evaluation = await buildSourceCandidates({ source: "soulseek", results, request });
     const file = usableEvaluationEntries(evaluation)[0]?.candidate.raw.file;
     if (typeof file === "string") matched.add(file);
@@ -723,7 +733,7 @@ async function keepSingleTrackFiles(
   const evaluation = await buildSourceCandidates({
     source: "soulseek",
     results,
-    request: resolveTrack(payload, job),
+    request: await resolveAttemptTrack(payload, job),
   });
   const file = usableEvaluationEntries(evaluation)[0]?.candidate.raw.file;
   await files.keep({ id, paths: typeof file === "string" && alone ? [file] : allPaths });
@@ -1442,7 +1452,7 @@ async function handleFinalize(
   if (!job || job.status === "failed" || job.status === "done") return null;
   const directory = stagingDir(source, job.id);
   const candidate = getPayloadCandidate(payload) ?? null;
-  const resolvedTrack = resolveTrack(payload, job);
+  const resolvedTrack = await resolveAttemptTrack(payload, job);
   const filePath = String(payload.downloadedPath || "").trim();
   if (!filePath) {
     await discardSourceWork(payload, source);

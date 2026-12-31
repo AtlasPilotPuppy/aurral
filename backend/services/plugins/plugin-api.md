@@ -520,6 +520,7 @@ export default {
 ```
 
 - `search({ track, upgrade, input? })`: return up to 50 `TrackResult` objects (1-minute timeout). Put download metadata in `data`.
+- **Other titles**: `track.titleAliases`, when set, lists other official names for the same recording, such as the English title of a track whose `title` is in another script. Aurral accepts a result under any of them.
 - `download({ result, directory })`: write one audio file inside `directory` and return `{ path }` (30-minute timeout), or return `{ pending: "<id>" }` for asynchronous clients.
 - **Manual Search input**: set `downloadSource.input: { label, placeholder? }` to collect optional text in Manual Search (`input` is omitted during automatic searches).
 - **Albums**: set `downloadSource.albums: true` and export `searchAlbum` and `downloadAlbum`. Add `"tracks": false` for album-only sources.
