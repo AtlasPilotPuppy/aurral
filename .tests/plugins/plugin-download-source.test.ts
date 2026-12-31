@@ -28,7 +28,7 @@ const [
   { pluginsDir },
   { stopAllPlugins },
   { refreshInstalledPlugins, updatePlugin, listPlugins },
-  { getEnabledDownloadSources, getSourceLabel, upgradeSourceIds },
+  { getEnabledDownloadSources, getSourceLabel, getSourceSearchLimit, upgradeSourceIds },
   { cancelDownloadWorkForJobs },
   { logger },
   libraryStore,
@@ -904,4 +904,17 @@ test("a last-resort copy fills a track no other source finds, even below the qua
   const job = trackedJob(downloadTracker, jobId);
   assert.equal(job.status, "done", String(job.error));
   assert.match(String(job.finalPath), /\.mp3$/);
+});
+
+test("a source takes as many searches at once as it declares, unless the user overrides it", async () => {
+  await installSource({}, { searchLimit: 8 });
+  assert.equal(getSourceSearchLimit("plugin:tapes"), 8);
+
+  const settings = dbOps.getSettings();
+  dbOps.updateSettings({
+    ...settings,
+    playlistWorker: { ...settings.playlistWorker, searchLimits: { "plugin:tapes": 2 } },
+  });
+  assert.equal(getSourceSearchLimit("plugin:tapes"), 2);
+  assert.equal(getSourceSearchLimit("slskd"), settings.playlistWorker.concurrency);
 });

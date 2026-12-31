@@ -1,6 +1,7 @@
 import { candidateFile, createTrackedJob, isStepFrom, trackedJob } from "./fixtures.ts";
 import { test, afterAll, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
+import { insertJob } from "../helpers/jobs.ts";
 import {
   setupIsolatedBackend,
   cleanupIsolatedState,
@@ -144,6 +145,37 @@ test("a Soulseek search start inside the gap since the last one is rescheduled i
   assert.ok(isStepFrom(started, "slskd"));
   assert.equal(created.mock.calls.length, 1);
   assert.equal(started.activeSearch!.id, "search-1");
+});
+
+test("a track waits its turn while slskd already has its limit of tracks searching", async (t) => {
+  const { created } = mockSearch(t, []);
+  db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
+  t.onTestFinished(() => {
+    db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
+  });
+  for (const jobId of ["one", "two", "three"]) {
+    insertJob(db, "download-pipeline", {
+      phase: "search",
+      source: "slskd",
+      jobId,
+      searchIds: [`search-${jobId}`],
+    });
+  }
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: "Line Band", trackName: "Song", durationMs: 200000 },
+    "library",
+  );
+
+  const waiting = await processPipelinePayload({ phase: "search", source: "slskd", jobId });
+  assert.ok(isStepFrom(waiting, "slskd"));
+  assert.equal(created.mock.calls.length, 0);
+  assert.equal(waiting.delaySeconds, 20);
+
+  db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
+  const started = await processPipelinePayload(waiting);
+  assert.ok(isStepFrom(started, "slskd"));
+  assert.equal(created.mock.calls.length, 1);
 });
 
 test("a Soulseek search that slskd keeps queued past five minutes waits for it to run", async (t) => {

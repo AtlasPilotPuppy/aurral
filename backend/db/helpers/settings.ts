@@ -40,6 +40,19 @@ export interface StoredPlaylistWorker {
   concurrency?: unknown;
   retryPausedPlaylistIds?: unknown;
   paused?: unknown;
+  searchLimits?: unknown;
+}
+
+// How many tracks may search one source at a time, by source id. A source
+// not named here keeps its own limit.
+export function normalizeSearchLimits(raw: unknown) {
+  const entries = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.entries(raw) : [];
+  return Object.fromEntries(
+    entries.flatMap(([source, value]) => {
+      const limit = Math.floor(Number(value));
+      return limit >= 1 && limit <= 20 ? [[source, limit]] : [];
+    }),
+  );
 }
 
 export type QualityProfile = ReturnType<typeof normalizeQualityProfile>;
@@ -128,10 +141,12 @@ function normalizePlaylistWorkerSettings(raw: StoredPlaylistWorker | null | unde
         ),
       ]
     : [];
+  const searchLimits = normalizeSearchLimits(worker.searchLimits);
   return {
     concurrency,
     retryPausedPlaylistIds,
     paused: worker.paused === true,
+    ...(Object.keys(searchLimits).length > 0 && { searchLimits }),
   };
 }
 

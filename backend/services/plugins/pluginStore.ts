@@ -414,6 +414,7 @@ export function activePluginSources() {
       priority: plugin.priority,
       albums: plugin.manifest.downloadSource?.albums === true,
       upgrades: plugin.manifest.downloadSource?.upgrades === true,
+      searchLimit: plugin.manifest.downloadSource?.searchLimit ?? null,
       keeps: plugin.manifest.downloadSource?.keeps === true,
       exclusiveAlbums:
         plugin.manifest.downloadSource?.keeps === true &&

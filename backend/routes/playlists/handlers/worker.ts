@@ -17,6 +17,7 @@ import type { AppEnv } from "../../../middleware/requestUser.ts";
 const workerSettings = v.object({
   concurrency: v.optional(v.union([v.number(), v.string()])),
   paused: v.optional(v.boolean()),
+  searchLimits: v.optional(v.record(v.string(), v.number())),
 });
 
 export default new Hono<AppEnv>()
@@ -30,7 +31,7 @@ export default new Hono<AppEnv>()
     requireAdmin,
     validate("json", workerSettings),
     async (c) => {
-      const { concurrency, paused } = c.req.valid("json");
+      const { concurrency, paused, searchLimits } = c.req.valid("json");
       if (concurrency !== undefined) {
         const parsed = Number(concurrency);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3) {
@@ -40,6 +41,7 @@ export default new Hono<AppEnv>()
       const settings = await downloadWorker.updateWorkerSettings({
         concurrency: concurrency === undefined ? undefined : Number(concurrency),
         paused,
+        searchLimits,
       });
       return c.json({ success: true, settings }, 200);
     },

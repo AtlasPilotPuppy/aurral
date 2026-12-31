@@ -524,6 +524,8 @@ export default {
 - **Manual Search input**: set `downloadSource.input: { label, placeholder? }` to collect optional text in Manual Search (`input` is omitted during automatic searches).
 - **Albums**: set `downloadSource.albums: true` and export `searchAlbum` and `downloadAlbum`. Add `"tracks": false` for album-only sources.
 - **Partial albums**: set `"files": true` and export `listFiles({ id })` and `keepFiles({ id, paths })`.
+- **Searches at once**: set `downloadSource.searchLimit` (1 to 20) to how many tracks your service can search at the same time. Without it Aurral uses the download concurrency. Users can override it with `searchLimits` on `PUT /api/playlists/worker/settings`.
+- **Last-resort copies**: mark a result `lastResort: true` when the quality profile would refuse it but it beats having nothing. Aurral downloads it only when no source has a better copy, and never as an upgrade.
 - **Upgrades**: set `"upgrades": true`; `upgrade` is `null` or `{ currentTier }`.
 - **Long downloads**: export `status({ id, directory })` (polled every 15s, up to 24h) and `discard({ id })`.
 - **Self-filing clients**: return `{ done: true, filed: <count> }` from `status` when files land directly in a read-only Library folder, and set `"keeps": true` when the client monitors every requested album.

@@ -33,7 +33,6 @@ import { startDownloadPipelineWorker } from "../downloadPipelineWorker.ts";
 import { readOnlyFolderPaths } from "../libraryFolders.ts";
 import { WORKER_GROUP } from "../jobs/groups.ts";
 import { withLock } from "../jobs/queue.ts";
-import { downloadPipelineQueue } from "../jobs/queues.ts";
 import { isPlaylistOwnerActive } from "./playlistOwnerStatus.ts";
 import {
   getDownloadOwnerStatus,
@@ -46,6 +45,8 @@ import type { DownloadOwnerCommands } from "./downloadOwnerCommands.ts";
 import {
   getDownloadSourceNotConfiguredMessage,
   isAnyDownloadSourceConfigured,
+  getSourceSearchLimit,
+  sourcesFor,
 } from "../downloadSourceService.ts";
 import { prepareFastYtdlpTrackHere } from "../ytdlpPrepare.ts";
 import {
@@ -60,6 +61,8 @@ import { recordTrackJobFailed, recordTrackJobRequeued } from "../aurralHistorySe
 import { recordRequestGroupDownloaded } from "../aurralHistoryRequests.ts";
 import { finalizeQualityUpgradeFailure } from "../qualityUpgradeOutcome.ts";
 import { isUnknownTitle } from "../trackMatching/titleText.ts";
+import { normalizeSearchLimits } from "../../db/helpers/settings.ts";
+import { countSearchingJobs } from "./searchSlots.ts";
 
 const DEFAULT_CONCURRENCY = 3;
 const SEARCH_SLOT_RECHECK_MS = 2000;
@@ -71,20 +74,6 @@ const REUSE_REPAIR_INTERVAL_MS = 30 * 60 * 1000;
 const WORKER_STOPPED_CODE = "WORKER_STOPPED";
 const PLAYLIST_MUTATION_CODE = "PLAYLIST_MUTATION_IN_PROGRESS";
 const RELEASE_WAIT_REASON = "Waiting for metadata to read the album release";
-const countSearchingPipelineJobsStmt = db.prepare<[string], { count: number }>(`
-  SELECT COUNT(*) AS count FROM jobs
-  WHERE queue = ?
-    AND state IN ('pending', 'running')
-    AND json_extract(payload, '$.phase') = 'search'
-`);
-
-// The worker hands a job to the pipeline only while fewer jobs than its
-// concurrency are searching, so a large playlist does not start every
-// provider search at once.
-function countSearchingPipelineJobs() {
-  return countSearchingPipelineJobsStmt.get(downloadPipelineQueue.name)?.count ?? 0;
-}
-
 type WorkerSettings = ReturnType<DownloadWorker["getWorkerSettings"]>;
 type CurrentJob = Pick<
   DownloadJob,
@@ -319,6 +308,15 @@ export class DownloadWorker {
     );
   }
 
+  // The worker hands a job to the pipeline only while the source it searches
+  // first has room, so a large playlist does not start every provider search
+  // at once, and a backlog at a later source holds nothing up.
+  _hasSearchSlot(job: DownloadJob) {
+    const order = job.requestKind === "album" ? "album" : "track";
+    const first = sourcesFor(job, order)[0]?.id ?? null;
+    return this.activeCount + countSearchingJobs(first) < getSourceSearchLimit(first);
+  }
+
   // A track that searches by release waits while metadata cannot be read,
   // so a brief outage never sends it to a search for the track alone. After
   // the last wait it searches without its release.
@@ -361,6 +359,7 @@ export class DownloadWorker {
       concurrency: this._normalizeConcurrency(raw.concurrency),
       retryPausedPlaylistIds: this._normalizeRetryPausedPlaylistIds(raw.retryPausedPlaylistIds),
       paused: raw.paused === true,
+      ...(raw.searchLimits && { searchLimits: raw.searchLimits }),
     };
   }
 
@@ -373,6 +372,9 @@ export class DownloadWorker {
           : this._normalizeConcurrency(nextSettings.concurrency),
       retryPausedPlaylistIds: this._normalizeRetryPausedPlaylistIds(base.retryPausedPlaylistIds),
       paused: nextSettings.paused ?? base.paused,
+      ...((nextSettings.searchLimits ?? base.searchLimits) && {
+        searchLimits: normalizeSearchLimits(nextSettings.searchLimits ?? base.searchLimits),
+      }),
     };
     dbOps.updateSettings({ playlistWorker: normalized });
     if (base.paused && !normalized.paused) await startWorkerIfPending();
@@ -560,13 +562,13 @@ export class DownloadWorker {
         return;
       }
       while (this.activeCount < concurrency) {
-        if (this.activeCount + countSearchingPipelineJobs() >= concurrency) {
-          this._scheduleProcessIn(SEARCH_SLOT_RECHECK_MS);
-          break;
-        }
         const job = this._getNextReadyPendingJob();
         if (!job) {
           this._scheduleReleaseWaits();
+          break;
+        }
+        if (!this._hasSearchSlot(job)) {
+          this._scheduleProcessIn(SEARCH_SLOT_RECHECK_MS);
           break;
         }
         this.ownerTurns.set(job.playlistType, ++this.turnCount);

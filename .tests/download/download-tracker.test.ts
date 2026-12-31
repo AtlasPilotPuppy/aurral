@@ -1283,6 +1283,40 @@ test("a worker starts no more searches than its concurrency allows", async () =>
   }
 });
 
+test("tracks waiting on a later source don't hold up new searches on the first", async () => {
+  const before = dbOps.getSettings();
+  dbOps.updateSettings({
+    ...before,
+    integrations: {
+      tidarr: { enabled: true, url: "http://127.0.0.1:9", apiKey: "key", priority: 1 },
+      slskd: { enabled: true, url: "http://127.0.0.1:9", apiKey: "key", priority: 2 },
+    },
+  });
+  const worker = new DownloadWorker(isolatedState.baseDir);
+  await worker.updateWorkerSettings({ concurrency: 1 });
+  const dispatched = vi.spyOn(worker, "processJob").mockImplementation(async () => {});
+  vi.spyOn(worker, "scheduleReuseLinkRepair").mockImplementation(() => {});
+  db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
+  for (const jobId of ["first-in-line", "second-in-line"]) {
+    insertJob(db, "download-pipeline", { phase: "search", source: "slskd", jobId });
+  }
+  const jobId = createTrackedJob(
+    trackerModule.downloadTracker,
+    { artistName: "Artist", trackName: "Waiting Song" },
+    "library",
+  );
+  await worker.start();
+  try {
+    assert.deepEqual(
+      dispatched.mock.calls.map((call) => call[0].id),
+      [jobId],
+    );
+  } finally {
+    worker.stop();
+    dbOps.updateSettings(before);
+  }
+});
+
 test("persists enriched album context for slskd matching", () => {
   const tracker = new DownloadTracker();
   const jobId = createTrackedJob(

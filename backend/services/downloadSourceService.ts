@@ -162,6 +162,14 @@ export function getEnabledDownloadSources(order: SourceOrder = "track") {
   );
 }
 
+// How many tracks may search a source at once: the user's override, else what
+// the source declares, else the download concurrency.
+export function getSourceSearchLimit(sourceId: string | null) {
+  const worker = dbOps.getSettings().playlistWorker;
+  const declared = activePluginSources().find((source) => source.id === sourceId)?.searchLimit;
+  return (sourceId && worker.searchLimits?.[sourceId]) || declared || worker.concurrency;
+}
+
 const ALBUM_GRAB_SOURCE_IDS = ["slskd", "usenet", "tidarr", "deemix", "qbittorrent"];
 
 // Sources whose search knows the quality a track already has, so an upgrade

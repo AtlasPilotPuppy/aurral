@@ -78,6 +78,8 @@ import {
   withPipelineCommitLock,
 } from "./downloadJobs/downloadCancellation.ts";
 import { deferForInactiveOwner } from "./downloadJobs/playlistOwnerStatus.ts";
+import { countStartedSlskdSearches } from "./downloadJobs/searchSlots.ts";
+import { getSourceSearchLimit } from "./downloadSourceService.ts";
 import { createSearchResultCache, searchQueryKey } from "./downloadJobs/searchResultCache.ts";
 import createCache from "./apiClients/simpleCache.ts";
 import type { SoulseekSearchItem } from "./downloadJobs/trackSearchQueries.ts";
@@ -246,6 +248,8 @@ const EVENT_POLL_PAGE_SIZE = 100;
 const STALE_EVENT_CHECK_MS = 30_000;
 const IN_FLIGHT_QUERY_TTL_SECONDS = 120;
 const IN_FLIGHT_WAIT_DELAY_SECONDS = 2;
+// A track waiting behind slskd's limit looks again this often.
+const SLSKD_LINE_RECHECK_SECONDS = 20;
 const SKIPPED_SCAN_DIRS = new Set([".aurral-slskd-shared", ".git", "node_modules"]);
 export const POLL_DELAY_SECONDS = 3;
 const SOULSEEK_LOGIN_RECHECK_SECONDS = 60;
@@ -1174,9 +1178,11 @@ async function pollActiveSlskdSearch(params: {
   });
 }
 
-// How long a step should come back later: another job is running this query, or slskd needs its gap between searches. Waiting
-// here would hold a worker slot.
-function searchStartWaitSeconds(query: string, payload: SlskdPayload) {
+// How long a step should come back later: slskd already has its limit of tracks searching, another job is running this query,
+// or slskd needs its gap between searches. Waiting here would hold a worker slot.
+function searchStartWaitSeconds(query: string, payload: SlskdPayload, started: boolean) {
+  if (!started && countStartedSlskdSearches() >= getSourceSearchLimit("slskd"))
+    return SLSKD_LINE_RECHECK_SECONDS;
   if (isQueryInFlightByOther(query, payload)) return IN_FLIGHT_WAIT_DELAY_SECONDS;
   return Math.ceil(slskdClient.searchStartDelayMs() / 1000);
 }
@@ -1216,7 +1222,7 @@ async function startNextSlskdQuery(params: {
       index += 1;
       continue;
     }
-    const delaySeconds = searchStartWaitSeconds(query, payload);
+    const delaySeconds = searchStartWaitSeconds(query, payload, searchIds.length > 0);
     if (delaySeconds > 0) {
       return {
         payload: {
