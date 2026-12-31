@@ -2096,3 +2096,69 @@ test("DownloadWorker.wake(0) schedules the loop immediately instead of waiting a
     vi.useRealTimers();
   }
 });
+
+test("Search all also forgets a quick search's answer for a track still waiting", async () => {
+  const tracker = trackerModule.downloadTracker;
+  const jobId = createTrackedJob(
+    tracker,
+    { artistName: "Artist", trackName: "Waiting" },
+    "library",
+  );
+  assert.ok(jobId);
+  tracker.setDownloading(jobId);
+  tracker.recordQuickSearched(jobId, "plugin:quick");
+  enqueuePipeline({
+    jobId,
+    phase: "search",
+    source: "slskd",
+    triedSources: ["plugin:quick", "tidarr"],
+  });
+
+  await workerModule.downloadWorker.researchMissingTracks(["library"]);
+
+  assert.deepEqual(tracker.getJob(jobId)?.quickSearchedSources, []);
+  assert.deepEqual(
+    queues.downloadPipelineQueue
+      .list()
+      .map((step) => Reflect.get(step.payload ?? {}, "triedSources")),
+    [["tidarr"]],
+  );
+});
+
+test("the activity queue says whether a track is waiting for a source or searching it", async () => {
+  const tracker = trackerModule.downloadTracker;
+  const { getAurralHistoryRequests } =
+    await import("../../backend/services/aurralHistoryRequests.ts");
+  const add = (trackName: string) => {
+    const jobId = createTrackedJob(tracker, { artistName: "Artist", trackName }, "library");
+    assert.ok(jobId);
+    tracker.setDownloading(jobId);
+    return jobId;
+  };
+  const [waiting, searching, fetching, follower] = [
+    add("Waiting"),
+    add("Searching"),
+    add("Fetching"),
+    add("Follower"),
+  ];
+  enqueuePipeline({ jobId: waiting, phase: "search", source: "slskd", searchIds: [] });
+  enqueuePipeline({ jobId: searching, phase: "search", source: "slskd", searchIds: ["a"] });
+  enqueuePipeline({
+    jobId: fetching,
+    phase: "poll",
+    source: "usenet",
+    albumGroupJobIds: [fetching, follower],
+  });
+
+  const labels = new Map(
+    (await getAurralHistoryRequests()).map((item) => [
+      item.id.split("download-")[1],
+      item.statusLabel,
+    ]),
+  );
+
+  assert.equal(labels.get(waiting), "Waiting for Soulseek");
+  assert.equal(labels.get(searching), "Searching Soulseek");
+  assert.equal(labels.get(fetching), "Downloading");
+  assert.equal(labels.get(follower), "Downloading");
+});

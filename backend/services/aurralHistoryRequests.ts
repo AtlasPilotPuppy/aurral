@@ -24,6 +24,7 @@ import { IMPORT_PROVIDER_LABELS, isNativeImportProvider } from "../../lib/import
 import { isOwnKey } from "../../lib/ownKey.ts";
 import { canAccessJobType, jobActionsFor } from "./downloadJobs/jobAccess.ts";
 import { pluginIdFromSource, pluginSourceLabels } from "./plugins/pluginStore.ts";
+import { queuedStages } from "./downloadJobs/queuedSteps.ts";
 import type { RequestUser } from "../middleware/requestUser.ts";
 import {
   MAX_AGE_MS,
@@ -790,6 +791,21 @@ const resolveVisibleEntryHref = (
   return entry.href || resolveVisibleEntryFallbackHref(playlistId, job);
 };
 
+// A job counts as downloading while it waits its turn or searches, so its
+// queued step says which it is.
+const applyLiveStage = (
+  entry: AurralHistoryEntry,
+  job: TrackedJob | null,
+  stages: ReadonlyMap<string, string>,
+) => {
+  if (entry.kind !== "track_download" || job?.status !== "downloading") return;
+  const stage = stages.get(job.id);
+  if (!stage) return;
+  entry.status = "processing";
+  entry.statusLabel = stage;
+  entry.title = `${stage}: ${job.trackName || "track"}`;
+};
+
 const applyLiveTrackStatusOverrides = (entry: AurralHistoryEntry, job: TrackedJob | null) => {
   if (entry.kind !== "track_download" || !job) return;
   if (job.status === "cancel_requested") {
@@ -849,6 +865,7 @@ const toVisibleHistoryRequestItem = (
     describeCause: ReturnType<typeof playlistDescriptions>["describeCause"];
     pluginLabels: ReadonlyMap<string, string> | null;
     progress: ReadonlyMap<string, number>;
+    stages: ReadonlyMap<string, string>;
   },
 ) => {
   const { entry, job, jobId, manifest: grab, albumMbid } = record;
@@ -858,6 +875,7 @@ const toVisibleHistoryRequestItem = (
   const href = resolveVisibleEntryHref(entry, job, albumMbid, context.libraryAlbumHrefsByPath);
   const blockedFields = resolveBlockedEntryFields(entry, job);
   applyLiveTrackStatusOverrides(entry, job);
+  applyLiveStage(entry, job, context.stages);
   const isTrackDownload = entry.kind === "track_download";
   return toHistoryRequestItem(entry, {
     href,
@@ -966,6 +984,7 @@ function presentHistory(
     describeCause,
     pluginLabels: hasPluginSource ? pluginSourceLabels() : null,
     progress: downloading ? downloadProgress() : new Map<string, number>(),
+    stages: downloading ? queuedStages() : new Map<string, string>(),
   };
   return visible.map((record) => toVisibleHistoryRequestItem(record, context));
 }

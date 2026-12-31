@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { reopenQueuedSources } from "./queuedSteps.ts";
 import { asAppError } from "../../../lib/errors.ts";
 import path from "node:path";
 import * as v from "valibot";
@@ -1324,6 +1325,18 @@ export class DownloadTracker {
     if (!job || job.quickSearchedSources.includes(source)) return false;
     this._setQuickSearchedSources(job, [...job.quickSearchedSources, source]);
     return true;
+  }
+
+  // The answer a quick search gave can be out of date while its track still
+  // waits, as after an update to Aurral or to a plugin.
+  forgetQuickSearches(playlistTypes: ReadonlySet<string>) {
+    const forgotten = new Map<string, string[]>();
+    for (const job of this.getByStatus("pending", "downloading")) {
+      if (!playlistTypes.has(job.playlistType) || !job.quickSearchedSources.length) continue;
+      forgotten.set(job.id, job.quickSearchedSources);
+      this._setQuickSearchedSources(job, []);
+    }
+    if (forgotten.size) reopenQueuedSources(forgotten);
   }
 
   _setQuickSearchedSources(job: DownloadJob, sources: string[]) {

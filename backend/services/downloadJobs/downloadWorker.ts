@@ -445,6 +445,7 @@ export class DownloadWorker {
 
   async researchMissingTracks(playlistTypes: string[]) {
     const wanted = new Set(playlistTypes);
+    downloadTracker.forgetQuickSearches(wanted);
     const missing = downloadTracker
       .getByStatus(...MISSING_JOB_STATUSES)
       .filter(
