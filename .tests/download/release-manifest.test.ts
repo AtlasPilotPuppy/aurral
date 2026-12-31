@@ -1496,3 +1496,95 @@ test("a source is asked for a track under its other titles, and its answer is ac
   assert.ok(next && "candidates" in next);
   assert.equal(next.candidates?.length, 1);
 });
+
+const solo = (suffix: string, recordingId: string) => ({
+  id: `b2b2b2b2-0000-4000-8000-0000000000${suffix}`,
+  title: "इंद्रायणी कांठीं",
+  artistId: "bhimsen",
+  artists: [{ id: "bhimsen", name: "Bhimsen Joshi" }],
+  releases: [
+    {
+      id: `only-${suffix}`,
+      title: "इंद्रायणी कांठीं",
+      status: "Official",
+      tracks: [hindiListing("इंद्रायणी कांठीं", recordingId, 1)],
+    },
+  ],
+});
+
+// Searches one plugin for the track of a single-edition group, answering the
+// MusicBrainz recording lookup with `recording`, or failing it with none.
+async function searchSolo(
+  t: TestContext,
+  group: ReturnType<typeof solo>,
+  recordingId: string,
+  recording: { title: string; length: number } | null,
+) {
+  const served = await serveGroups(t, [group]);
+  const metadata = served.getMockImplementation();
+  assert.ok(metadata);
+  const lookups: string[] = [];
+  served.mockImplementation(async (url, ...rest) => {
+    const { hostname, pathname } = new URL(url);
+    if (hostname !== "musicbrainz.org") return metadata(url, ...rest);
+    lookups.push(pathname);
+    if (!recording) throw Object.assign(new Error("not found"), { response: { status: 404 } });
+    return { status: 200, statusText: "OK", headers: {}, data: { id: recordingId, ...recording } };
+  });
+  const jobId = downloadTracker.addJob(
+    {
+      artistName: "Bhimsen Joshi",
+      trackName: "इंद्रायणी कांठीं",
+      albumMbid: group.id,
+      releaseMbid: group.releases[0]?.id,
+      trackMbid: recordingId,
+    },
+    recordingId,
+  );
+  assert.ok(jobId);
+  const asked: ReturnType<typeof trackQuery>[] = [];
+  const next = await processSourcePipelinePayload(
+    { phase: "search", source: "plugin:titles", jobId },
+    {
+      id: "plugin:titles",
+      staging: "titles",
+      tracks: {
+        search: async (wanted) => {
+          asked.push(trackQuery(wanted));
+          return [
+            {
+              id: "found",
+              title: "Indrayani Kathi",
+              artist: "Bhimsen Joshi",
+              durationMs: 395000,
+            },
+          ];
+        },
+        download: async () => assert.fail("only searching"),
+      },
+    },
+    { failOrTryNextSource: async () => null },
+  );
+  return { asked: asked[0], next, lookups };
+}
+
+test("a title no edition spells in Latin is looked up on its recording", async (t) => {
+  const { asked, next, lookups } = await searchSolo(t, solo("31", "indrayani"), "indrayani", {
+    title: "Indrayani Kathi",
+    length: 394000,
+  });
+
+  assert.deepEqual(asked?.titleAliases, ["Indrayani Kathi"]);
+  assert.equal(asked?.durationMs, 394000);
+  assert.ok(next && "candidates" in next);
+  assert.equal(next.candidates?.length, 1);
+  assert.deepEqual(lookups, ["/ws/2/recording/indrayani"]);
+});
+
+test("a recording MusicBrainz cannot answer for is searched as it was", async (t) => {
+  const { asked, lookups } = await searchSolo(t, solo("32", "unknown"), "unknown", null);
+
+  assert.equal(asked?.title, "इंद्रायणी कांठीं");
+  assert.equal(asked?.titleAliases, undefined);
+  assert.deepEqual(lookups, ["/ws/2/recording/unknown"]);
+});

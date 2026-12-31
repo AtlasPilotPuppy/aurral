@@ -54,6 +54,7 @@ import {
 } from "./albumGrab.ts";
 import { selectSoulseekAlbumFolder, soulseekReleaseCopies } from "./albumReleaseSearch.ts";
 import { attemptTrackRequest } from "./releaseManifest.ts";
+import { withRecordingName } from "./recordingNames.ts";
 import { attemptRelease } from "./releaseResolver.ts";
 import {
   commitDownloadedFile,
@@ -1369,7 +1370,7 @@ async function advanceSlskdSearch(
 
 async function prepareSlskdSearchContext(payload: SlskdPayload, job: SlskdJob) {
   const release = await attemptRelease(payload, job);
-  const resolvedTrack = attemptTrackRequest(job, release, payload.track);
+  const resolvedTrack = await withRecordingName(attemptTrackRequest(job, release, payload.track));
   const albumJobs = payload.albumGrab === true ? albumGrabJobs(payload) : null;
   const tiers = albumJobs
     ? buildAlbumSearchTiers({ ...resolvedTrack, compilation: release?.compilation === true })
@@ -2676,7 +2677,9 @@ async function buildFinalizeValidation(
   sourcePath: string,
 ) {
   const resolvedTrack = {
-    ...attemptTrackRequest(job, await attemptRelease(payload, job), payload.track),
+    ...(await withRecordingName(
+      attemptTrackRequest(job, await attemptRelease(payload, job), payload.track),
+    )),
     upgradeForJobId: payload.upgradeForJobId || null,
   };
   const validation = await validateDownloadedTrackFile({

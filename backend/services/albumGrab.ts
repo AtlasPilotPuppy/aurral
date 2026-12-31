@@ -40,6 +40,7 @@ import { downloadDestinationForJob } from "./downloadJobs/downloadOwnership.ts";
 import { exclusiveAlbumSource } from "./downloadSourceService.ts";
 import { attemptRelease } from "./releaseResolver.ts";
 import { type ReleaseManifest, withListedTitles } from "./releaseManifest.ts";
+import { withRecordingName } from "./recordingNames.ts";
 import { selectVerifiedDownloadedFile } from "./trackMatching/postDownloadValidator.ts";
 
 type AlbumGrabCandidate = { raw?: unknown; releaseVerified?: unknown };
@@ -425,7 +426,9 @@ async function pickedTrackMatch(
     payload.manualSelection === true ? jobs.find((entry) => entry.id === payload.jobId) : null;
   if (!job) return null;
   const found = await selectVerifiedDownloadedFile({
-    request: withListedTitles(buildResolvedJobTrack(job, payload.track), job, manifest),
+    request: await withRecordingName(
+      withListedTitles(buildResolvedJobTrack(job, payload.track), job, manifest),
+    ),
     filePaths: filePaths ?? [],
     source,
     options: { release: manifest, manualSelection: true },
