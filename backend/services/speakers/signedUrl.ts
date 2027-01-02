@@ -16,13 +16,24 @@ const SIGNABLE_PATHS = [
   /^\/api\/playlists\/artwork\/[^/]+$/i,
 ];
 
-const signature = (pathname: string, userId: number, expiresAt: number) =>
+// These name the song in the query, so the signature covers that too.
+const SIGNABLE_BY_QUERY = [/^\/api\/previews$/i, /^\/api\/deezer\/preview(?:\/\d+\.mp3)?$/i];
+
+const LINK_PARAMS = new Set(["uid", "exp", "sig"]);
+
+const named = (pathname: string, query: Iterable<[string, string | undefined]>) => {
+  if (!SIGNABLE_BY_QUERY.some((pattern) => pattern.test(pathname))) return pathname;
+  const song = [...query].filter(([key]) => !LINK_PARAMS.has(key));
+  return `${pathname}?${new URLSearchParams(song.map(([k, value = ""]) => [k, value]).toSorted())}`;
+};
+
+const signature = (subject: string, userId: number, expiresAt: number) =>
   createHmac("sha256", getSettingsEncryptionKey())
-    .update(`speaker-media:${pathname}|${userId}|${expiresAt}`)
+    .update(`speaker-media:${subject}|${userId}|${expiresAt}`)
     .digest("base64url");
 
 export const isSignablePath = (pathname: string) =>
-  SIGNABLE_PATHS.some((pattern) => pattern.test(pathname));
+  [...SIGNABLE_PATHS, ...SIGNABLE_BY_QUERY].some((pattern) => pattern.test(pathname));
 
 export function signMediaPath(
   pathAndQuery: string,
@@ -33,9 +44,10 @@ export function signMediaPath(
   const url = new URL(pathAndQuery, "http://aurral.invalid");
   if (!isSignablePath(url.pathname)) return null;
   const expiresAt = Math.floor((now + ttlMs) / 1000);
+  const subject = named(url.pathname, url.searchParams);
   url.searchParams.set("uid", String(userId));
   url.searchParams.set("exp", String(expiresAt));
-  url.searchParams.set("sig", signature(url.pathname, userId, expiresAt));
+  url.searchParams.set("sig", signature(subject, userId, expiresAt));
   return `${url.pathname}${url.search}`;
 }
 
@@ -49,7 +61,8 @@ export function resolveSignedMediaUser(
   const expiresAt = Number(query.exp);
   if (!given || !Number.isInteger(userId) || !Number.isInteger(expiresAt)) return null;
   if (expiresAt * 1000 <= now || !isSignablePath(pathname)) return null;
-  const expected = Buffer.from(signature(pathname, userId, expiresAt));
+  const subject = named(pathname, Object.entries(query));
+  const expected = Buffer.from(signature(subject, userId, expiresAt));
   const actual = Buffer.from(given);
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
   const user = toResolvedUser(userOps.getUserById(userId));

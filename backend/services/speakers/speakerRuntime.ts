@@ -4,21 +4,59 @@ import { logger } from "../logger.ts";
 import { websocketService } from "../websocketService.ts";
 import { getSpeakerSettings, getSpeakerToken } from "./speakerSettings.ts";
 import type { HaLink, LinkStatus } from "./haLink.ts";
+import type { PlayerLink } from "./playerLink.ts";
 
 let link: HaLink | null = null;
 let generation = 0;
 
 const NOT_READY = "Add the Home Assistant address, an access token and at least one speaker";
 
-export function stopSpeakers() {
+let players: PlayerLink | null = null;
+let playerRun = 0;
+let startingPlayers = false;
+
+function stopHomeAssistant() {
   generation += 1;
   link?.stop();
   link = null;
   websocketService.speakers.setSinks([]);
 }
 
+// Set by the server's compose file, beside the player it names. Nothing in Settings.
+async function startPlayers() {
+  const url = process.env.AURRAL_PLAYERS_URL?.trim();
+  if (!url || players || startingPlayers) return;
+  startingPlayers = true;
+  const run = playerRun;
+  try {
+    const { PlayerLink } = await import("./playerLink.ts");
+    // Stopped while loading.
+    if (run !== playerRun) return;
+    players = new PlayerLink({
+      url,
+      onSinks: (sinks) => websocketService.speakers.setSinks(sinks, "player"),
+    });
+    players.start();
+  } catch (error) {
+    logger.warn("speakers", "AURRAL_PLAYERS_URL can't be used", {
+      error: asAppError(error)?.message,
+    });
+  } finally {
+    startingPlayers = false;
+  }
+}
+
+export function stopSpeakers() {
+  playerRun += 1;
+  players?.stop();
+  players = null;
+  stopHomeAssistant();
+  websocketService.speakers.close();
+}
+
 export async function syncSpeakers() {
-  stopSpeakers();
+  stopHomeAssistant();
+  void startPlayers();
   const current = generation;
   const settings = getSpeakerSettings();
   const token = getSpeakerToken();

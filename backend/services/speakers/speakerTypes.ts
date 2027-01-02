@@ -20,6 +20,7 @@ export type SinkSnapshot = {
   muted: boolean;
   repeat: SpeakerRepeatMode | null;
   media?: ConnectExternalTrack;
+  error?: string | null;
 };
 
 export type SpeakerMedia = {
@@ -30,6 +31,8 @@ export type SpeakerMedia = {
   album: string;
   artwork: string | null;
   durationMs: number | null;
+  // Played when the url gives nothing: the clip of a song that can't be played whole.
+  fallbackUrl?: string;
 };
 
 export type SinkEnqueue = "replace" | "next" | "add";
@@ -47,6 +50,13 @@ export type SinkControl =
 export type SpeakerSink = {
   readonly id: string;
   readonly name: string;
+  // How this speaker is given links, when it is not the way set for Home Assistant's.
+  readonly media?: SpeakerMediaUrls;
+  // Whether it can play songs that aren't downloaded.
+  readonly previews?: boolean;
+  // Whether it reports back whatever mediaPath it was given, so that the same song queued
+  // twice can be told apart. Home Assistant's only report the address they play.
+  readonly echoesMediaPath?: boolean;
   snapshot(): SinkSnapshot;
   subscribe(listener: () => void): () => void;
   load(items: SpeakerMedia[], mode: SinkEnqueue): Promise<void>;
@@ -58,6 +68,9 @@ export type HostedEntry = {
   track: ConnectTrack;
   mediaPath: string;
   addedBy: number;
+  // What is played, where that is not the track's own address.
+  path?: string;
+  fallbackPath?: string;
 };
 
 export type SpeakerMediaUrls = {

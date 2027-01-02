@@ -6,6 +6,7 @@ import {
   type ConnectTrack,
 } from "../../../lib/playerConnect.ts";
 import { shuffle } from "../../../lib/shuffle.ts";
+import { UUID_REGEX } from "../../../lib/uuid.ts";
 import { HostedDevice, isSounding, positionAt } from "./hostedDevice.ts";
 import type {
   HostedEntry,
@@ -48,31 +49,73 @@ const accepted = (device: HostedDevice, result?: unknown): ConnectCommandOutcome
 function pathOf(source: string | null | undefined) {
   if (!source?.startsWith("/") || source.startsWith("//")) return null;
   try {
-    const { pathname, search } = new URL(source, "http://aurral.invalid");
+    const url = new URL(source, "http://aurral.invalid");
+    // A link to a speaker is signed for its one song, and never carries a sign-in.
+    url.searchParams.delete("token");
+    const { pathname, search } = url;
     return `${pathname.startsWith("/api/") ? "" : "/api"}${pathname}${search}`;
   } catch {
     return null;
   }
 }
 
-function toMedia(entry: HostedEntry, context: CommandContext): SpeakerMedia | null {
-  const path = pathOf(entry.track.src);
-  const url = path ? context.media.url(path, entry.addedBy) : null;
+function fullSongPath(track: ConnectTrack) {
+  if (!track.artist || !track.title) return null;
+  const query = new URLSearchParams({ artistName: track.artist, trackName: track.title });
+  if (track.album) query.set("albumName", track.album);
+  if (track.trackMbid && UUID_REGEX.test(track.trackMbid)) query.set("trackMbid", track.trackMbid);
+  const duration = Math.round(track.durationMs ?? 0);
+  if (duration > 0) query.set("durationMs", String(duration));
+  return `/api/previews?${query}`;
+}
+
+// A song that isn't downloaded is played whole where Aurral can find it, as in the browser,
+// and as its clip otherwise.
+function previewSource(track: ConnectTrack, clip: string) {
+  const full = clip.startsWith("/api/previews?") ? clip : (fullSongPath(track) ?? clip);
+  return { path: full, ...(full !== clip && { fallbackPath: clip }) };
+}
+
+function toMedia(
+  entry: HostedEntry,
+  context: CommandContext,
+  media: SpeakerMediaUrls,
+): SpeakerMedia | null {
+  const path = entry.path ?? pathOf(entry.track.src);
+  const url = path ? media.url(path, entry.addedBy) : null;
   if (!url) return null;
   const artworkPath = pathOf(entry.track.artwork);
+  const fallbackUrl = entry.fallbackPath && media.url(entry.fallbackPath, entry.addedBy);
   return {
     url,
+    ...(fallbackUrl && { fallbackUrl }),
     mediaPath: entry.mediaPath,
     title: entry.track.title,
     artist: entry.track.artist,
     album: entry.track.album,
-    artwork: artworkPath ? context.media.url(artworkPath, entry.addedBy) : null,
+    artwork: artworkPath ? media.url(artworkPath, entry.addedBy) : null,
     durationMs: entry.track.durationMs ?? null,
   };
 }
 
-function mediaFor(entries: HostedEntry[], context: CommandContext) {
-  return entries.flatMap((entry) => toMedia(entry, context) ?? []);
+const urlsFor = (device: HostedDevice, context: CommandContext) =>
+  device.sink.media ?? context.media;
+
+function toEntry(device: HostedDevice, context: CommandContext, track: ConnectTrack) {
+  const path = pathOf(track.src);
+  if (!path || (track.isPreview && !device.sink.previews)) return null;
+  const source = track.isPreview ? previewSource(track, path) : null;
+  const entryId = device.nextEntryId();
+  const entry: HostedEntry = {
+    entryId,
+    track: { ...track, entryId },
+    mediaPath: device.sink.echoesMediaPath
+      ? `${device.run}:${entryId}`
+      : new URL(path, "http://aurral.invalid").pathname,
+    addedBy: context.userId,
+    ...source,
+  };
+  return toMedia(entry, context, urlsFor(device, context)) ? entry : null;
 }
 
 type Prepared = { entries: HostedEntry[]; skipped: number };
@@ -82,20 +125,12 @@ function prepare(
   context: CommandContext,
   tracks: ConnectTrack[],
 ): Prepared | { error: string } {
-  const reason = context.media.unavailableReason();
+  const reason = urlsFor(device, context).unavailableReason();
   if (reason) return { error: reason };
   const entries: HostedEntry[] = [];
   for (const track of tracks) {
-    const path = pathOf(track.src);
-    if (!path || track.isPreview) continue;
-    const entryId = device.nextEntryId();
-    const entry: HostedEntry = {
-      entryId,
-      track: { ...track, entryId },
-      mediaPath: new URL(path, "http://aurral.invalid").pathname,
-      addedBy: context.userId,
-    };
-    if (toMedia(entry, context)) entries.push(entry);
+    const entry = toEntry(device, context, track);
+    if (entry) entries.push(entry);
   }
   if (entries.length === 0) {
     return { error: "None of these tracks can play on speakers" };
@@ -113,7 +148,9 @@ function send(
   entries: HostedEntry[],
   mode: "replace" | "next" | "add",
 ) {
-  context.background(device, device.sink.load(mediaFor(entries, context), mode));
+  const media = urlsFor(device, context);
+  const items = entries.flatMap((entry) => toMedia(entry, context, media) ?? []);
+  context.background(device, device.sink.load(items, mode));
 }
 
 function replaceFrom(

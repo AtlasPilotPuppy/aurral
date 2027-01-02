@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   ConnectCommand,
   ConnectDeviceSummary,
@@ -45,6 +46,8 @@ type AfterStart = { seek: number | null; pause: boolean };
 
 export class HostedDevice {
   readonly clientId: string;
+  // Sets apart the entries of this queue from those of one before a restart.
+  readonly run = randomUUID().slice(0, 8);
   queue: HostedEntry[] = [];
   revision = 1;
   source: ConnectQueueSource | null = null;
@@ -141,6 +144,11 @@ export class HostedDevice {
     };
   }
 
+  private problem(snapshot: SinkSnapshot) {
+    if (!snapshot.available) return `${this.sink.name} is unavailable`;
+    return this.error ?? snapshot.error ?? null;
+  }
+
   state(now: number, includeQueue: boolean): ConnectPlayerState {
     const snapshot = this.sink.snapshot();
     const index = this.locate(snapshot);
@@ -170,7 +178,7 @@ export class HostedDevice {
       repeatMode: snapshot.repeat ?? "off",
       autoplayEnabled: false,
       outputLabel: this.sink.name,
-      playbackError: snapshot.available ? this.error : `${this.sink.name} is unavailable`,
+      playbackError: this.problem(snapshot),
       updatedAt: now,
     };
   }

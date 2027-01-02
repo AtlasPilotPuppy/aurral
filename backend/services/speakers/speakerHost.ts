@@ -46,6 +46,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 export class SpeakerHost {
   private readonly devices = new Map<string, HostedDevice>();
+  private readonly groups = new Map<string, SpeakerSink[]>();
   private readonly subscriptions = new Map<string, () => void>();
   private readonly samplers = new Map<string, ReturnType<typeof setInterval>>();
   private readonly startTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -74,8 +75,11 @@ export class SpeakerHost {
     return { ...payload, devices: [...payload.devices, ...this.roster()] };
   }
 
-  setSinks(sinks: SpeakerSink[]) {
-    const wanted = new Map(sinks.map((sink) => [`speaker:${sink.id}`, sink]));
+  // Each source of speakers replaces only its own.
+  setSinks(sinks: SpeakerSink[], group = "home-assistant") {
+    this.groups.set(group, sinks);
+    const all = [...this.groups.values()].flat();
+    const wanted = new Map(all.map((sink) => [`speaker:${sink.id}`, sink]));
     for (const [clientId, device] of this.devices) {
       if (wanted.get(clientId) !== device.sink) this.removeDevice(clientId);
     }
@@ -93,7 +97,7 @@ export class SpeakerHost {
   }
 
   close() {
-    this.setSinks([]);
+    for (const group of this.groups.keys()) this.setSinks([], group);
   }
 
   handleMessage(clientId: string, userId: number | null, raw: unknown): boolean {

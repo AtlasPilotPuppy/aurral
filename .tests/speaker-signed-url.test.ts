@@ -96,6 +96,8 @@ test("only library and playlist audio and cover paths can be signed", () => {
     "/api/playlists/stream/job-1",
     "/api/playlists/track-artwork/job-1?playlistId=p1&v=current",
     "/api/playlists/artwork/p1?v=3",
+    "/api/previews?artistName=A&trackName=B",
+    "/api/deezer/preview?artist=A&track=B",
   ]) {
     assert.ok(signing.signMediaPath(path, 1), path);
   }
@@ -104,11 +106,36 @@ test("only library and playlist audio and cover paths can be signed", () => {
     "/api/library/file-stream/a/b",
     "/api/playlists/staging-stream/job-1",
     "/api/playlists/artwork/p1/preview",
-    "/api/deezer/preview",
+    "/api/deezer/preview-other",
     "/api/auth/me",
     "/api/library/stream/a/b/../../../auth/me",
     "/rest/stream",
   ]) {
     assert.equal(signing.signMediaPath(path, 1), null, path);
+  }
+});
+
+test("a signed preview link plays the one song it names", async () => {
+  const created = userOps.createUser("speaker-preview", "password-hash");
+  assert.ok(created);
+  const previews = new Hono<AppEnv>()
+    .use(guards.authenticate, guards.requireAuth)
+    .get("/api/previews", guards.requireStreamAuth, (c) => c.text(String(c.var.user.id)))
+    .get("/api/deezer/preview", guards.requireStreamAuth, (c) => c.text(String(c.var.user.id)));
+
+  for (const path of [
+    "/api/previews?artistName=A&trackName=B",
+    "/api/deezer/preview?artist=A&track=B",
+  ]) {
+    const signed = signing.signMediaPath(path, created.id);
+    assert.ok(signed);
+    const played = await previews.request(signed);
+    assert.equal(played.status, 200);
+    assert.equal(await played.text(), String(created.id));
+
+    const other = signed.replace(/(track(Name)?=)B/, "$1C");
+    assert.notEqual(other, signed);
+    assert.equal((await previews.request(other)).status, 401);
+    assert.equal((await previews.request(`${signed}&prepare=buffer`)).status, 401);
   }
 });
