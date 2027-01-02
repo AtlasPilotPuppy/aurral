@@ -1,4 +1,4 @@
-import { test } from "vite-plus/test";
+import { test, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
@@ -165,4 +165,25 @@ test("getFilesystemBrowseRoots returns dedicated roots before filesystem root", 
   else process.env.FILE_BROWSE_ROOTS = previousRoots;
   if (previousLibraryFolder === undefined) delete process.env.LIBRARY_FOLDER;
   else process.env.LIBRARY_FOLDER = previousLibraryFolder;
+});
+
+test("a folder on disconnected storage is refused with what to do about it", async (t) => {
+  const { validateDownloadFolderPath } =
+    await import("../../backend/services/downloadFolderConfig.ts");
+  t.onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  const disconnected = Object.assign(
+    new Error("ENOTCONN: socket is not connected, mkdir '/data/music'"),
+    { code: "ENOTCONN" },
+  );
+  vi.spyOn(fs, "existsSync").mockReturnValue(false);
+  vi.spyOn(fs, "mkdirSync").mockImplementation(() => {
+    throw disconnected;
+  });
+  assert.deepEqual(validateDownloadFolderPath("/data/music", undefined, { create: true }), {
+    valid: false,
+    error:
+      "The storage at /data/music is disconnected. Reconnect the drive or network share, then restart Aurral.",
+  });
 });

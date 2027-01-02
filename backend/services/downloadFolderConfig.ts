@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveAurralDataDir } from "../config/data-dir.ts";
+import { asAppError } from "../../lib/errors.ts";
 
 const stripTrailingSeparators = (value: unknown) => {
   const text = String(value ?? "");
@@ -8,6 +9,10 @@ const stripTrailingSeparators = (value: unknown) => {
   while (end > 0 && (text[end - 1] === "/" || text[end - 1] === "\\")) end -= 1;
   return text.slice(0, end);
 };
+
+// A network share or a mounted drive went away while its mount stayed.
+export const isStorageDisconnected = (error: unknown) =>
+  ["ENOTCONN", "ESTALE"].includes(String(asAppError(error)?.code));
 
 let storedDownloadFolderPath: string | null = null;
 
@@ -236,19 +241,27 @@ export function validateDownloadFolderPath(
       error: "Path must be an absolute path.",
     };
   }
-  if (!fs.existsSync(resolved)) {
-    if (!create) {
+  try {
+    if (!fs.existsSync(resolved)) {
+      if (!create) {
+        return {
+          valid: false,
+          error: "Path does not exist.",
+        };
+      }
+      fs.mkdirSync(resolved, { recursive: true });
+    }
+    if (!fs.statSync(resolved).isDirectory()) {
       return {
         valid: false,
-        error: "Path does not exist.",
+        error: "Path must be a directory.",
       };
     }
-    fs.mkdirSync(resolved, { recursive: true });
-  }
-  if (!fs.statSync(resolved).isDirectory()) {
+  } catch (error) {
+    if (!isStorageDisconnected(error)) throw error;
     return {
       valid: false,
-      error: "Path must be a directory.",
+      error: `The storage at ${resolved} is disconnected. Reconnect the drive or network share, then restart Aurral.`,
     };
   }
   return { valid: true, path: resolved };

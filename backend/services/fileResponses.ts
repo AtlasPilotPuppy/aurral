@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import send from "send";
 import { asAppError } from "../../lib/errors.ts";
+import { isStorageDisconnected } from "./downloadFolderConfig.ts";
 
 const MISSING_FILE_CODES = new Set<string | number | undefined>([
   "ENOENT",
@@ -11,8 +12,7 @@ const MISSING_FILE_CODES = new Set<string | number | undefined>([
 ]);
 
 export function respondToUnavailableFile(res: ServerResponse, error: unknown) {
-  const code = asAppError(error)?.code;
-  if (code !== "ENOTCONN" && code !== "ESTALE") return false;
+  if (!isStorageDisconnected(error)) return false;
   if (res.destroyed) return true;
   res.writeHead(503, {
     "Cache-Control": "no-store",

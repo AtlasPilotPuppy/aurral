@@ -70,6 +70,13 @@ If a track is still missing, find it under **Open Activity > Missing**. Select *
 
 Navigate up to `/` to see your container mounts. If you set `FILE_BROWSE_ROOTS`, add your media mount to it (for example `FILE_BROWSE_ROOTS=/music`) or remove the variable and recreate the container. See [Environment variables](/admin/environment/#mounts-and-permissions).
 
+## Settings say the storage is disconnected
+
+The drive or network share behind the Library folder went away while Aurral was running. Saving settings and downloading need it.
+
+1. Reconnect or remount it on the host, and check that the folder opens there.
+2. Restart Aurral's container. A running container keeps the old connection.
+
 ## Files or playlists do not appear in a media server
 
 - Make sure that **Settings > Library > Library folder > Path** is under the shared media mount.
