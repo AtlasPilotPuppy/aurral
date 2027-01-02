@@ -179,6 +179,23 @@ describe("Home Assistant entities", () => {
       true,
     );
     assert.equal(foreign.mediaPath, null);
+    assert.equal(foreign.media, undefined);
+
+    const named = snapshotOf(
+      {
+        entityId: KITCHEN,
+        state: "paused",
+        updatedAt: at,
+        attributes: {
+          media_content_id: "library://track/9",
+          media_title: "Elsewhere",
+          media_artist: "Someone",
+          media_album_name: "Record",
+        },
+      },
+      true,
+    );
+    assert.deepEqual(named.media, { title: "Elsewhere", artist: "Someone", album: "Record" });
   });
 
   test("the link asks Home Assistant only for the chosen speakers and follows their changes", async () => {
@@ -221,6 +238,7 @@ describe("Home Assistant entities", () => {
     await sink.control({ type: "pause" });
     await sink.control({ type: "play" });
     await sink.control({ type: "next" });
+    await sink.control({ type: "previous" });
     await sink.control({ type: "seek", seconds: 61 });
     await sink.control({ type: "volume", level: 0.7 });
     await sink.control({ type: "mute", muted: true });
@@ -236,6 +254,7 @@ describe("Home Assistant entities", () => {
       { domain: "media_player", service: "media_pause", entityId: KITCHEN, data: {} },
       { domain: "media_player", service: "media_play", entityId: KITCHEN, data: {} },
       { domain: "media_player", service: "media_next_track", entityId: KITCHEN, data: {} },
+      { domain: "media_player", service: "media_previous_track", entityId: KITCHEN, data: {} },
       {
         domain: "media_player",
         service: "media_seek",

@@ -30,6 +30,11 @@ export const isSounding = (snapshot: SinkSnapshot) =>
 const durationOf = (snapshot: SinkSnapshot, entry: HostedEntry | undefined) =>
   snapshot.duration > 0 ? snapshot.duration : (entry?.track.durationMs ?? 0) / 1000;
 
+function externalOf(snapshot: SinkSnapshot, ours: boolean) {
+  if (ours || snapshot.status === "idle" || !snapshot.media) return {};
+  return { external: snapshot.media };
+}
+
 export function positionAt(snapshot: SinkSnapshot, now: number) {
   if (snapshot.status !== "playing") return snapshot.position;
   const position = snapshot.position + Math.max(0, now - snapshot.positionAt) / 1000;
@@ -151,6 +156,7 @@ export class HostedDevice {
       }),
       currentIndex: index,
       currentTrack: entry?.track ?? null,
+      ...externalOf(snapshot, entry !== undefined || starting),
       source: this.source,
       isPlaying: isSounding(snapshot),
       isStarting: starting,

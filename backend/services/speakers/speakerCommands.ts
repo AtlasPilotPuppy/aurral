@@ -190,7 +190,10 @@ const previous: Handler<"previous"> = (device, context) => {
   const snapshot = device.sink.snapshot();
   const index = device.locate(snapshot);
   const restart = positionAt(snapshot, context.now) > PREVIOUS_RESTART_SECONDS;
-  if (index > 0 && !restart) {
+  // A song started elsewhere: only the speaker knows what came before it.
+  if (index < 0 && snapshot.media && device.startDeadline <= context.now) {
+    context.background(device, device.sink.control({ type: "previous" }));
+  } else if (index > 0 && !restart) {
     replaceFrom(device, context, index - 1);
   } else {
     context.background(device, device.sink.control({ type: "seek", seconds: 0 }));

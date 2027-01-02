@@ -34,6 +34,15 @@ function mediaPathOf(value: unknown) {
   }
 }
 
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+function mediaOf(attributes: HaState["attributes"]) {
+  const title = text(attributes.media_title);
+  if (!title) return {};
+  const artist = text(attributes.media_artist);
+  return { media: { title, artist, album: text(attributes.media_album_name) } };
+}
+
 function positionTime(state: HaState) {
   const stamp = state.attributes.media_position_updated_at;
   const parsed = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
@@ -67,6 +76,7 @@ export function snapshotOf(state: HaState | undefined, connected: boolean): Sink
     volume: number(attributes.volume_level),
     muted: attributes.is_volume_muted === true,
     repeat: isRepeat(attributes.repeat) ? attributes.repeat : null,
+    ...mediaOf(attributes),
   };
 }
 
@@ -112,6 +122,8 @@ export class HaSink implements SpeakerSink {
         return this.call("media_pause");
       case "next":
         return this.call("media_next_track");
+      case "previous":
+        return this.call("media_previous_track");
       case "seek":
         return this.call("media_seek", { seek_position: action.seconds });
       case "volume":

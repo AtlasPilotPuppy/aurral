@@ -492,6 +492,29 @@ describe("hosted speakers", () => {
     assert.deepEqual(kitchen.controls().at(-1), { type: "seek", seconds: 0 });
   });
 
+  test("music started elsewhere is named, and back goes to the previous song", async () => {
+    const { deliver, hello, run, states, kitchen } = setup();
+    hello("ws_a", 10);
+    deliver("ws_a", 10, { type: "player_attach", targetClientId: "speaker:kitchen" });
+    const media = { title: "Elsewhere", artist: "Someone", album: "Record" };
+    kitchen.set({ status: "playing", media, position: 40, positionAt: Date.now() });
+    assert.deepEqual(states("ws_a").at(-1)?.external, media);
+    assert.equal(states("ws_a").at(-1)?.currentTrack, null);
+
+    await run("ws_a", 10, { type: "previous" });
+    assert.deepEqual(kitchen.controls().at(-1), { type: "previous" });
+
+    // The other song is not passed off as the one Aurral is starting.
+    await run("ws_a", 10, { type: "play_queue", tracks: [track("a")] });
+    assert.equal(states("ws_a").at(-1)?.external, undefined);
+    kitchen.set({ mediaPath: pathOf("a"), media: { ...media, title: "Song a" } });
+    assert.equal(states("ws_a").at(-1)?.currentTrack?.id, "a");
+    assert.equal(states("ws_a").at(-1)?.external, undefined);
+
+    kitchen.set({ status: "idle", mediaPath: null, media });
+    assert.equal(states("ws_a").at(-1)?.external, undefined);
+  });
+
   test("transport, mute and repeat go to the speaker; unsupported commands say so", async () => {
     const { hello, run, kitchen, playing } = setup();
     hello("ws_a", 10);

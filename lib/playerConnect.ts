@@ -71,6 +71,9 @@ export type ConnectDeviceSummary = {
   hosted?: ConnectHostedInfo;
 };
 
+/** What a speaker says it is playing when the song did not come from this queue. */
+export type ConnectExternalTrack = { title: string; artist: string; album: string };
+
 export type ConnectPlayerState = {
   revision: number;
   queueIncluded: boolean;
@@ -79,6 +82,7 @@ export type ConnectPlayerState = {
   playbackOrder?: number[];
   currentIndex: number;
   currentTrack: ConnectTrack | null;
+  external?: ConnectExternalTrack;
   source?: ConnectQueueSource | null;
   isPlaying: boolean;
   isStarting: boolean;

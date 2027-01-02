@@ -1,4 +1,8 @@
-import type { ConnectRepeatMode, ConnectTrack } from "../../../lib/playerConnect.ts";
+import type {
+  ConnectExternalTrack,
+  ConnectRepeatMode,
+  ConnectTrack,
+} from "../../../lib/playerConnect.ts";
 
 // Speakers repeat the way Home Assistant does; Smart Repeat needs Aurral's own player.
 export type SpeakerRepeatMode = Exclude<ConnectRepeatMode, "smart">;
@@ -15,6 +19,7 @@ export type SinkSnapshot = {
   volume: number | null;
   muted: boolean;
   repeat: SpeakerRepeatMode | null;
+  media?: ConnectExternalTrack;
 };
 
 export type SpeakerMedia = {
@@ -33,6 +38,7 @@ export type SinkControl =
   | { type: "play" }
   | { type: "pause" }
   | { type: "next" }
+  | { type: "previous" }
   | { type: "seek"; seconds: number }
   | { type: "volume"; level: number }
   | { type: "mute"; muted: boolean }
