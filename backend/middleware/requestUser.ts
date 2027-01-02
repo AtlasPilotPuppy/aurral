@@ -34,5 +34,6 @@ export type AppEnv = {
     protocol: string;
     viaConnect?: boolean;
     localBypass?: boolean;
+    signedMedia?: boolean;
   };
 };

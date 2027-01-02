@@ -25,6 +25,11 @@ function signedInAccount(c: Context<AppEnv>) {
   return id !== undefined && id > 0 ? id : undefined;
 }
 
+// A speaker link plays one file its signature names, so it is never counted against the account.
+function chargedAccount(c: Context<AppEnv>) {
+  return c.get("signedMedia") ? undefined : signedInAccount(c);
+}
+
 export function rateLimit({
   windowMs,
   limit,
@@ -47,7 +52,7 @@ export function rateLimit({
   const mayRefund = skipSuccessfulRequests || scope === "anonymous";
 
   return (c: Context<AppEnv>, next: () => Promise<void>) => {
-    const account = scope === "account" ? signedInAccount(c) : undefined;
+    const account = scope === "account" ? chargedAccount(c) : undefined;
     if (scope === "account" && account === undefined) return next();
     const now = Date.now();
     const key = account === undefined ? clientKey(c.get("clientIp") || "") : String(account);
@@ -76,3 +81,5 @@ export function rateLimit({
 const requestLimit = { windowMs: 15 * 60 * 1000, limit: 5000 };
 export const anonymousRequestLimit = rateLimit({ ...requestLimit, scope: "anonymous" });
 export const accountRequestLimit = rateLimit({ ...requestLimit, scope: "account" });
+// A client that mirrors the Library over Subsonic asks about every album, on a budget of its own.
+export const subsonicRequestLimit = rateLimit({ ...requestLimit, limit: 20_000, scope: "account" });

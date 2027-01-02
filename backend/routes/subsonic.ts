@@ -13,7 +13,7 @@ import {
 } from "../services/auth.ts";
 import { getPlayQueue, getPlayQueueByIndex, savePlayQueue } from "../services/playQueueService.ts";
 import { streamBitRate, streamFormat, streamOffset } from "../services/subsonicTranscodeService.ts";
-import { accountRequestLimit } from "../middleware/rateLimit.ts";
+import { subsonicRequestLimit } from "../middleware/rateLimit.ts";
 import type { AppEnv } from "../middleware/requestUser.ts";
 import { logFailedSignIn } from "../middleware/signInLog.ts";
 import { getLyricsBySongId } from "../services/lyricsService.ts";
@@ -793,6 +793,9 @@ const handleGetSimilarSongs: SubsonicHandler = async ({ params, user, method, ok
   return ok({ [isV2 ? "similarSongs2" : "similarSongs"]: { song } });
 };
 
+// Playback and covers must keep working while a client reads the whole Library.
+const SUBSONIC_MEDIA_METHODS = new Set(["stream", "download", "getcoverart"]);
+
 const SUBSONIC_HANDLERS: Partial<Record<string, SubsonicHandler>> = {
   ping: ({ ok }) => ok(),
   stream: handleStream,
@@ -1015,8 +1018,10 @@ async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string
   if ("error" in auth) return reply(c, failedResponse(auth.format, ...auth.error));
   const { format, user } = auth;
   c.set("user", user);
-  const limited = await accountRequestLimit(c, async () => {});
-  if (limited) return limited;
+  if (!SUBSONIC_MEDIA_METHODS.has(method)) {
+    const limited = await subsonicRequestLimit(c, async () => {});
+    if (limited) return limited;
+  }
   const ok = (data: Record<string, unknown> = {}) =>
     reply(c, renderResponse(format, "ok", null, data));
   const fail = (...failure: SubsonicFailure) => reply(c, failedResponse(format, ...failure));

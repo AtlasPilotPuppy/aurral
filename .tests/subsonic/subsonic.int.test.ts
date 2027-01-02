@@ -387,11 +387,11 @@ test("limits Subsonic requests per account, so accounts behind one client addres
     return statuses;
   };
 
-  const carol = await send("carol", "carol-password", 3000);
-  const dave = await send("dave", "dave-password", 3000);
+  const carol = await send("carol", "carol-password", 12_000);
+  const dave = await send("dave", "dave-password", 12_000);
   assert.deepEqual([...new Set([...carol, ...dave])], [200]);
 
-  const carolAgain = await send("carol", "carol-password", 2100);
+  const carolAgain = await send("carol", "carol-password", 8100);
   assert.equal(carolAgain.at(-1), 429);
   assert.equal((await request("ping", { u: "dave", p: "dave-password" })).response.status, 200);
-}, 120_000);
+}, 240_000);

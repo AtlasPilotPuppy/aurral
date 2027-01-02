@@ -253,6 +253,7 @@ const acceptSignedMedia = (c: Context<AppEnv>) => {
       : null;
   if (!user) return false;
   c.set("user", user);
+  c.set("signedMedia", true);
   c.res.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   return true;
 };
