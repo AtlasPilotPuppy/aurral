@@ -282,13 +282,13 @@ const ServerAuthProvider = ({ children }: { children: ReactNode }) => {
       invalidateBootstrapCache();
       queryClient.clear();
       setStoredAuth({ token: result.token });
-      setUser(result.user);
-      setIsAuthenticated(true);
       try {
         const bootstrap = await getBootstrapStatus();
         setDateTimeFormat(bootstrap.dateTimeFormat);
         setBootstrap(bootstrap);
       } catch {}
+      setUser(result.user);
+      setIsAuthenticated(true);
       return { ok: true };
     } catch (error) {
       return { ok: false, status: asApiError(error)?.response?.status };

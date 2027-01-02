@@ -11,6 +11,7 @@ type SessionWithUserRow = SessionsRow & {
   user_role: UsersRow["role"] | null;
   user_permissions: UsersRow["permissions"] | null;
   user_status: UsersRow["status"] | null;
+  welcome_pending: UsersRow["welcome_pending"] | null;
 };
 
 const insertSessionStmt = db.prepare(
@@ -18,7 +19,7 @@ const insertSessionStmt = db.prepare(
 );
 const getSessionByTokenStmt = db.prepare<[string], SessionWithUserRow>(
   `SELECT s.*, u.username AS user_username, u.role AS user_role,
-          u.permissions AS user_permissions, u.status AS user_status
+          u.permissions AS user_permissions, u.status AS user_status, u.welcome_pending
    FROM sessions AS s
    LEFT JOIN users AS u ON u.id = s.user_id
    WHERE s.token = ?
@@ -111,6 +112,7 @@ export const getSessionByToken = (token: unknown) => {
     ipAddress: row.ip_address,
     userAgent: row.user_agent,
     reauthenticatedAt: row.reauthenticated_at ?? row.created_at,
+    welcomePending: row.welcome_pending === 1,
     user: {
       id: row.user_id,
       username: row.user_username,

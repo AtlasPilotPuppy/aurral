@@ -400,6 +400,13 @@ function ProtectedLayout() {
   );
 }
 
+function WelcomeGate() {
+  const { bootstrap } = useAuth();
+  const location = useLocation();
+  if (bootstrap?.welcome) return <Navigate to="/welcome" replace state={{ from: location }} />;
+  return <ProtectedLayout />;
+}
+
 function AuthGate() {
   const context = useOutletContext<AppOutletContext>();
   return (
@@ -454,7 +461,7 @@ const appRoutes = createRoutesFromElements(
           }
         />
       )}
-      <Route element={<ProtectedLayout />}>
+      <Route element={<WelcomeGate />}>
         <Route errorElement={<CrashScreen />}>
           <Route path="/" element={<DiscoverPage />} />
           <Route path="/search" element={<SearchResultsPage />} />

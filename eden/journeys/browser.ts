@@ -7,8 +7,21 @@ import { local } from "../services/service.ts";
 import { LOGIN, REPO_ROOT, runId } from "../state.ts";
 import { api, aurralRows, ports, until } from "./eden.ts";
 
-const openPage = async (browser: Browser) => {
-  const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce" });
+type PageOptions = {
+  login?: { username: string; password: string };
+  route?: string;
+  size?: { width: number; height: number };
+};
+
+export const openPage = async (
+  browser: Browser,
+  { login = LOGIN, route = "/", size }: PageOptions = {},
+) => {
+  const page = await browser.newPage({
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+    viewport: size,
+  });
   await page.route("**/*", (route) =>
     new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort(),
   );
@@ -17,20 +30,19 @@ const openPage = async (browser: Browser) => {
     if (response.status() >= 400 && response.request().resourceType() === "script")
       console.error(response.url(), response.status(), response.statusText());
   });
-  await page.goto(local(ports.aurralWeb));
+  await page.goto(local(ports.aurralWeb) + route);
   const username = page.getByRole("textbox", { name: "Username" });
   const localLogin = page.getByRole("button", { name: "Log in with a local account" });
   await username.or(localLogin).waitFor();
   if (await localLogin.isVisible()) await localLogin.click();
-  await username.fill(LOGIN.username);
-  await page.getByPlaceholder("Password").fill(LOGIN.password);
+  await username.fill(login.username);
+  await page.getByPlaceholder("Password").fill(login.password);
   await page.getByRole("button", { name: "Log in" }).click();
-  await page.getByRole("textbox", { name: /Search music/ }).waitFor();
   return page;
 };
 
 // Opens the web app signed in as the admin.
-export async function withPage(use: (page: Page) => Promise<void>) {
+export async function withPage(use: (page: Page, browser: Browser) => Promise<void>) {
   const cacheDir = path.join(REPO_ROOT, "frontend/node_modules", `.vite-eden-${runId}`);
   const server = runId
     ? await createServer({
@@ -52,7 +64,9 @@ export async function withPage(use: (page: Page) => Promise<void>) {
     await server?.listen();
     const browser = await chromium.launch();
     try {
-      await use(await openPage(browser));
+      const page = await openPage(browser);
+      await page.getByRole("textbox", { name: /Search music/ }).waitFor();
+      await use(page, browser);
     } finally {
       await browser.close();
     }

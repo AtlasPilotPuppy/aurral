@@ -53,7 +53,7 @@ export function writeCachedBootstrap(payload: BootstrapPayload): void {
     clearCachedBootstrap();
     return;
   }
-  const { token: _omittedToken, ...sanitized } = payload;
+  const { token: _omittedToken, welcome: _omittedWelcome, ...sanitized } = payload;
   try {
     storage.setItem(storageKey(), JSON.stringify(sanitized));
   } catch {}

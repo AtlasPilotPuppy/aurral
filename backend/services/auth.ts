@@ -627,6 +627,7 @@ const resolveSessionAuthFromToken = (token: unknown): ResolvedRequestAuth | null
       user: session.user,
       expiresAt: session.expiresAt,
       reauthenticatedAt: session.reauthenticatedAt,
+      welcomePending: session.welcomePending,
     },
   };
 };

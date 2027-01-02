@@ -8,6 +8,7 @@ import { API_CONTRACT } from "../../lib/apiContract.ts";
 import { APP_VERSION } from "../config/constants.ts";
 import { wrappedSeason } from "../../lib/wrapped.ts";
 import {
+  resolveRequestAuth,
   resolveRequestUser,
   isAuthRequiredByConfig,
   isProxyAuthEnabled,
@@ -24,7 +25,7 @@ import { getCachedArtistCount } from "../services/libraryManager.ts";
 import { logger } from "../services/logger.ts";
 import { resolveDownloadRoot } from "../services/downloadPaths.ts";
 import { getFilesystemBrowseRoots } from "../services/downloadFolderConfig.ts";
-import { dbOps } from "../db/helpers/index.ts";
+import { dbOps, userOps } from "../db/helpers/index.ts";
 import { db } from "../config/db-sqlite.ts";
 import { resolveAurralDataDir, resolveAurralDbPath } from "../config/data-dir.ts";
 import { noCache } from "../middleware/cacheHeaders.ts";
@@ -241,6 +242,7 @@ type BootstrapPayload = {
   token?: string;
   user?: Pick<RequestUser, "id" | "username" | "role" | "permissions">;
   authUser?: string;
+  welcome?: true;
   proxyLogoutUrl?: string | null;
   rootFolderConfigured?: boolean;
   ticketmasterConfigured?: boolean;
@@ -258,7 +260,7 @@ type BootstrapPayload = {
 
 function applySignedInBootstrap(
   payload: BootstrapPayload,
-  currentUser: NonNullable<ReturnType<typeof resolveRequestUser>>,
+  { user: currentUser, session }: NonNullable<ReturnType<typeof resolveRequestAuth>>,
 ) {
   payload.user = {
     id: currentUser.id,
@@ -267,6 +269,7 @@ function applySignedInBootstrap(
     permissions: currentUser.permissions,
   };
   payload.authUser = currentUser.username;
+  if (session?.welcomePending ?? userOps.isWelcomePending(currentUser.id)) payload.welcome = true;
   const wrapped = currentUser.id > 0 ? wrappedSeason(APP_VERSION) : null;
   if (wrapped) payload.wrapped = { year: wrapped.year, preview: wrapped.preview };
   payload.rootFolderConfigured = Boolean(resolveDownloadRoot());
@@ -275,13 +278,12 @@ function applySignedInBootstrap(
 
 function buildBootstrapPayload(
   req: CredentialRequest,
-  resolvedUser?: ReturnType<typeof resolveRequestUser>,
+  auth: ReturnType<typeof resolveRequestAuth> = resolveRequestAuth(req),
 ) {
   const settings = dbOps.getSettings();
   const onboardingDone = settings.onboardingComplete;
-  const currentUser = resolvedUser === undefined ? resolveRequestUser(req) : resolvedUser;
   const authRequired =
-    onboardingDone && (Boolean(currentUser && currentUser.id > 0) || isAuthRequiredByConfig());
+    onboardingDone && (Boolean(auth && auth.user.id > 0) || isAuthRequiredByConfig());
 
   const oidcInfo = getOidcBootstrapInfo();
   const payload: BootstrapPayload = {
@@ -302,13 +304,13 @@ function buildBootstrapPayload(
   const connectInstanceId = getActiveConnectInstanceId();
   if (connectInstanceId) payload.connectInstanceId = connectInstanceId;
 
-  if (!currentUser) {
+  if (!auth) {
     payload.hubSignInEnabled = !req.viaConnect && isDirectHubSignInEnabled();
     if (payload.hubSignInEnabled) payload.hubSignInOrigin = SHARE_ORIGIN;
     return payload;
   }
 
-  applySignedInBootstrap(payload, currentUser);
+  applySignedInBootstrap(payload, auth);
   payload.metadataConfigured = !!settings.integrations.metadata?.baseUrl;
   payload.prowlarrConfigured = prowlarrClient.isConfigured();
   payload.ytdlpConfigured = getDownloadClient("ytdlp").isConfigured();
@@ -345,8 +347,9 @@ export default new Hono<AppEnv>()
     try {
       const settings = dbOps.getSettings();
       const credentials = requestCredentials(c);
-      const currentUser = resolveRequestUser(credentials);
-      const payload: HealthResponse = buildBootstrapPayload(credentials, currentUser);
+      const auth = resolveRequestAuth(credentials);
+      const currentUser = auth?.user;
+      const payload: HealthResponse = buildBootstrapPayload(credentials, auth);
       if (currentUser) {
         const artistCount = getCachedArtistCount();
         payload.library = {

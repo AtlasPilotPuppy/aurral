@@ -925,6 +925,7 @@ export interface UsersRow {
   api_key_hash: string | null;
   blend: number;
   supporter_prompt_at: number | null;
+  welcome_pending: number;
 }
 
 export interface WrappedReportsRow {

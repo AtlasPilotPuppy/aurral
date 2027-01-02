@@ -295,7 +295,8 @@ contain additional fields. Arrays can be empty. Fields marked nullable can be
 | `POST /api/playlists/jobs/:jobId/deny`       | Requires `addAlbum` and control of the blocked job                                                                                                                                                                                                                         | Boolean `success`                                                                                                                                                                                                                                                                          |
 
 `user` contains numeric `id`, strings `username` and `role`, and object
-`permissions`. An authenticated bootstrap also includes `user`.
+`permissions`. An authenticated bootstrap also includes `user`, and `welcome: true` until an
+account added after setup has picked artists or skipped them.
 
 Discovery artist entries contain nullable string `id` and `image`, strings
 `name` and `type`, and array `tags`. Search artist entries contain string `id`,

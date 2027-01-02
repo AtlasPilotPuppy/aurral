@@ -483,7 +483,7 @@ function Onboarding() {
       );
       if (token) setStoredAuth({ token });
       invalidateBootstrapCache();
-      navigate("/welcome", { replace: true });
+      navigate("/welcome", { replace: true, state: { setup: true } });
       if (!(await refreshAuth())) window.location.reload();
     } catch (e) {
       setError(getApiErrorMessage(e, "Failed to save"));

@@ -331,7 +331,7 @@ These routes require a signed-in user. The [app API contract](/api/app-contract/
 | `GET`    | `/api/discover/playlists/:provider/:playlistId/cover`   | Get a playlist cover. Optional width `w`                                                                              |
 | `POST`   | `/api/discover/playlists/:provider/:playlistId/library` | Sync a playlist. Requires `accessPlaylists`                                                                           |
 | `GET`    | `/api/discover/feedback`                                | Discovery feedback                                                                                                    |
-| `POST`   | `/api/discover/feedback/artists`                        | Save onboarding artists as Favorites and refresh recommendations                                                      |
+| `POST`   | `/api/discover/feedback/artists`                        | Save onboarding artists as Favorites and refresh recommendations. An empty list skips them                            |
 | `POST`   | `/api/discover/feedback/restore`                        | Undo feedback changes using `removeIds` and `entries`                                                                 |
 | `POST`   | `/api/discover/feedback`                                | Record discovery feedback                                                                                             |
 | `DELETE` | `/api/discover/feedback/:id`                            | Delete discovery feedback                                                                                             |
