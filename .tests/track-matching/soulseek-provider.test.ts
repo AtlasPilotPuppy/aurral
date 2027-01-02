@@ -1277,6 +1277,16 @@ test("scene filenames match single-word, underscore-prefixed, multi-disc, and co
   }
 });
 
+test("a file crediting the requested artist with a guest matches in a folder that names no artist", async () => {
+  const request = { artistName: "Alan Walker", trackName: "Alone, Pt. II" };
+  const names = (credit: string) => `World Of Walker/03 - ${credit} - Alone, Pt. II.flac`;
+  const taken = async (file: string) =>
+    usableFileNames(await evaluate([result({ user: "peer", file })], request));
+  for (const credit of ["Alan Walker & Ava Max", "Alan Walker, Ava Max", "K-391 x Alan Walker"])
+    assert.deepEqual(await taken(names(credit)), [names(credit)], credit);
+  assert.deepEqual(await taken(names("Ava Max & K-391")), []);
+});
+
 test("a repeated title is rejected at the other place only on the first disc (#2635)", async () => {
   for (const [discNumber, rejected] of [
     [1, true],

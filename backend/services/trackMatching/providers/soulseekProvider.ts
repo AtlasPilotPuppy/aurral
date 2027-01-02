@@ -13,6 +13,7 @@ import {
   type CandidateTrack,
   type RawCandidate,
 } from "../candidateNormalizer.ts";
+import { creditedArtists } from "../nativeMatcher.ts";
 import type { SearchTrackRequest } from "../trackIdentity.ts";
 import { getNormalizedText } from "../../providers/metadataRanking.ts";
 import {
@@ -363,7 +364,9 @@ function parseFilenameArtistTitle(baseName: string, prepared: PreparedSoulseekRe
   const isKnownArtist = (name: string) =>
     prepared.normalizedArtistSet.size === 0
       ? !isNumericSegment(name)
-      : prepared.normalizedArtistSet.has(artistLabel(name));
+      : creditedArtists(name).some((artist) =>
+          prepared.normalizedArtistSet.has(artistLabel(artist)),
+        );
   const candidates = withoutNumber === raw ? [raw] : [withoutNumber, raw];
   for (const candidate of candidates) {
     const parsed = parseKnownFilenamePair(

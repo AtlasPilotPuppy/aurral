@@ -302,7 +302,7 @@ function coreArtist(name: string | null | undefined) {
 
 // "Kendrick Lamar, Drake" and "Blue Swede & Björn Skifs" credit each of
 // their artists. "AC/DC" has no spaces around its slash and stays whole.
-function creditedArtists(credit: string | null | undefined) {
+export function creditedArtists(credit: string | null | undefined) {
   const whole = coreArtist(credit);
   const parts = whole
     .split(/\s*[,;]\s*|\s+(?:&|\/|x|×)\s+/iu)
