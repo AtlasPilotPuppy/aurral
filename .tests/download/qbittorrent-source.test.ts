@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
-import fs, { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { access, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, test, vi, type TestContext } from "vite-plus/test";
@@ -969,6 +969,18 @@ async function lowlandsTorrent(
     });
 }
 
+const lowlandsTrackJob = () =>
+  createTrackedJob(
+    downloadTracker,
+    {
+      artistName: "Glass Coast",
+      trackName: "Night Drive",
+      albumName: "Lowlands",
+      durationMs: 1000,
+    },
+    "qbittorrent-source",
+  );
+
 async function runPipeline(start: Payload, last?: string) {
   const fail = async (_payload: Payload, _job: unknown, message: string) => {
     throw new Error(message);
@@ -1150,49 +1162,51 @@ test("discarding a private torrent clears its kept files", async () => {
   );
 });
 
-test("a finished torrent Aurral can't take files from fails with the cause and isn't downloaded again", async (t) => {
+test("a finished torrent whose files Aurral can't copy fails with the cause and isn't downloaded again", async (t) => {
   t.onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  const cases = [
-    {
-      prepare: () => rm(path.join(folder, "Glass Coast - Lowlands"), { recursive: true }),
-      error: /can't find .*Glass Coast - Lowlands.* Add a remote path mapping for qBittorrent/,
-    },
-    {
-      prepare: async () => {
-        const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
-        vi.spyOn(fs, "link").mockRejectedValue(full);
-        vi.spyOn(fs, "copyFile").mockRejectedValue(full);
-      },
-      error: /Aurral couldn't copy .*Night Drive\.flac: no space left on device$/,
-    },
-  ];
-  for (const { prepare, error } of cases) {
-    db.exec("DELETE FROM rejected_download_sources");
-    await rm(folder, { recursive: true, force: true });
-    await mkdir(folder);
-    fake.torrents = [];
-    fake.added = [];
-    fake.deleted = [];
-    await lowlandsTorrent();
-    await prepare();
-    const jobId = createTrackedJob(
-      downloadTracker,
-      { artistName: "Glass Coast", trackName: "Night Drive", albumName: "Lowlands" },
-      "qbittorrent-source",
-    );
-    const search = { jobId, phase: "search", source: "qbittorrent" } as const;
+  const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  vi.spyOn(fs, "link").mockRejectedValue(full);
+  vi.spyOn(fs, "copyFile").mockRejectedValue(full);
+  await lowlandsTorrent();
+  const jobId = lowlandsTrackJob();
+  const search = { jobId, phase: "search", source: "qbittorrent" } as const;
 
-    await assert.rejects(runPipeline(search), error);
-    await assert.rejects(runPipeline(search), /No matching album/);
-    assert.equal(fake.added.length, 1);
-    assert.deepEqual(fake.deleted, []);
-    assert.match(
-      fake.torrents.find((torrent) => torrent.hash === "h1")?.tags ?? "",
-      /aurral-rejected/,
+  await assert.rejects(
+    runPipeline(search),
+    /Aurral couldn't copy .*Night Drive\.flac: no space left on device$/,
+  );
+  await assert.rejects(runPipeline(search), /No matching album/);
+  assert.equal(fake.added.length, 1);
+  assert.deepEqual(fake.deleted, []);
+  assert.match(fake.torrents[0]?.tags ?? "", /aurral-rejected/);
+});
+
+test("Aurral adds no more torrents while it can't see a finished one, then takes the song from it", async () => {
+  await lowlandsTorrent(undefined, { hash: "5fac2723600ed4e3784feb464a216a43e5b98b96" });
+  fake.releases.push(release("other", "Glass Coast - Lowlands (2020) [MP3 320]", 50));
+  const album = path.join(folder, "Glass Coast - Lowlands");
+  await rename(album, `${album} elsewhere`);
+  const jobId = lowlandsTrackJob();
+  const search = { jobId, phase: "search", source: "qbittorrent" } as const;
+
+  for (const attempt of ["first", "second"]) {
+    await assert.rejects(
+      runPipeline(search),
+      /can't find .*Glass Coast - Lowlands\. Add a remote path mapping for qBittorrent/,
+      attempt,
     );
+    assert.equal(fake.added.length, 1, attempt);
   }
+  assert.match(fake.torrents[0]?.tags ?? "", /aurral-unreadable/);
+
+  await rename(`${album} elsewhere`, album);
+  fake.duplicateStatus = 409;
+  await runPipeline(search);
+  assert.equal(trackedJob(downloadTracker, jobId).status, "done");
+  assert.equal(fake.torrents.length, 1);
+  assert.doesNotMatch(fake.torrents[0]?.tags ?? "", /aurral-unreadable/);
 });
 
 test("a track request downloads the whole album when the file names don't show the track, and picks it by its tags", async () => {

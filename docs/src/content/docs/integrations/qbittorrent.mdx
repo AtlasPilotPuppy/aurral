@@ -18,6 +18,8 @@ Aurral searches your torrent indexers in [Prowlarr](/integrations/usenet/#prowla
 
 When qBittorrent reports its downloads under another path than Aurral sees, add a mapping in **Settings > Downloads > Remote path mappings**, with **Applies to** set to **qBittorrent**.
 
+If Aurral can't find a finished torrent, it tags it `aurral-unreadable` and adds no more torrents, since those would end the same way. The failed download shows the folder Aurral looked for. Once Aurral can see that torrent, or you remove it from qBittorrent, downloads continue. Retrying the song uses the finished torrent.
+
 ## Behavior
 
 Torrents hold albums, so for a single track Aurral searches for the track's album. Once qBittorrent has the torrent's file list, Aurral checks it against the release and tells qBittorrent to download only the tracks you asked for. When every audio file is clearly named and none matches the requested track, Aurral skips that torrent before downloading and tries the next release. When the file names don't show the release or the track, the whole album downloads and Aurral checks the files by their tags.

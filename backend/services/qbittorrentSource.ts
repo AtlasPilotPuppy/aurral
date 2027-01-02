@@ -32,7 +32,7 @@ import {
 } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { logger } from "./logger.ts";
-import { IMPORTED_TAG, qbittorrentClient, tagList } from "./qbittorrentClient.ts";
+import { IMPORTED_TAG, qbittorrentClient, REJECTED_TAG, tagList } from "./qbittorrentClient.ts";
 
 type ProwlarrSearchRelease = Awaited<ReturnType<typeof prowlarrClient.search>>[number];
 
@@ -58,7 +58,9 @@ const STOPPED_STATES = new Set(["stoppedUP", "pausedUP"]);
 const METADATA_STOPPED_STATES = new Set(["stoppedDL", "pausedDL"]);
 const downloading = (torrent: { progress: number; state: string }) =>
   torrent.progress < 1 || BUSY_STATES.has(torrent.state);
-const REJECTED_TAG = "aurral-rejected";
+// A finished torrent Aurral can't see. While it stays that way the next one
+// would end the same, so Aurral adds no more.
+const UNREADABLE_TAG = "aurral-unreadable";
 const STALL_SECONDS = 60 * 60;
 const MANUAL_RESULTS = 100;
 const REOPEN_WAIT_MS = 5000;
@@ -84,7 +86,7 @@ const keepOnDiscard = (torrent: {
 
 const failure = (error: unknown) => asAppError(error)?.message || String(error);
 const isDownloadTag = (tag: string) =>
-  tag.startsWith("aurral-") && tag !== IMPORTED_TAG && tag !== REJECTED_TAG;
+  tag.startsWith("aurral-") && ![IMPORTED_TAG, REJECTED_TAG, UNREADABLE_TAG].includes(tag);
 const downloadTags = (tags: string) => tagList(tags).filter(isDownloadTag);
 
 // qBittorrent keeps tags after their last torrent goes away. Losing one must
@@ -236,6 +238,33 @@ const dropKeptFilesIfUnchanged = db.transaction((tag: string, linked: ReadonlySe
   return false;
 });
 
+// What keeps Aurral from reading a torrent where qBittorrent saved it, or
+// null. It looks at the torrent's top folder, or its only file, so one odd file
+// name in it doesn't count.
+async function unreadableReason(torrent: { save_path: string }, fileName: string) {
+  const [top] = fileName.split("/");
+  const local = resolveLocalPath(`${torrent.save_path}/${top}`, getPathMappings("qbittorrent"));
+  try {
+    await fs.access(local, fs.constants.R_OK);
+    return null;
+  } catch (error) {
+    return asAppError(error)?.code === "ENOENT"
+      ? `Aurral can't find ${local}. Add a remote path mapping for qBittorrent.`
+      : `Aurral can't read ${local}: ${failure(error)}`;
+  }
+}
+
+async function assertTorrentsReadable() {
+  let problem: string | null = null;
+  for (const torrent of await qbittorrentClient.torrentsTagged(UNREADABLE_TAG)) {
+    const files = await qbittorrentClient.torrentFiles(torrent.hash);
+    const downloaded = files.find((file) => file.priority > 0);
+    problem = downloaded ? await unreadableReason(torrent, downloaded.name) : null;
+    if (!problem) return deleteDownloadTags([UNREADABLE_TAG]);
+  }
+  if (problem) throw new DownloadSourceError(problem);
+}
+
 // The finished download stays in qBittorrent to seed. Aurral links the audio
 // files it kept into the folder it gave the download, or copies them across
 // disks. A private torrent downloaded in full still only links the files
@@ -253,7 +282,13 @@ async function linkAudioFiles(
       isAudioFile(file.name) &&
       !path.relative(directory, path.join(directory, file.name)).startsWith(".."),
   );
-  if (files.length === 0) throw new DownloadSourceError("The torrent has no audio files");
+  const [first] = files;
+  if (!first) throw new DownloadSourceError("The torrent has no audio files");
+  const unreadable = await unreadableReason(torrent, first.name);
+  if (unreadable) {
+    await qbittorrentClient.addTag(torrent.hash, UNREADABLE_TAG);
+    throw new DownloadSourceError(unreadable);
+  }
   const mappings = getPathMappings("qbittorrent");
   for (const file of files) {
     const from = resolveLocalPath(`${torrent.save_path}/${file.name}`, mappings);
@@ -265,11 +300,7 @@ async function linkAudioFiles(
       .link(from, target)
       .catch(() => fs.copyFile(from, target))
       .catch((error: unknown) => {
-        throw new DownloadFailedError(
-          asAppError(error)?.code === "ENOENT"
-            ? `Aurral can't find ${from}. Add a remote path mapping for qBittorrent.`
-            : `Aurral couldn't copy ${from}: ${failure(error)}`,
-        );
+        throw new DownloadFailedError(`Aurral couldn't copy ${from}: ${failure(error)}`);
       });
   }
 }
@@ -382,6 +413,7 @@ export const qbittorrentSource = {
         .map((release) => toManualTorrentResult(release, fallbackArtist));
     },
     async download({ result }) {
+      await assertTorrentsReadable();
       const tag = `aurral-${randomUUID()}`;
       const data = v.parse(releaseData, result.data);
       const torrent = await fetchTorrent(data);

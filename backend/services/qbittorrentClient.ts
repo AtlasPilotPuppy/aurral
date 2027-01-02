@@ -10,6 +10,7 @@ import { prowlarrClient, type SeedLimits } from "./prowlarrClient.ts";
 import { normalizeBaseUrl } from "./usenetClientCommon.ts";
 
 export const IMPORTED_TAG = "aurral-imported";
+export const REJECTED_TAG = "aurral-rejected";
 const DOWNLOAD_TAG = /^aurral-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 export const tagList = (tags: string) =>
@@ -314,7 +315,8 @@ export class QbittorrentClient {
     const tags = tagList(existing.tags);
     const current = tags.findLast((entry) => DOWNLOAD_TAG.test(entry));
     if (current) return current;
-    if (!tags.includes(IMPORTED_TAG) || existing.progress < 1) return null;
+    const finished = tags.includes(IMPORTED_TAG) || tags.includes(REJECTED_TAG);
+    if (!finished || existing.progress < 1) return null;
     await this.addTag(existing.hash, tag);
     return tag;
   }
