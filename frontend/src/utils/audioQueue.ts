@@ -42,6 +42,40 @@ export type QueueSource = {
   href?: string;
 };
 
+export function libraryQueueFilter({
+  nextOffset: _offset,
+  hasMore: _hasMore,
+  partial: _partial,
+  ...filter
+}: LibraryQueueSpec): LibraryQueueFilter {
+  return filter;
+}
+
+export function buildBaseLibraryQueueSpec(
+  spec: LibraryQueueSpec,
+  shouldShuffle: boolean,
+): LibraryQueueSpec {
+  if (!shouldShuffle) return spec;
+  const { direction: _direction, nextOffset: _offset, ...filters } = spec;
+  return { ...filters, hasMore: spec.partial || spec.hasMore };
+}
+
+export function buildRefilledLibrarySource(
+  librarySource: QueueSource,
+  librarySpec: LibraryQueueSpec,
+  shuffle: boolean,
+  offset: number,
+  addedCount: number,
+  hasMore: boolean,
+): QueueSource {
+  return {
+    ...librarySource,
+    libraryQueue: shuffle
+      ? { ...buildBaseLibraryQueueSpec(librarySpec, true), partial: true, hasMore }
+      : { ...librarySpec, nextOffset: offset + addedCount, hasMore },
+  };
+}
+
 export const AUTOPLAY_SOURCE: QueueSource = { type: "autoplay", id: "autoplay", label: "Autoplay" };
 
 export function withOrigin(source: QueueSource | null, href: string): QueueSource | null {

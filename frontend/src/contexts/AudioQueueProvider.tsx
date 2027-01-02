@@ -14,8 +14,11 @@ import {
 import { getBrowserStorage, getMediaSession } from "../utils/browserCapabilities.ts";
 import {
   AUTOPLAY_SOURCE,
+  buildBaseLibraryQueueSpec,
+  buildRefilledLibrarySource,
   getUpcomingTracks,
   isAutoplayEntry,
+  libraryQueueFilter,
   radioSeedFor,
   initialQueueState,
   normalizeQueueTrack,
@@ -274,14 +277,7 @@ async function fetchLibraryQueue(
   const { tracks, hasMore } = await parseResponse(
     libraryTracksClient.tracks.queue.$post({
       json: {
-        kind: spec.kind,
-        source: spec.source,
-        query: spec.query,
-        genre: spec.genre,
-        status: spec.status,
-        artistId: spec.artistId,
-        favorite: spec.favorite,
-        sort: spec.sort,
+        ...libraryQueueFilter(spec),
         direction: shuffle ? undefined : spec.direction,
         shuffle,
         offset: shuffle ? undefined : (offset ?? spec.nextOffset ?? 0),
@@ -485,15 +481,6 @@ function writeStoredQueue(value: string | null) {
   }
 }
 
-function buildBaseLibraryQueueSpec(
-  spec: LibraryQueueSpec,
-  shouldShuffle: boolean,
-): LibraryQueueSpec {
-  if (!shouldShuffle) return spec;
-  const { direction: _direction, nextOffset: _offset, ...filters } = spec;
-  return { ...filters, hasMore: spec.partial || spec.hasMore };
-}
-
 function resolveRefillableLibrarySpec(state: QueueState, exhausted: boolean) {
   if (exhausted || repeatsTrack(state.repeatMode)) return null;
   const librarySource = state.source?.libraryQueue ? state.source : null;
@@ -503,32 +490,6 @@ function resolveRefillableLibrarySpec(state: QueueState, exhausted: boolean) {
   if (remainingAfterCurrent > RADIO_REFILL_AT) return null;
   if (!state.isShuffleEnabled && librarySpec.nextOffset == null) return null;
   return { librarySource, librarySpec };
-}
-
-function buildRefilledLibrarySource(
-  librarySource: QueueSource,
-  librarySpec: LibraryQueueSpec,
-  shuffle: boolean,
-  offset: number,
-  addedCount: number,
-  hasMore: boolean,
-): QueueSource {
-  return {
-    ...librarySource,
-    libraryQueue: shuffle
-      ? {
-          source: librarySpec.source,
-          query: librarySpec.query,
-          genre: librarySpec.genre,
-          status: librarySpec.status,
-          artistId: librarySpec.artistId,
-          favorite: librarySpec.favorite,
-          sort: librarySpec.sort,
-          partial: true,
-          hasMore,
-        }
-      : { ...librarySpec, nextOffset: offset + addedCount, hasMore },
-  };
 }
 
 function recentNonPreviewTracks(state: QueueState) {

@@ -625,3 +625,97 @@ test("a song outside the Library stays a favorite without downloading and carrie
   assert.equal((await save(false)).status, 200);
   assert.deepEqual(await entries("songs=1"), []);
 });
+
+test("playing favorites includes the songs on favorite albums, once and in album order", async () => {
+  const listeners = ["favorite-player", "other-player"].map((name) => {
+    const listener = userOps.getUserById(userOps.createUser(name, "hash")!.id);
+    assert.ok(listener);
+    return listener;
+  });
+  const listener = requireFixture(listeners[0]);
+  const otherListener = requireFixture(listeners[1]);
+  const addAlbum = (
+    name: string,
+    songs: { title: string; disc?: number; available?: boolean }[],
+  ) => {
+    const album = upsertLibraryAlbum({
+      identityKey: `queue-${name}`,
+      artistId: artist.id,
+      title: name,
+      albumArtist: artist.name,
+    });
+    return songs.map(({ title, disc = 1, available = true }, index) => {
+      const song = upsertLibraryTrack({
+        identityKey: `queue-${title}`,
+        title,
+        artistName: artist.name,
+      });
+      linkLibraryAlbumTrack({
+        albumId: album.id,
+        trackId: song.id,
+        discNumber: disc,
+        trackNumber: index + 1,
+      });
+      upsertLibraryMediaFile({
+        trackId: song.id,
+        albumId: album.id,
+        source: "aurral",
+        path: `/library/${name}/${title}.flac`,
+        format: "flac",
+        available,
+      });
+      return song.id;
+    });
+  };
+  const [discTwo, opener, second] = addAlbum("Double", [
+    { title: "Disc two", disc: 2 },
+    { title: "Opener" },
+    { title: "Second" },
+    { title: "Missing", available: false },
+  ]);
+  const [single] = addAlbum("Loose", [{ title: "Single" }, { title: "Not a favorite" }]);
+  const star = db.prepare(
+    "INSERT INTO subsonic_stars (user_id, entity_kind, entity_key, created_at) VALUES (?, ?, ?, ?)",
+  );
+  star.run(listener.id, "song", "queue-Single", 2000);
+  star.run(listener.id, "album", "queue-Double", 1000);
+  star.run(listener.id, "song", "queue-Second", 3000);
+  star.run(listener.id, "artist", "other-artist", 4000);
+  star.run(otherListener.id, "song", "other-track", 1000);
+
+  const play = async (body: Record<string, unknown>, signedIn = listener) => {
+    const response = await postLibrary("/tracks/queue", { favorite: true, ...body }, signedIn);
+    assert.equal(response.status, 200);
+    const queue = (await response.json()) as {
+      tracks: { libraryTrackId: number }[];
+      hasMore: boolean;
+    };
+    return { ids: queue.tracks.map((entry) => entry.libraryTrackId), hasMore: queue.hasMore };
+  };
+  const all = { favoriteAlbums: true, sort: "favorited" };
+  const album = [opener, second, discTwo];
+
+  assert.deepEqual((await play(all)).ids, [single, ...album]);
+  assert.deepEqual((await play({ ...all, direction: "desc" })).ids, [...album, single]);
+  assert.deepEqual(await play({ ...all, limit: 3 }), {
+    ids: [single, opener, second],
+    hasMore: true,
+  });
+  assert.deepEqual(await play({ ...all, limit: 3, offset: 3 }), { ids: [discTwo], hasMore: false });
+  const shuffled = await play({ favoriteAlbums: true, shuffle: true, exclude: [opener] });
+  assert.deepEqual(new Set(shuffled.ids), new Set([single, second, discTwo]));
+  assert.equal(shuffled.ids.length, 3);
+
+  assert.deepEqual((await play({ sort: "favorited" })).ids, [second, single]);
+  assert.deepEqual((await play({ kind: "albums", sort: "favorited" })).ids, album);
+  assert.deepEqual((await play(all, otherListener)).ids, [otherTrack.id]);
+
+  const totals = async (type: string) => {
+    const page = await library(listener).request(`/library/favorites/page?type=${type}`);
+    const { trackTotal, albumTotal } = (await page.json()) as Record<string, number>;
+    return { trackTotal, albumTotal };
+  };
+  assert.deepEqual(await totals("all"), { trackTotal: 2, albumTotal: 1 });
+  assert.deepEqual(await totals("albums"), { trackTotal: 0, albumTotal: 1 });
+  assert.deepEqual(await totals("artists"), { trackTotal: 0, albumTotal: 0 });
+});

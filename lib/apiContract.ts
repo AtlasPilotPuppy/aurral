@@ -85,6 +85,7 @@ export const API_FEATURES = [
   "ownShareOrigin",
   "pairPage",
   "pluginCatalogAlbumActions",
+  "favoriteAlbumQueue",
   DESKTOP_API_FEATURE,
   DESKTOP_HUB_SIGN_IN_FEATURE,
   DESKTOP_OIDC_SIGN_IN_FEATURE,

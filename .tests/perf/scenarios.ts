@@ -917,6 +917,20 @@ const pages: HttpScenario[] = [
     check: populated("tracks", 100),
   },
   {
+    name: "play favorites with albums, next 50",
+    method: "POST",
+    json: {
+      kind: "tracks",
+      favorite: true,
+      favoriteAlbums: true,
+      sort: "favorited",
+      limit: 50,
+      offset: 100,
+    },
+    requests: () => ["/api/library/tracks/queue"],
+    check: populated("tracks", 50),
+  },
+  {
     name: "load saved queue, 100 tracks",
     requests: () => ["/api/play-queue"],
     check: populated("queue.tracks", 100),

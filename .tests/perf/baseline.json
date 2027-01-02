@@ -12,7 +12,7 @@
       "cold": 1,
       "warm": 1
     },
-    "bytes": 2613,
+    "bytes": 2686,
     "scans": [
       "users"
     ]
@@ -395,7 +395,7 @@
       "cold": 1,
       "warm": 1
     },
-    "bytes": 68465,
+    "bytes": 68481,
     "scans": [
       "library_rollup_dirty"
     ]
@@ -2636,6 +2636,28 @@
     },
     "firstBytes": 49773,
     "bytes": 49805,
+    "scans": [
+      "library_rollup_dirty"
+    ]
+  },
+  "play favorites with albums, next 50": {
+    "queries": {
+      "cold": 13,
+      "warm": 13
+    },
+    "rows": {
+      "cold": 528,
+      "warm": 528
+    },
+    "sorts": {
+      "cold": 11,
+      "warm": 11
+    },
+    "fullScans": {
+      "cold": 1,
+      "warm": 1
+    },
+    "bytes": 24524,
     "scans": [
       "library_rollup_dirty"
     ]

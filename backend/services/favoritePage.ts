@@ -36,24 +36,26 @@ function favoriteRows(user: RequestUser, options: Options) {
   const playable = new Set<string>();
   const rows: { time: number; entry: Entry }[] = [];
   let trackTotal = 0;
+  let albumTotal = 0;
   for (const kind of kinds) {
     if (options.type !== "all" && kind !== options.type) continue;
     const entity = entities[kind];
     if (!favorites[entity].size) continue;
     const items = getPlayableFavorites(kind, favorites, { ensureRollups: false });
     if (kind === "tracks") trackTotal = items.length;
+    if (kind === "albums") albumTotal = items.length;
     for (const { id, time, key } of items) {
       playable.add(entity + ":" + key);
       rows.push({ time, entry: { kind, id } });
     }
   }
   rows.push(...catalogRows(user.id, options, playable));
-  return { keys, rows, trackTotal };
+  return { keys, rows, trackTotal, albumTotal };
 }
 
 export function favoritePage(user: RequestUser, options: Options) {
   ensureLibraryRollups(db);
-  const { keys, rows, trackTotal } = favoriteRows(user, options);
+  const { keys, rows, trackTotal, albumTotal } = favoriteRows(user, options);
   const direction = options.direction === "desc" ? 1 : -1;
   rows.sort((a, b) => direction * (a.time - b.time));
   const size = pageSize(options.pageSize ?? 100, 100);
@@ -65,5 +67,5 @@ export function favoritePage(user: RequestUser, options: Options) {
       ? [toPublicLibrary(hydrateFavoriteItems(kind, ids, { ensureRollups: false }), keys)]
       : [];
   });
-  return { entries, pages, total: rows.length, trackTotal };
+  return { entries, pages, total: rows.length, trackTotal, albumTotal };
 }

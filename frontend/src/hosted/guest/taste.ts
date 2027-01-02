@@ -70,7 +70,7 @@ export const taste = new Hono()
       kind: "catalog",
       item: { ...item, image },
     }));
-    return c.json({ entries, pages: [], total: rows.length, trackTotal: 0 });
+    return c.json({ entries, pages: [], total: rows.length, trackTotal: 0, albumTotal: 0 });
   })
   .get("/discover/feedback", (c) => c.json({ feedback: readGuest().feedback }))
   .post("/discover/feedback", async (c) => {

@@ -1523,6 +1523,7 @@ type LibraryTrackQueueOptions = {
   artistId?: string | number | null;
   userId?: number | null;
   favorites?: LibraryFavorites | null;
+  favoriteAlbums?: boolean;
   shuffle?: boolean;
   offset?: number;
   limit?: number;
@@ -1574,6 +1575,37 @@ function buildQueueQuery(input: PageQueryInput) {
   };
 }
 
+/** Favorite songs plus every song on a favorite album. An album keeps its songs together. */
+function buildFavoriteQueueQuery(input: PageQueryInput): ReturnType<typeof buildQueueQuery> {
+  const favorited = { ...input, sort: "favorited" };
+  const albums = buildQueueQuery({ ...favorited, kind: "albums" });
+  const songs = buildQueueQuery({ ...favorited, kind: "tracks" });
+  const latestFirst = input.direction === "desc" ? "ASC" : "DESC";
+  return {
+    from: `FROM (
+      WITH album_songs AS (
+        SELECT track.id, MAX(favorite.value) AS favorited, album.id AS album_id,
+          album_track.disc_number, album_track.track_number
+        ${albums.from} WHERE ${albums.where} GROUP BY track.id
+      )
+      SELECT * FROM album_songs
+      UNION ALL
+      SELECT track.id, favorite.value, NULL, NULL, NULL
+      ${songs.from} WHERE ${songs.where} AND track.id NOT IN (SELECT id FROM album_songs)
+      ${songs.groupBy ? `GROUP BY ${songs.groupBy}` : ""}
+    ) AS favorite_song`,
+    idExpression: "favorite_song.id",
+    where: "1 = 1",
+    parameters: [...albums.parameters, ...songs.parameters],
+    orderBy: `favorited ${latestFirst}, album_id, disc_number, track_number, favorite_song.id`,
+    orderParameters: [],
+    groupBy: null,
+  };
+}
+
+const trackQueueQuery = (input: PageQueryInput, favoriteAlbums = false) =>
+  favoriteAlbums && input.favorites ? buildFavoriteQueueQuery(input) : buildQueueQuery(input);
+
 export function getLibraryTrackQueueIds(options: LibraryTrackQueueOptions = {}): {
   trackIds: number[];
   hasMore: boolean;
@@ -1588,25 +1620,28 @@ export function getLibraryTrackQueueIds(options: LibraryTrackQueueOptions = {}):
     if (sampled) return sampled;
   }
 
-  const queryDefinition = buildQueueQuery({
-    kind: options.kind ?? "tracks",
-    sourceFilter: req.sourceFilter,
-    availableOnly: true,
-    query: req.query,
-    genre: req.genre,
-    status: req.status,
-    sort: req.sort,
-    direction: req.direction,
-    artistId: req.artistId,
-    albumId: null,
-    userId: req.userId,
-    favorites: req.favorites,
-  });
+  const queryDefinition = trackQueueQuery(
+    {
+      kind: options.kind ?? "tracks",
+      sourceFilter: req.sourceFilter,
+      availableOnly: true,
+      query: req.query,
+      genre: req.genre,
+      status: req.status,
+      sort: req.sort,
+      direction: req.direction,
+      artistId: req.artistId,
+      albumId: null,
+      userId: req.userId,
+      favorites: req.favorites,
+    },
+    options.favoriteAlbums,
+  );
 
   const whereParts = [queryDefinition.where];
   const whereParams = [...queryDefinition.parameters];
   if (req.excludedIds.length > 0) {
-    whereParts.push("track.id NOT IN (SELECT value FROM json_each(?))");
+    whereParts.push(`${queryDefinition.idExpression} NOT IN (SELECT value FROM json_each(?))`);
     whereParams.push(JSON.stringify(req.excludedIds));
   }
 

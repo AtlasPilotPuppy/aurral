@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
 
 import {
+  buildRefilledLibrarySource,
+  libraryQueueFilter,
   AUTOPLAY_SOURCE,
   getUpcomingTracks,
   initialQueueState,
@@ -1153,5 +1155,27 @@ test("only capable servers get a second clip source", async () => {
   assert.deepEqual(previewClips(queued, staged, true), { src: staged });
   assert.deepEqual(previewClips({ ...queued, isPreview: false }, "/library", true), {
     src: "/library",
+  });
+});
+
+test("a Library queue keeps its whole filter when it loads more songs", () => {
+  const filter = {
+    kind: "albums",
+    favorite: true,
+    favoriteAlbums: true,
+    sort: "favorited",
+  } as const;
+  const spec = { ...filter, direction: "asc", nextOffset: 50, hasMore: true, partial: true };
+  const source = { type: "native-library", id: "library" };
+
+  assert.deepEqual(libraryQueueFilter(spec), { ...filter, direction: "asc" });
+  assert.deepEqual(buildRefilledLibrarySource(source, spec, true, 0, 50, false).libraryQueue, {
+    ...filter,
+    partial: true,
+    hasMore: false,
+  });
+  assert.deepEqual(buildRefilledLibrarySource(source, spec, false, 50, 50, true).libraryQueue, {
+    ...spec,
+    nextOffset: 100,
   });
 });
