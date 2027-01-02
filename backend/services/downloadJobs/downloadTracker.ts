@@ -1327,11 +1327,12 @@ export class DownloadTracker {
 
   fillSourceVideoId(id: string | null | undefined, sourceVideoId: string | null | undefined) {
     const job = sourceVideoId ? this.getJob(id) : null;
-    if (!job || !sourceVideoId || job.sourceVideoId) return;
+    if (!job || !sourceVideoId || job.sourceVideoId) return false;
     saveFields(job.id, { sourceVideoId });
     // A rejection of the video from before it was known is dropped, since it was judged as
     // a search result by a name that is not the playlist's.
     forgetRejectedSource(job, "ytdlp", sourceVideoId);
+    return true;
   }
 
   setAlbumGrabAttempted(id: string, albumGrabAttempted: boolean) {

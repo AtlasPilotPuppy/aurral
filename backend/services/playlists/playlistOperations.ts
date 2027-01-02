@@ -704,6 +704,19 @@ function assertStaticPlaylistUpdateAllowed(
   }
 }
 
+function learnSourceVideoIds(
+  normalizedTracks: PlaylistTrack[],
+  assigned: Map<number, StaticPlaylist["tracks"][number]>,
+) {
+  const learnedBy: string[] = [];
+  for (const [index, { canonicalJobId }] of assigned) {
+    const videoId = normalizedTracks[index]?.sourceVideoId;
+    if (downloadTracker.fillSourceVideoId(canonicalJobId, videoId) && canonicalJobId)
+      learnedBy.push(canonicalJobId);
+  }
+  return learnedBy;
+}
+
 async function applyStaticPlaylistUpdateInsideLock({
   safePlaylistId,
   safeName,
@@ -764,9 +777,7 @@ async function applyStaticPlaylistUpdateInsideLock({
       : [buildPlaylistTrackIdentity],
   );
   // A kept download names its video first, so a same-named video gets its own.
-  for (const [index, { canonicalJobId }] of assigned) {
-    downloadTracker.fillSourceVideoId(canonicalJobId, normalizedTracks[index]?.sourceVideoId);
-  }
+  const healedJobIds = learnSourceVideoIds(normalizedTracks, assigned);
   const linked = await linkTracksToLibrary(
     normalizedTracks.filter((_, index) => !assigned.has(index)),
     {
@@ -785,10 +796,24 @@ async function applyStaticPlaylistUpdateInsideLock({
       }),
     ),
     linked,
+    healedJobIds,
     tracksReused: assigned.size + linked.reusedCount,
     removedJobIds: unusedJobIds.filter((jobId) => !keptJobIds.has(jobId)),
     dropFiles: Boolean(mergeImportSource && lockedImportSource?.keepRemovedTracks === false),
   };
+}
+
+// A job that failed without its video is searched again now that the video is known.
+function requeueHealedJobs(healedJobIds: string[]) {
+  let healed = 0;
+  for (const jobId of healedJobIds) {
+    if (downloadTracker.getJob(jobId)?.status !== "failed") continue;
+    const reason = "Its YouTube video is known now";
+    if (!downloadTracker.setPending(jobId, reason, { asRetryCycle: true })) continue;
+    recordTrackJobSearching(downloadTracker.getJob(jobId));
+    healed += 1;
+  }
+  return healed;
 }
 
 async function finalizeStaticPlaylistUpdate(
@@ -800,9 +825,16 @@ async function finalizeStaticPlaylistUpdate(
     >;
   },
 ) {
-  const { playlist, linked, tracksReused = 0, removedJobIds = [], dropFiles } = result;
+  const {
+    playlist,
+    linked,
+    healedJobIds = [],
+    tracksReused = 0,
+    removedJobIds = [],
+    dropFiles,
+  } = result;
   await releaseLibraryJobs(safePlaylistId, removedJobIds, { dropFiles });
-  const tracksQueued = linked?.queuedJobIds.length ?? 0;
+  const tracksQueued = (linked?.queuedJobIds.length ?? 0) + requeueHealedJobs(healedJobIds);
   playlistManager.requestPlaylistSync([safePlaylistId]);
   if (tracksQueued > 0) recordPlaylistHistory(safePlaylistId, { tracksQueued });
   schedulePlaylistMbidEnrichment(safePlaylistId, {

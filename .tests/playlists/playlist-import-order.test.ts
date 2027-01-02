@@ -1663,6 +1663,83 @@ test("YouTube Music sync keeps an earlier download for the first of two same-nam
   }
 });
 
+test("a YouTube Music sync gives the video ids to tracks saved before and searches again the jobs that failed without one", async () => {
+  const originalStart = downloadWorker.start;
+  downloadWorker.start = async () => {};
+  vi.spyOn(youtubeMusicPlaylistClient, "getPlaylist").mockImplementation(async () => ({
+    id: "PLabcdefghij_123",
+    artworkUrl: null,
+    name: "Source title",
+    tracks: [
+      playlistTrack({
+        artistName: "music addicted",
+        trackName: "Old Song",
+        sourceVideoId: "abc123DEF45",
+      }),
+      playlistTrack({
+        artistName: "music addicted",
+        trackName: "New Song",
+        sourceVideoId: "zzz999ZZZ99",
+      }),
+      playlistTrack({ artistName: "music addicted", trackName: "Quiet Song" }),
+    ],
+    stats: { sourceItems: 3, unavailable: 0, podcast: 0, incomplete: 0, duplicate: 0 },
+    excluded: [],
+  }));
+  try {
+    const saved = linkTracks(
+      [
+        { artistName: "music addicted", trackName: "Old Song" },
+        { artistName: "music addicted", trackName: "Quiet Song" },
+      ],
+      "yt-sync",
+    );
+    const oldJobId = saved[0]!.canonicalJobId;
+    const quietJobId = saved[1]!.canonicalJobId;
+    for (const jobId of [oldJobId, quietJobId])
+      downloadTracker.setFailed(jobId, "No suitable search results");
+    const playlist = flowPlaylistConfig.createStaticPlaylist({
+      id: "yt-sync",
+      name: "YouTube Mix",
+      ownerUserId: 7,
+      tracks: saved,
+      importSource: {
+        provider: "youtube-music-playlist",
+        externalId: "PLabcdefghij_123",
+        syncEnabled: true,
+        syncIntervalHours: 24,
+      },
+    });
+    assert.equal(downloadTracker.getJob(oldJobId)?.sourceVideoId, null);
+
+    const result = await syncStaticPlaylistImport({
+      playlistId: playlist.id,
+      user: { id: 7 },
+      force: true,
+    });
+
+    assert.equal(result.skipped, false);
+    const tracks = requireFixture(flowPlaylistConfig.getStaticPlaylist(playlist.id)).tracks;
+    assert.deepEqual(
+      tracks.map((entry) => [entry.trackName, entry.sourceVideoId]),
+      [
+        ["Old Song", "abc123DEF45"],
+        ["New Song", "zzz999ZZZ99"],
+        ["Quiet Song", undefined],
+      ],
+    );
+    assert.equal(tracks[0]?.canonicalJobId, oldJobId);
+    assert.equal(downloadTracker.getJob(oldJobId)?.sourceVideoId, "abc123DEF45");
+    assert.equal(downloadTracker.getJob(tracks[1]!.canonicalJobId)?.sourceVideoId, "zzz999ZZZ99");
+    // The job that learned its video is searched again. One whose source gave no video is left as it was.
+    assert.equal(downloadTracker.getJob(oldJobId)?.status, "pending");
+    assert.equal(downloadTracker.getJob(quietJobId)?.status, "failed");
+  } finally {
+    downloadWorker.start = originalStart;
+    downloadWorker.stop();
+  }
+});
+
 test("Spotify sync logs replacement tracks and excluded entries separately from download jobs", async () => {
   const originalStart = downloadWorker.start;
   const originalListPlaylistTracks = spotifyClient.listPlaylistTracks;
