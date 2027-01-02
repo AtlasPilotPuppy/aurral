@@ -36,3 +36,13 @@ Plays on a speaker count toward the listening history of whoever queued the trac
 - Speakers play from signed links that expire after twelve hours and only work for the one track. Home Assistant can see these links and keeps them in its history.
 - If Home Assistant or a speaker is unreachable, the speaker shows as **Unavailable** in the Devices menu and the reason appears in **Settings > Speakers**. Playing in the browser is never affected.
 - Aurral keeps the queue it sent only while it's running. After a restart, the speaker keeps playing the current track and Aurral picks up from there.
+
+## Snapcast speakers
+
+Aurral can also drive [Snapcast](https://github.com/snapcast/snapcast) speakers through its speaker player, a separate service that runs beside Aurral. Home Assistant and Music Assistant aren't involved.
+
+Set `AURRAL_PLAYERS_URL` to the player's address, for example `ws://aurral-snapcast:4999`, and restart Aurral. The player's speakers appear in **Devices** for every user, with nothing to pair or switch on. They aren't listed in **Settings > Speakers**.
+
+The player's port has no password, so keep it on the private network it shares with Aurral and don't publish it.
+
+Playing on them works as described above. Songs that aren't in your Library play too, from previews. If the player restarts, choose a song again.
