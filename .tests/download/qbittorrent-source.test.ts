@@ -941,10 +941,10 @@ test("cleanup removes Aurral download tags no torrent carries, but keeps its cle
 async function lowlandsTorrent(
   name = (title: string, place: number) => `0${place} ${title}`,
   extra: Partial<Torrent> = {},
+  titles = ["Tide", "Night Drive"],
 ) {
   const album = path.join(folder, "Glass Coast - Lowlands");
   await mkdir(album);
-  const titles = ["Tide", "Night Drive"];
   for (const [index, title] of titles.entries())
     await writeFlacFixture(
       path.join(album, `${name(title, index + 1)}.flac`),
@@ -1563,24 +1563,34 @@ test("an album attempt rejects a release whose named files lack the requested bo
   assert.equal(trackedJob(downloadTracker, jobId).status, "done");
 });
 
-test("an album attempt still selects only the requested track when the torrent is a shorter edition that includes it", async (t) => {
-  await lowlandsTorrent();
-  const jobId = await lowlandsAlbumJob(t, ["Tide", "Night Drive", "Afterglow"]);
+test.for([
+  { torrent: "is a shorter edition that includes it", third: [], picked: [0, 1] },
+  {
+    torrent: "labels another track as an instrumental",
+    third: ["Afterglow - Instrumental"],
+    picked: [0, 1, 0],
+  },
+])(
+  "an album attempt still selects only the requested track when the torrent $torrent",
+  async ({ third, picked }, t) => {
+    await lowlandsTorrent(undefined, {}, ["Tide", "Night Drive", ...third]);
+    const jobId = await lowlandsAlbumJob(t, ["Tide", "Night Drive", "Afterglow"]);
 
-  await runPipeline({
-    jobId,
-    phase: "search",
-    source: "qbittorrent",
-    albumGrab: true,
-    albumGroupJobIds: [jobId],
-    releaseMbid: "lowlands-release",
-  });
-  assert.deepEqual(
-    fake.torrents[0]?.files.map((file) => file.priority),
-    [0, 1],
-  );
-  assert.equal(trackedJob(downloadTracker, jobId).status, "done");
-});
+    await runPipeline({
+      jobId,
+      phase: "search",
+      source: "qbittorrent",
+      albumGrab: true,
+      albumGroupJobIds: [jobId],
+      releaseMbid: "lowlands-release",
+    });
+    assert.deepEqual(
+      fake.torrents[0]?.files.map((file) => file.priority),
+      picked,
+    );
+    assert.equal(trackedJob(downloadTracker, jobId).status, "done");
+  },
+);
 
 test("an album attempt keeps all files when another requested track might be in an opaque file", async (t) => {
   const album = path.join(folder, "Glass Coast - Lowlands");

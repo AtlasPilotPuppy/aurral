@@ -10,7 +10,7 @@ import {
 } from "./trackMatching/postDownloadValidator.ts";
 import { resolveListingFileIsrcs } from "./trackMatching/isrcRecording.ts";
 import { mapRequest, trackRequestFor, type ReleaseManifest } from "./releaseManifest.ts";
-import { judgeRelease } from "./trackMatching/releaseJudge.ts";
+import { isPartialRelease, judgeRelease } from "./trackMatching/releaseJudge.ts";
 
 type ManifestJob = Parameters<typeof mapRequest>[1][number];
 type AlbumJob = ManifestJob & { upgradeForJobId?: string | null };
@@ -75,6 +75,9 @@ function trackMatchesRecordingEvidence(
   );
 }
 
+const relabeledTracks = (verdict: ReturnType<typeof judgeRelease>) =>
+  verdict.kind === "rejected" ? verdict.relabeled : [];
+
 function isAlbumReleaseConfirmed(
   manifest: ReleaseManifest,
   verdict: ReturnType<typeof judgeRelease>,
@@ -84,7 +87,8 @@ function isAlbumReleaseConfirmed(
 ) {
   if (wanted.size === 0) return false;
   const allWantedMatched = [...wanted.keys()].every(
-    (trackIndex) => verdict.fileForTrack[trackIndex] != null,
+    (trackIndex) =>
+      verdict.fileForTrack[trackIndex] != null || relabeledTracks(verdict).includes(trackIndex),
   );
   // A download the user picked may lack requested tracks, such as an edition
   // without the bonus tracks. Automatic grabs need every requested track so
@@ -191,7 +195,7 @@ export async function assignDownloadedAlbumFiles({
   const { wanted } = mapRequest(manifest, jobs);
   if (!verified && unreadableCount) return failedRelease("The album contains unreadable audio");
   const partialExact =
-    verdict.reason === "missing-tracks" &&
+    isPartialRelease(verdict) &&
     isAlbumReleaseConfirmed(manifest, verdict, wanted, files, manualSelection);
   if (!verified && verdict.kind !== "exact" && !partialExact) {
     return failedRelease(verdict.reason);
@@ -206,5 +210,9 @@ export async function assignDownloadedAlbumFiles({
     source,
     parseAudio,
   });
-  return { accepted, rejected, unreadableCount };
+  const relabeled = relabeledTracks(verdict).flatMap((trackIndex) => {
+    const jobId = wanted.get(trackIndex);
+    return jobId ? [{ jobId, reason: "unrequested-variant" }] : [];
+  });
+  return { accepted, rejected: [...rejected, ...relabeled], unreadableCount };
 }

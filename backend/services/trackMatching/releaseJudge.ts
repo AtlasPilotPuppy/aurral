@@ -735,8 +735,10 @@ function releaseVerdict(
     policy,
   });
 
-  const unplaced = judged.filter((_, trackIndex) => missing.includes(trackIndex)).flat();
-  const markers = [...new Set([...(label?.markers || []), ...variantMarkers(unplaced)])];
+  const unplaced = judged
+    .filter((_, trackIndex) => missing.includes(trackIndex))
+    .map(variantMarkers);
+  const markers = [...new Set([...(label?.markers || []), ...unplaced.flat()])];
   if (!label && !implausible && missing.length === 0) {
     return {
       kind: "exact" as const,
@@ -750,6 +752,7 @@ function releaseVerdict(
   return {
     kind: "rejected" as const,
     reason: resolveRejectionReason(label, implausible, markers),
+    labelled: label !== null,
     missing,
     extras,
     fileForTrack,
@@ -757,8 +760,23 @@ function releaseVerdict(
     fit,
     assignment,
     markers,
+    relabeled: missing.filter((_, index) => unplaced[index]?.length),
     policyVersion: policy.version,
   };
+}
+
+// The listing is this release without some of its tracks. Stores label single
+// tracks, such as an "Instrumental" interlude MusicBrainz lists without the
+// word, so a version named on fewer tracks than the release fills says nothing
+// about the rest.
+export function isPartialRelease(verdict: ReturnType<typeof releaseVerdict>) {
+  if (verdict.kind === "exact") return false;
+  return (
+    verdict.reason === "missing-tracks" ||
+    (!verdict.labelled &&
+      verdict.reason === "unrequested-variant" &&
+      verdict.relabeled.length < verdict.assignment.pairs.length)
+  );
 }
 
 // Judges whether a listing holds the requested release: every track of the

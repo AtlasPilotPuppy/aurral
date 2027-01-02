@@ -827,3 +827,20 @@ test("an album download that lacks a requested track is rejected as missing-trac
     assert.equal(result.rejected.length, 10, name);
   }
 });
+
+test("one track a store labels as another version is refused alone, and an album that is mostly that version is refused whole", async () => {
+  const instrumental = (track: number) =>
+    fileTags(`Welle ${track} (Instrumental)`, track, 199 + track);
+  const one = await assignTenTrackSubset(9, { extraFiles: [instrumental(10)] });
+  assert.deepEqual(
+    one.accepted.map(({ jobId }) => jobId),
+    wantedJobIds(9),
+  );
+  assert.deepEqual(one.rejected, [{ jobId: "wanted-10", reason: "unrequested-variant" }]);
+
+  const most = await assignTenTrackSubset(4, {
+    extraFiles: [5, 6, 7, 8, 9, 10].map(instrumental),
+  });
+  assert.deepEqual(most.accepted, []);
+  assert.equal(most.rejected.length, 10);
+});
