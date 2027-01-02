@@ -18,6 +18,7 @@ const [
   { rotateUserApiKey },
   guards,
   { default: filesystem },
+  { default: users },
   { websocketService },
 ] = await setupIsolatedBackend(
   "hono-guards",
@@ -27,6 +28,7 @@ const [
   () => import("../backend/services/auth.ts"),
   () => import("../backend/middleware/guards.ts"),
   () => import("../backend/routes/filesystem.ts"),
+  () => import("../backend/routes/users.ts"),
   () => import("../backend/services/websocketService.ts"),
 );
 
@@ -174,7 +176,7 @@ test("a request from another site never takes a no-auth path", async () => {
   assert.equal(cover.headers.get("cross-origin-resource-policy"), "cross-origin");
 });
 
-test("the websocket accepts a personal API key from the header only", () => {
+test("the websocket accepts a personal API key from the header only", async () => {
   const created = userOps.createUser("hono-guards-socket-key", "password-hash");
   assert.ok(created);
   const apiKey = rotateUserApiKey(created.id);
@@ -210,4 +212,10 @@ test("the websocket accepts a personal API key from the header only", () => {
 
   assert.equal(websocketService.disconnectApiKey(created.id), 1);
   websocketService.clients.clear();
+
+  assert.equal(open({ "x-api-key": apiKey }).code, undefined);
+  const admin = signedInAs(testUser(created.id + 1, { role: "admin" })).route("/api", users);
+  const removed = await admin.request(`/api/users/${created.id}`, { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(websocketService.clients.size, 0);
 });

@@ -492,6 +492,7 @@ export default new Hono<AppEnv>()
       forgetHubLink(id, { force: true });
       await releaseDeletedUserFromPlaylists(id);
       userOps.deleteUser(id);
+      websocketService.disconnectUser(id);
       dbOps.deleteUserSettings(id);
       dbOps.deleteDiscoveryCacheByPrefix(`${getUserDiscoveryNamespace(id)}:`);
       reconcileLocalBypassAfterUserMutation();
