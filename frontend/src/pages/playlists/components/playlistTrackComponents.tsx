@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Clock,
+  Columns3,
   Download,
   Info,
   ImagePlus,
@@ -24,7 +25,15 @@ import ActivityLink from "../../../navigation/ActivityLink";
 import { useSearchParams } from "react-router";
 import { useAudioQueue } from "../../../contexts/audioQueueContext";
 import { findPlaybackTrack, normalizePlaylistQueueTrack } from "../../../utils/audioQueue";
-import { groupMenuItems, type LibraryMenuItem } from "../../../components/LibraryItemMenu";
+import {
+  groupMenuItems,
+  LibraryItemMenu,
+  type LibraryMenuItem,
+} from "../../../components/LibraryItemMenu";
+import { TrackDownloadButton } from "../../../components/TrackDownloadStatus";
+import { useAuth } from "../../../contexts/AuthContext";
+import { useTouchControls } from "../../../hooks/useMediaQuery";
+import { userToggle } from "../../../hooks/userToggle";
 import { useDeviceDownload } from "../../../hooks/useDeviceDownload";
 import { useShareMenuItem } from "../../../hooks/useShareAction";
 import { playlistMenuItems, trackMenuItems } from "../../../components/TrackActions";
@@ -38,7 +47,11 @@ import {
 } from "../../../components/MusicItemMenu";
 import { useAlbumTrackListToolbar } from "../../../hooks/useAlbumTrackListToolbar";
 import { useTrackPlayback } from "../../../hooks/useTrackPlayback";
-import { useQueueTrackActions } from "../../../hooks/useQueueTrackActions";
+import {
+  useCollectionQueueItems,
+  useQueueTrackActions,
+  type CollectionRadio,
+} from "../../../hooks/useQueueTrackActions";
 import {
   canPlayTrack,
   flowLibraryFile,
@@ -50,10 +63,11 @@ import {
   shouldShowAddToLibrary,
 } from "../../../utils/trackAvailability.ts";
 import type { PlaybackSource } from "../../../hooks/useAlbumTrackListToolbar";
+import { catalogSong } from "../../../utils/catalogSong.ts";
 import type { PlaylistTrackRow } from "../playlistPageUtils.ts";
 import type { StaticPlaylist } from "../../../utils/playlistStats.ts";
 
-export type PlaylistPanelTrack = Pick<
+type PlaylistPanelTrack = Pick<
   PlaylistTrackRow,
   "id" | "artistName" | "trackName" | "status" | "streamUrl"
 > &
@@ -64,6 +78,9 @@ export type PlaylistPanelTrack = Pick<
     isPreview?: boolean;
     resolvesLinks?: boolean;
   };
+
+const yearColumn = userToggle("playlist-year-column", false);
+const addedColumn = userToggle("playlist-added-column", false);
 
 export type PlaylistTrackTarget =
   | { mode: "new"; name: string }
@@ -340,9 +357,11 @@ function FlowTrackStatus({ track, searching }: { track: PlaylistPanelTrack; sear
 export function usePlaylistTrackPlayback<T extends PlaylistPanelTrack>({
   tracks,
   playbackSource,
+  radio,
 }: {
   tracks: T[];
   playbackSource: PlaylistPlaybackSource | null;
+  radio?: CollectionRadio;
 }) {
   const recordHistory = playbackSource?.recordHistory !== false;
   const counts = useMemo(() => playlistPlaybackCounts(tracks), [tracks]);
@@ -354,6 +373,7 @@ export function usePlaylistTrackPlayback<T extends PlaylistPanelTrack>({
   );
   const tasteItem = useTasteMenuItem();
   const toolbar = useAlbumTrackListToolbar({ getQueueTracks, playbackSource });
+  const collectionQueueItems = useCollectionQueueItems();
   const { playQueue, togglePlayPause, queue, currentTrack, matchesSource, isPlaying, isLoading } =
     useAudioQueue();
   const previewActive =
@@ -384,12 +404,13 @@ export function usePlaylistTrackPlayback<T extends PlaylistPanelTrack>({
     previewOnly,
     preview,
     handleShufflePlay: previewOnly ? undefined : toolbar.handleShufflePlay,
-    queueMenuItems: previewOnly ? [] : toolbar.queueMenuItems,
+    queueMenuItems: previewOnly
+      ? []
+      : collectionQueueItems(toolbar.queueCollection, toolbar.disabled, radio),
   };
 }
 
-export interface PlaylistTracksPanelProps<T extends PlaylistPanelTrack> {
-  compactLimit?: number;
+interface PlaylistTracksPanelProps<T extends PlaylistPanelTrack> {
   playlistCounts?: ReturnType<typeof playlistPlaybackCounts>;
   label?: string;
   tracks: T[];
@@ -568,6 +589,20 @@ function buildTrackSavedDownloadButton<T extends PlaylistPanelTrack>(params: {
   );
 }
 
+function buildTrackTrailing<T extends PlaylistPanelTrack>({
+  download,
+  showDownload,
+  ...saved
+}: Parameters<typeof buildTrackSavedDownloadButton<T>>[0] & {
+  download?: TrackDownloadAction;
+  showDownload: boolean;
+}) {
+  const savedDownload = buildTrackSavedDownloadButton(saved);
+  if (savedDownload || !showDownload || !download || !isPlaylistPreview(saved.track))
+    return savedDownload;
+  return <TrackDownloadButton title={saved.track.trackName} download={download} />;
+}
+
 function resolveTrackNavigationCallbacks<T extends PlaylistPanelTrack>(
   track: T,
   onNavigateArtist?: (track: T) => void,
@@ -661,7 +696,7 @@ function buildTrackRowMenu<T extends PlaylistPanelTrack>(params: {
         onMoveTrackToPlaylist: props.onMoveTrackToPlaylist,
       })}
       queueItems={
-        params.canPlay && !isPlaylistPreview(track)
+        params.canPlay
           ? params.getQueueItems(params.toQueueTrack(track), { source: props.playbackSource })
           : []
       }
@@ -685,6 +720,7 @@ function buildPlaylistTrackRow<T extends PlaylistPanelTrack>(params: {
   props: typeof PANEL_DEFAULTS & PlaylistTracksPanelProps<T>;
   trackNumbers: Map<string, number>;
   reasonsVary: boolean;
+  showDownload: boolean;
   activeReplacementTrackIds: Set<string>;
   playback: ReturnType<typeof useTrackPlayback>["row"];
   sourceTrack: T | undefined;
@@ -739,8 +775,10 @@ function buildPlaylistTrackRow<T extends PlaylistPanelTrack>(params: {
       isReSearching,
       track,
     }),
-    trailing: buildTrackSavedDownloadButton({
+    trailing: buildTrackTrailing({
       track,
+      download,
+      showDownload: params.showDownload,
       showTrackStatus: props.showTrackStatus,
       canReSearch,
       isReSearching,
@@ -749,6 +787,7 @@ function buildPlaylistTrackRow<T extends PlaylistPanelTrack>(params: {
     libraryTrackId:
       props.getTrackFavoriteId || isPlaylistPreview(track) ? null : track.libraryTrackId,
     favoriteId: props.getTrackFavoriteId?.(track),
+    favoriteSong: catalogSong(track),
     downloadStatus: download?.status,
     renderMenu: buildTrackRowMenu({
       download,
@@ -776,6 +815,7 @@ function PlaylistTracksToolbar({
   normalizedQuery,
   query,
   isSearchVisible,
+  columnItems,
   onQueryChange,
   onToggleSearch,
 }: {
@@ -787,6 +827,7 @@ function PlaylistTracksToolbar({
   normalizedQuery: string;
   query: string;
   isSearchVisible: boolean;
+  columnItems: LibraryMenuItem[];
   onQueryChange: (value: string) => void;
   onToggleSearch: () => void;
 }) {
@@ -830,6 +871,19 @@ function PlaylistTracksToolbar({
             </TooltipButton>
           ) : null}
         </label>
+      ) : null}
+      {columnItems.length ? (
+        <span className="collection-tracks__columns">
+          <LibraryItemMenu
+            label="Columns"
+            triggerLabel="Columns"
+            menuLabel="Columns"
+            triggerClassName="native-library-icon-button"
+            triggerIcon={<Columns3 aria-hidden="true" />}
+            contextMenu={false}
+            items={columnItems}
+          />
+        </span>
       ) : null}
       <TooltipButton
         className={`native-library-icon-button${isSearchVisible ? " is-active" : ""}`}
@@ -996,7 +1050,6 @@ function usePlaylistTrackFiltering<T extends PlaylistPanelTrack>(params: {
         : sortedTracks,
     [sortedTracks, normalizedQuery],
   );
-  const showYear = useMemo(() => tracks.some((track) => track.releaseYear), [tracks]);
   const reasonsVary = useMemo(
     () => showReasons && new Set(tracks.map((track) => track.reason).filter(Boolean)).size > 1,
     [showReasons, tracks],
@@ -1023,12 +1076,33 @@ function usePlaylistTrackFiltering<T extends PlaylistPanelTrack>(params: {
     trackNumbers,
     normalizedQuery,
     visibleTracks,
-    showYear,
     reasonsVary,
     showAddedBy: tracks.some((track) => track.addedBy !== undefined),
-    showAddedAt: tracks.some((track) => track.addedAt != null),
     exceptions,
     activeReplacementTrackIds,
+  };
+}
+
+function useOptionalColumns(tracks: PlaylistPanelTrack[]) {
+  const userId = useAuth().user?.id;
+  const year = yearColumn.use();
+  const added = addedColumn.use();
+  const hasYear = tracks.some((track) => track.releaseYear);
+  const hasAdded = tracks.some((track) => track.addedAt != null);
+  const item = (id: string, label: string, toggle: typeof yearColumn, checked: boolean) => ({
+    id,
+    label,
+    checked,
+    keepOpen: true,
+    onSelect: () => toggle.set(userId, !checked),
+  });
+  return {
+    showYear: year && hasYear,
+    showAddedAt: added && hasAdded,
+    columnItems: groupMenuItems([
+      hasYear && item("year", "Year", yearColumn, year),
+      hasAdded && item("added", "Date added", addedColumn, added),
+    ]),
   };
 }
 
@@ -1063,7 +1137,11 @@ export function PlaylistTracksPanel<T extends PlaylistPanelTrack>(
   const { tracks, playbackSource } = props;
   const [searchParams] = useSearchParams();
   const { libraryOnly, heading } = usePlaylistTrackView(props.playlistCounts);
-  const [sortKey, setSortKey] = useState("index");
+  const { showYear, showAddedAt, columnItems } = useOptionalColumns(tracks);
+  const [chosenSortKey, setSortKey] = useState("index");
+  const sortHidden =
+    (chosenSortKey === "year" && !showYear) || (chosenSortKey === "added" && !showAddedAt);
+  const sortKey = sortHidden ? "index" : chosenSortKey;
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1104,6 +1182,7 @@ export function PlaylistTracksPanel<T extends PlaylistPanelTrack>(
   };
 
   const getDownload = useTrackDownload();
+  const touch = useTouchControls();
   const rows = view.visibleTracks.map((track) =>
     buildPlaylistTrackRow({
       getDownload,
@@ -1111,6 +1190,7 @@ export function PlaylistTracksPanel<T extends PlaylistPanelTrack>(
       props,
       trackNumbers: view.trackNumbers,
       reasonsVary: view.reasonsVary,
+      showDownload: !touch,
       activeReplacementTrackIds: view.activeReplacementTrackIds,
       playback: row,
       sourceTrack,
@@ -1142,6 +1222,7 @@ export function PlaylistTracksPanel<T extends PlaylistPanelTrack>(
       normalizedQuery={view.normalizedQuery}
       query={query}
       isSearchVisible={isSearchVisible}
+      columnItems={columnItems}
       onQueryChange={setQuery}
       onToggleSearch={() => {
         setSearchOpen(!isSearchVisible);
@@ -1166,15 +1247,15 @@ export function PlaylistTracksPanel<T extends PlaylistPanelTrack>(
         </>
       ) : (
         <TrackList
-          toolbar={props.compactLimit ? undefined : toolbar}
-          variant={props.compactLimit ? "compact" : "collection"}
+          toolbar={toolbar}
+          variant="collection"
           label={props.label}
           highlightKey={searchParams.get("track")}
-          rows={props.compactLimit ? rows.slice(0, props.compactLimit) : rows}
-          showYear={view.showYear}
+          rows={rows}
+          showYear={showYear}
           showReason={view.reasonsVary}
           showAddedBy={view.showAddedBy}
-          showAddedAt={view.showAddedAt}
+          showAddedAt={showAddedAt}
           wideTime={rows.some((row) => typeof row.time !== "string")}
           sort={{ key: sortKey, direction: sortDirection, onSort: handleSort }}
           onReorder={resolveReorderHandler(props.onReorder, inPlaylistOrder)}

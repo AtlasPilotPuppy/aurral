@@ -85,7 +85,7 @@ export function toVideoSong(query: SongQuery, video: Video): TrackSearchResult |
     streamPath: null,
     trackMbid: null,
     artistMbid: null,
-    youtubeId: video.id,
+    sourceVideoId: video.id,
     durationMs: Math.round(video.durationSec * 1000),
     coverUrl: null,
     deezerAlbumId: null,

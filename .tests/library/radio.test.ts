@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { beforeEach, test } from "vite-plus/test";
+import { beforeEach, test, vi } from "vite-plus/test";
 import { profileFromBeats } from "../../backend/services/audioProfiles/profile.ts";
+import { signedInAs } from "../helpers/honoApp.ts";
+import { seedPlaylistOwner, testUser } from "../helpers/userFixtures.ts";
 import { resetDatabase, setupIsolatedBackend } from "../helpers/backendTestHarness.ts";
 
 const [
@@ -11,6 +13,10 @@ const [
   { buildRadio, selectTracks, withDiscoverLinks },
   { getSimilarSongs },
   { dbOps },
+  { api },
+  { flowPlaylistConfig },
+  { downloadTracker },
+  { getMetadataBaseUrl },
 ] = await setupIsolatedBackend(
   "library-radio",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -19,6 +25,10 @@ const [
   () => import("../../backend/services/radio.ts"),
   () => import("../../backend/services/subsonicLibraryService.ts"),
   () => import("../../backend/db/helpers/index.ts"),
+  () => import("../../backend/routes/api.ts"),
+  () => import("../../backend/services/playlists/flowPlaylistConfig.ts"),
+  () => import("../../backend/services/downloadJobs/downloadTracker.ts"),
+  () => import("../../backend/services/providers/metadataProvider.ts"),
 );
 
 const seeded = (seed: number) => () => {
@@ -590,8 +600,8 @@ test("song radio can find a close sound outside a full station without bypassing
 
 test("radio favors a fitting old favorite only from the listener's taste history", async () => {
   const seed = addArtist("Seed", 1).tracks[0]!.id;
-  const [first, favorite] = addArtist("Similar", 2).tracks;
-  for (const id of [seed, first!.id, favorite!.id]) analyze(id, true);
+  const [current, favorite] = addArtist("Similar", 2).tracks;
+  for (const id of [seed, current!.id, favorite!.id]) analyze(id, true);
   const now = Date.now();
   const pick = () =>
     buildRadio({
@@ -604,13 +614,68 @@ test("radio favors a fitting old favorite only from the listener's taste history
     });
   const play = db.prepare(`INSERT INTO play_events
     (user_id,track_id,title,artist,played_at,source,created_at,include_in_taste)
-    VALUES (?,?,'Similar 1','Similar',?,'test',0,?)`);
-  for (let i = 0; i < 3; i++) play.run(userId, String(favorite!.id), now - (50 + i) * 86400000, 0);
-  assert.deepEqual(await pick(), [first!.id]);
+    VALUES (?,?,?,'Similar',?,'test',0,?)`);
+  const listen = (track: { id: number; title: string }, daysAgo: number, inTaste = 1) =>
+    play.run(userId, String(track.id), track.title, now - daysAgo * 86400000, inTaste);
+  for (let i = 0; i < 3; i++) {
+    listen(current!, 5 + i);
+    listen(favorite!, 50 + i, 0);
+  }
+  assert.deepEqual(await pick(), [current!.id]);
   db.exec("UPDATE play_events SET include_in_taste=1");
   assert.deepEqual(await pick(), [favorite!.id]);
-  play.run(userId, String(favorite!.id), now - 2 * 86400000, 1);
-  assert.deepEqual(await pick(), [first!.id]);
+  listen(current!, 2);
+  listen(favorite!, 2);
+  assert.deepEqual(await pick(), [current!.id]);
+});
+
+test("radio leans to songs the listener plays and each artist's popular ones, but still digs deeper", async () => {
+  const mbid = "056e4f3e-d505-4dad-8ec1-d04f521cbb56";
+  const seed = addArtist("Seed", 1);
+  const played = addArtist("Played", 10).tracks;
+  const known = addArtist("Known", 10, [], [], [], mbid).tracks;
+  const now = Date.now();
+  const play = db.prepare(`INSERT INTO play_events
+    (user_id, track_id, title, artist, played_at, source, created_at)
+    VALUES (?, 'elsewhere', ?, 'played', ?, 'test', 0)`);
+  for (let i = 0; i < 12; i++) play.run(userId, "PLAYED 7", now - (i + 3) * 86400000);
+  await dbOps.setMetadataResponseAsync(`${getMetadataBaseUrl()}/v1/artist/${mbid}:{}`, {
+    value: {
+      id: mbid,
+      name: "Known",
+      topTracks: [
+        "Known 4 (Remastered)",
+        "Known 8",
+        ...Array.from({ length: 14 }, (_, index) => `Not in the Library ${index}`),
+      ].map((title) => ({ recordingId: title, title })),
+    },
+    freshUntil: now + 86400000,
+    staleUntil: now + 86400000,
+  });
+  const random = seeded(11);
+  const heard = new Map<number, number>();
+  const stations = 400;
+  for (let i = 0; i < stations; i++) {
+    const station = await buildRadio({
+      userId,
+      now,
+      seed: { artists: [{ id: String(seed.artist.id) }] },
+      limit: 3,
+      random,
+      similarArtists: async () =>
+        ["Played", "Known"].map((name) => ({ name, mbid: null, match: 1 })),
+    });
+    for (const id of station) heard.set(id, (heard.get(id) ?? 0) + 1);
+  }
+  const share = (track: { id: number }) => (heard.get(track.id) ?? 0) / stations;
+  const others = (tracks: { id: number }[], leads: number[]) =>
+    tracks.filter((_, index) => !leads.includes(index)).map(share);
+  assert.ok(share(played[7]!) > 2 * Math.max(...others(played, [7])));
+  assert.ok(share(known[4]!) > Math.max(...others(known, [4])));
+  assert.ok(share(known[8]!) > Math.max(...others(known, [4, 8])));
+  assert.ok(Math.min(...others(played, [7]), ...others(known, [4, 8])) > 0);
+  const total = (tracks: { id: number }[]) => tracks.map(share).reduce((sum, value) => sum + value);
+  assert.ok(total(played) > total(known), "an artist they play comes up more");
 });
 
 test("a song bridge moves toward the destination and can replace its middle without using blocked artists", async () => {
@@ -682,4 +747,153 @@ test("song bridge scores the final transition into the destination", async () =>
   assert.equal(tracks.length, 5);
   assert.equal(tracks[3], smoothToEnd);
   assert.notEqual(tracks[3], pulledBack);
+});
+
+test("playlist and flow radio play Library songs that aren't in them, for people who can open them", async () => {
+  const { tracks } = addArtist("Slowdive", 8);
+  const outside = tracks.slice(5).map(({ id }) => id);
+  const permissions = { accessPlaylists: true, accessFlows: true };
+  const listener = testUser(1, { permissions });
+  seedPlaylistOwner(db, listener.id);
+  const playlist = flowPlaylistConfig.createStaticPlaylist({
+    name: "Shoegaze",
+    ownerUserId: listener.id,
+    tracks: [
+      ...tracks.slice(0, 5).map(({ id, title }) => ({
+        artistName: "Slowdive",
+        trackName: title,
+        libraryTrackId: id,
+      })),
+      { artistName: "Ride", trackName: "Not downloaded" },
+    ],
+  });
+  const flow = flowPlaylistConfig.createFlow({ name: "Flow", size: 5, ownerUserId: listener.id });
+  for (const [index, { title }] of tracks.slice(0, 5).entries()) {
+    const job = downloadTracker.addJob({ artistName: "Slowdive", trackName: title }, flow.id);
+    downloadTracker.setDone(String(job), `/music/Slowdive/${index}.flac`);
+  }
+  const radio = (playlistId: string, user = listener) =>
+    signedInAs(user)
+      .route("/", api)
+      .request("/library/radio", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ playlistId, exclude: [String(outside[0])] }),
+      });
+
+  for (const { id } of [playlist, flow]) {
+    const { tracks: queue } = (await (await radio(id)).json()) as {
+      tracks: { libraryTrackId: number }[];
+    };
+    assert.deepEqual(queue.map((track) => track.libraryTrackId).sort(), outside.slice(1));
+  }
+  assert.equal((await radio(playlist.id, testUser(2, { permissions }))).status, 404);
+  assert.equal((await radio("missing")).status, 404);
+});
+
+test("every fifth radio song is new, more fill a small Library, and nothing blocked or owned comes back", async () => {
+  const metadata = await import("../../backend/services/providers/metadataProvider.ts");
+  const { getDownloadClient } =
+    await import("../../backend/services/download/downloadClientSettings.ts");
+  const ytdlp = vi.spyOn(getDownloadClient("ytdlp"), "canStream").mockReturnValue(true);
+  const uuid = (kind: number, n: number) =>
+    `${String(kind).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const { tracks } = addArtist("Slowdive", 3, ["shoegaze"]);
+  const seed = String(tracks[0]!.id);
+  db.prepare("UPDATE library_tracks SET mbid = ? WHERE id = ?").run(uuid(1, 0), seed);
+  addDiscoveryFeedback(userId, { action: "block_artist", artistName: "Artist 1" });
+  const song = (n: number, artistName = `Artist ${n}`, title = `Song ${n}`) => ({
+    recordingId: uuid(2, n),
+    title,
+    artistId: uuid(3, n),
+    artistName,
+    albumId: uuid(4, n),
+    albumTitle: "Album",
+    durationMs: 200_000,
+    genres: [],
+    cover: null,
+  });
+  const related = vi
+    .spyOn(metadata, "getRelatedTracks")
+    .mockResolvedValue([
+      song(0, "Slowdive", tracks[1]!.title),
+      ...Array.from({ length: 30 }, (_, n) => song(n + 1)),
+      { ...song(40, "Artist 3", "Another"), artistId: uuid(3, 3) },
+    ]);
+  const play = async (body: object, user = testUser(userId)) => {
+    const response = await signedInAs(user)
+      .route("/", api)
+      .request("/library/radio", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ trackIds: [seed], ...body }),
+      });
+    return (await response.json()) as {
+      tracks: { libraryTrackId: number }[];
+      newSongs: { artist: string; trackMbid: string; streamPath: string }[];
+    };
+  };
+
+  const small = await play({ limit: 10, newSongs: true, heard: [uuid(2, 2)] });
+  assert.equal(small.tracks.length, 2);
+  assert.equal(small.newSongs.length, 8);
+  const artists = small.newSongs.map(({ artist }) => artist);
+  assert.equal(new Set(artists).size, 8);
+  // Every song the station may offer, so a wrong one can't hide behind the draw.
+  const all = await play({ limit: 60, newSongs: true, heard: [uuid(2, 2)] });
+  assert.equal(all.newSongs.length, 28);
+  artists.push(...all.newSongs.map(({ artist }) => artist));
+  for (const name of ["Slowdive", "Artist 1", "Artist 2"]) assert.ok(!artists.includes(name));
+  assert.match(small.newSongs[0]!.streamPath, /^\/previews\?artistName=Artist.*trackMbid=/);
+
+  // Songs that barely fit still keep a station going when no new song can play.
+  addArtist("Polka Trio", 6, ["polka"]);
+  const unrelated = await play({
+    limit: 10,
+    newSongs: true,
+    exclude: tracks.map(({ id }) => String(id)),
+  });
+  assert.deepEqual([unrelated.tracks.length, unrelated.newSongs.length], [2, 8]);
+
+  // A playlist or flow has its missing songs and temporary files already.
+  const owner = testUser(userId, { permissions: { accessPlaylists: true, accessFlows: true } });
+  const saved = { artistName: "Slowdive", trackName: tracks[0]!.title };
+  const playlist = flowPlaylistConfig.createStaticPlaylist({
+    name: "Shoegaze",
+    ownerUserId: userId,
+    tracks: [
+      { ...saved, libraryTrackId: tracks[0]!.id },
+      { artistName: "Artist 5", trackName: "Song 5" },
+    ],
+  });
+  const flow = flowPlaylistConfig.createFlow({ name: "Flow", size: 5, ownerUserId: userId });
+  for (const [track, file] of [
+    [saved, "/music/Slowdive/0.flac"],
+    [{ artistName: "Someone", trackName: "Else", trackMbid: uuid(2, 6) }, "/flow/6.flac"],
+  ] as const) {
+    downloadTracker.setDone(String(downloadTracker.addJob(track, flow.id)), file);
+  }
+  for (const [playlistId, missing] of [
+    [playlist.id, "Artist 5"],
+    [flow.id, "Artist 6"],
+  ] as const) {
+    const { newSongs } = await play({ playlistId, limit: 60, newSongs: true }, owner);
+    const offered = newSongs.map(({ artist }) => artist);
+    assert.ok(offered.includes("Artist 7"));
+    assert.ok(!offered.includes(missing), missing);
+  }
+
+  for (let n = 0; n < 8; n++) addArtist(`Band ${n}`, 6, ["shoegaze"]);
+  const full = await play({ newSongs: true });
+  assert.deepEqual([full.tracks.length, full.newSongs.length], [20, 5]);
+
+  related.mockRejectedValue(new Error("offline"));
+  const offline = await play({ newSongs: true });
+  assert.deepEqual([offline.tracks.length, offline.newSongs.length], [25, 0]);
+
+  related.mockClear();
+  assert.deepEqual((await play({})).newSongs, []);
+  ytdlp.mockReturnValue(false);
+  assert.deepEqual((await play({ newSongs: true })).newSongs, []);
+  assert.equal(related.mock.calls.length, 0);
 });

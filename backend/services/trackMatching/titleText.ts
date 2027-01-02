@@ -77,7 +77,7 @@ export const isSilenceTrack = (title: unknown) => /^\s*\[silence\]\s*$/iu.test(S
 
 // MusicBrainz titles a track nobody has named yet "[unknown]", which no
 // download source can search for.
-export const isUnknownTitle = (title: unknown) => /^\s*\[unknown\]\s*$/iu.test(String(title ?? ""));
+export { isUnknownTitle } from "../../../lib/trackMatching.ts";
 
 const FEATURED_ARTISTS = /\s(?:feat\.?|ft\.?|featuring)\s[\s\S]+/iu;
 
@@ -86,6 +86,15 @@ export function withoutFeaturedArtists(value: string | null | undefined) {
     .replace(FEATURED_ARTISTS, "")
     .trim();
 }
+
+const ROMAN_NUMERALS = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
+
+// MusicBrainz lists "Frozen II" where stores sell "Frozen 2". A numeral that
+// opens a title is as often a name, so only a later one counts.
+export const withArabicNumerals = (title: string) =>
+  title.replace(/(?<=[\p{L}\p{N}]\s+)(?:iii?|iv|vi{0,3}|ix)(?![\p{L}\p{N}])/giu, (numeral) =>
+    String(ROMAN_NUMERALS.indexOf(numeral.toLowerCase()) + 2),
+  );
 
 // The title that release names keep: "Album (Deluxe Edition)", "Album -
 // Single", and "Film: Awesome Mix, Vol. 1: Original Motion Picture

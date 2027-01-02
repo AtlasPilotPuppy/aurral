@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { selectAlbumCover } from "../../backend/services/imageRanking.ts";
 import { genreSlug } from "../../backend/services/providers/metadataMappers.ts";
 import {
+  artistAliases,
   toV1Album,
   toV1Images,
   toV1Links,
@@ -14,6 +15,7 @@ import {
   shownListeners,
 } from "../catalogue/catalogue.ts";
 import { catalogue, music } from "../catalogue/fixtures.ts";
+import { originalName } from "../catalogue/names.ts";
 import { releaseDate, type Music } from "../outside/music.ts";
 import { buildPlaylistPools } from "./playlistPools.ts";
 import {
@@ -272,6 +274,7 @@ function buildV1ArtistAlbumRef(ref: NonNullable<CatalogueArtist["Albums"]>[numbe
   return {
     id: ref.Id,
     title: album ? album.title : (ref.Title ?? ""),
+    nativeTitle: originalName(ref.Id),
     ...artistAlbumClassification(album, ref),
     firstReleaseDate: album ? (album.releasedate ?? null) : null,
     rating: toV1Rating(album?.rating),
@@ -305,13 +308,14 @@ function buildV1Artist(artist: CatalogueArtist) {
   return {
     id: artist.id,
     name: artist.artistname,
+    nativeName: originalName(artist.id),
     sortName: artist.sortname ?? artist.artistname,
     type: artist.type ?? null,
     status: "active",
     disambiguation: artist.disambiguation ?? "",
     overview: artist.overview ?? "",
     genres: artist.genres ?? [],
-    aliases: artist.artistaliases ?? [],
+    aliases: artistAliases(artist),
     images: toV1Images(artist.images),
     links: toV1Links(artist.links),
     rating: toV1Rating(artist.rating),
@@ -534,38 +538,9 @@ function handleLabelRoute(url: URL, response: ServerResponse): boolean {
   return true;
 }
 
-const EDITORIAL_COVER_STYLE: Record<string, "essentials" | "era" | "scene"> = {
-  essentials: "essentials",
-  decade: "era",
-};
-
-const editorialIndex = {
-  version: 2,
-  channels: playlistPools.genres.map(({ key, name }) => ({ key, name })),
-  moods: [] as string[],
-  moments: [] as string[],
-  playlists: playlistPools.playlists.map((playlist) => ({
-    id: playlist.id,
-    name: playlist.name,
-    description: "",
-    archetype:
-      playlist.kind === "essentials" || playlist.kind === "deep-cuts" || playlist.kind === "decade"
-        ? playlist.kind
-        : "scene",
-    tier: playlist.kind === "essentials" ? 1 : 2,
-    channels: playlist.genres,
-    genres: playlist.genres,
-    ...(playlist.decade && { decade: playlist.decade }),
-    trackCount: playlistPools.editions.get(`${playlist.id}/0`)?.tracks.length ?? 30,
-    coverStyle: EDITORIAL_COVER_STYLE[playlist.kind] ?? "scene",
-    image: playlist.image,
-    version: playlist.version,
-  })),
-};
-
 function handleEditorial(url: URL, response: ServerResponse): boolean {
   if (url.pathname === "/v1/editorial") {
-    send(response, 200, editorialIndex);
+    send(response, 200, playlistPools.editorial);
     return true;
   }
   if (url.pathname.startsWith("/v1/editorial/")) {
@@ -608,6 +583,67 @@ function handlePlaylistPools(url: URL, response: ServerResponse): boolean {
   return false;
 }
 
+function chartResults(kind: string) {
+  if (kind === "songs")
+    return music.hits.slice(0, 100).map((track) => ({
+      id: String(track.number),
+      name: track.title,
+      durationMs: track.durationMs,
+      artistName: track.artist.name,
+      artistId: String(track.artist.number),
+      artworkUrl100: track.album.cover ?? "",
+      releaseDate: releaseDate(track.album),
+      genres: track.artist.genres.slice(0, 2).map((name) => ({ name })),
+    }));
+  return music.popular
+    .flatMap((artist) =>
+      artist.albums.slice(0, 1).map((album) => ({
+        id: String(album.number),
+        name: album.title,
+        artistName: artist.name,
+        artistId: String(artist.number),
+        artworkUrl100: album.cover ?? "",
+        releaseDate: releaseDate(album),
+        genres: artist.genres.slice(0, 2).map((name) => ({ name })),
+      })),
+    )
+    .slice(0, 100);
+}
+
+function handleChartRoute(url: URL, response: ServerResponse) {
+  const kind = /^\/v1\/charts\/[a-z]{2}\/(songs|albums)$/.exec(url.pathname)?.[1];
+  if (!kind) return false;
+  send(response, 200, { feed: { results: chartResults(kind) } });
+  return true;
+}
+
+function namesFor(params: URLSearchParams) {
+  const ids = (key: string) => (params.get(key) ?? "").split(",").filter(Boolean);
+  return {
+    albums: ids("albums").filter((id) => originalName(id)),
+    artists: ids("artists").flatMap((id) => {
+      const nativeName = originalName(id);
+      const name = catalogue.artists.get(id)?.artistname;
+      return name && nativeName ? [{ id, name, nativeName }] : [];
+    }),
+  };
+}
+
+function handleLookupRoute(url: URL, response: ServerResponse): boolean {
+  if (url.pathname === "/v1/ids") {
+    const keys = (url.searchParams.get("keys") ?? "").split(",");
+    send(response, 200, {
+      ids: Object.fromEntries(keys.flatMap((key) => linkedIds(key).map((ids) => [key, ids]))),
+    });
+    return true;
+  }
+  if (url.pathname === "/v1/name-lookup") {
+    send(response, 200, namesFor(url.searchParams));
+    return true;
+  }
+  return false;
+}
+
 function handleCatalogueInfoRoute(url: URL, response: ServerResponse): boolean {
   if (url.pathname === "/v1/pool-stats") {
     send(response, 200, POOL_STATS_RESPONSE);
@@ -625,13 +661,7 @@ function handleCatalogueInfoRoute(url: URL, response: ServerResponse): boolean {
     send(response, 200, { shows: artists.flatMap(tourFor) });
     return true;
   }
-  if (url.pathname === "/v1/ids") {
-    const keys = (url.searchParams.get("keys") ?? "").split(",");
-    send(response, 200, {
-      ids: Object.fromEntries(keys.flatMap((key) => linkedIds(key).map((ids) => [key, ids]))),
-    });
-    return true;
-  }
+  if (handleLookupRoute(url, response)) return true;
   if (url.pathname === "/v1/fresh-releases") {
     send(response, 200, {
       releases: music.fresh.map((album) => {
@@ -659,6 +689,14 @@ function handleCatalogueInfoRoute(url: URL, response: ServerResponse): boolean {
   return true;
 }
 
+const routes = [
+  handleEntityLookup,
+  handlePlaylistPools,
+  handleChartRoute,
+  handleCatalogueInfoRoute,
+  handleSearchRoute,
+];
+
 createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://eden");
   const fault = readFault();
@@ -673,10 +711,7 @@ createServer((request, response) => {
   if (recordingId) {
     return send(response, 200, { tracks: relatedTracks(music, recordingId) });
   }
-  if (handleEntityLookup(url, response)) return;
-  if (handlePlaylistPools(url, response)) return;
-  if (handleCatalogueInfoRoute(url, response)) return;
-  if (handleSearchRoute(url, response)) return;
+  if (routes.some((handle) => handle(url, response))) return;
   if (url.pathname === "/health") {
     return send(response, 200, { artists: catalogue.artists.size, albums: catalogue.albums.size });
   }

@@ -8,13 +8,14 @@ import {
   downloadedFileEvidence,
   validateDownloadedTrackFile,
 } from "./trackMatching/postDownloadValidator.ts";
-import { resolveListingFileIsrcs, type ResolvedIsrcFile } from "./trackMatching/isrcRecording.ts";
+import { resolveListingFileIsrcs } from "./trackMatching/isrcRecording.ts";
 import { mapRequest, trackRequestFor, type ReleaseManifest } from "./releaseManifest.ts";
-import { judgeRelease } from "./trackMatching/releaseJudge.ts";
+import { isPartialRelease, judgeRelease } from "./trackMatching/releaseJudge.ts";
 
 type ManifestJob = Parameters<typeof mapRequest>[1][number];
 type AlbumJob = ManifestJob & { upgradeForJobId?: string | null };
-type ListedFile = ResolvedIsrcFile<ReturnType<typeof downloadedFileEvidence>>;
+type ListedFile = Awaited<ReturnType<typeof resolveListingFileIsrcs>>[number] &
+  ReturnType<typeof downloadedFileEvidence>;
 
 const ALBUM_PARSE_CONCURRENCY = 4;
 const albumValidationConcurrency = () => Math.min(4, Math.max(1, availableParallelism()));
@@ -76,6 +77,9 @@ function trackMatchesRecordingEvidence(
   );
 }
 
+const relabeledTracks = (verdict: ReturnType<typeof judgeRelease>) =>
+  verdict.kind === "rejected" ? verdict.relabeled : [];
+
 function isAlbumReleaseConfirmed(
   manifest: ReleaseManifest,
   verdict: ReturnType<typeof judgeRelease>,
@@ -88,7 +92,10 @@ function isAlbumReleaseConfirmed(
     (trackIndex) => verdict.fileForTrack[trackIndex] != null,
   ).length;
   if (wanted.size === 0) return false;
-  const allWantedMatched = matchedWanted === wanted.size;
+  const allWantedMatched = [...wanted.keys()].every(
+    (trackIndex) =>
+      verdict.fileForTrack[trackIndex] != null || relabeledTracks(verdict).includes(trackIndex),
+  );
   // A download the user picked may lack requested tracks, such as an edition
   // without the bonus tracks, and so may a catalogue edition. Other automatic
   // grabs need every requested track so they never mix editions.
@@ -220,7 +227,12 @@ function settleAssignment(params: {
     params;
   // A download the user picked leaves its missing tracks to the album grab, which fills them.
   if (!verified && !params.manualSelection && verdict.kind !== "exact") {
-    rejected.unshift(...tracksWithoutFile(verdict.fileForTrack, wanted, verdict.reason));
+    const refused = new Set(rejected.map((entry) => entry.jobId));
+    rejected.unshift(
+      ...tracksWithoutFile(verdict.fileForTrack, wanted, verdict.reason).filter(
+        (entry) => !refused.has(entry.jobId),
+      ),
+    );
   }
   return {
     accepted,
@@ -261,12 +273,12 @@ export async function assignDownloadedAlbumFiles({
   );
   // Tidarr hands over Tidal's finished edition, which lists the release's own tracks at their places and lengths whatever it titles them,
   // and a track the two catalogues disagree on is not a cut-short download: the tracks that matched are kept.
-  const catalogue = source === "tidarr";
+  const catalogue = source === "tidarr" || source === "plugin:tidarr";
   const verdict = judgeRelease(manifest, { files }, undefined, { catalogue });
   const { wanted } = mapRequest(manifest, jobs);
   if (!verified && unreadableCount) return failedRelease("The album contains unreadable audio");
   const partialExact =
-    verdict.reason === "missing-tracks" &&
+    isPartialRelease(verdict) &&
     isAlbumReleaseConfirmed(manifest, verdict, wanted, files, catalogue, manualSelection);
   if (!verified && verdict.kind !== "exact" && !partialExact) {
     return failedRelease(verdict.reason, describeMisses(manifest, verdict, files));
@@ -282,9 +294,13 @@ export async function assignDownloadedAlbumFiles({
     catalogue,
     parseAudio,
   });
+  const relabeled = relabeledTracks(verdict).flatMap((trackIndex) => {
+    const jobId = wanted.get(trackIndex);
+    return jobId ? [{ jobId, reason: "unrequested-variant" }] : [];
+  });
   return settleAssignment({
     accepted,
-    rejected,
+    rejected: [...rejected, ...relabeled],
     verdict,
     wanted,
     verified,

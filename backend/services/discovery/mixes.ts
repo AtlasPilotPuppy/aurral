@@ -1,3 +1,5 @@
+import { seededRandom } from "../../../lib/shuffle.ts";
+export { seededRandom } from "../../../lib/shuffle.ts";
 import { playedSongKey } from "../playedSongKey.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { db } from "../../config/db-sqlite.ts";
@@ -26,8 +28,7 @@ import {
 import { sharedFriendTracks, type FriendTracks } from "../hubFriends.ts";
 import { getCachedArtistsByMbid } from "../providers/metadataProvider.ts";
 import { serverTimeZone } from "../serverTimeZone.ts";
-import { titleMatchText, withoutGuests } from "../trackMatching/nativeMatcher.ts";
-import { withoutRemasterLabel } from "../trackMatching/titleText.ts";
+import { songKey } from "../trackMatching/nativeMatcher.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIX_SIZE = 50;
@@ -131,8 +132,6 @@ const playsStmt = db.prepare<
   GROUP BY lower(artist), lower(title)
 `);
 
-const songKey = (title: string) => titleMatchText(withoutRemasterLabel(withoutGuests(title)));
-
 const trackPlays = (userId: number, now: number) =>
   playsStmt.all(
     now - WEEK_MS,
@@ -194,17 +193,6 @@ const genreTracksStmt = db.prepare<[string, string, string, string], Candidate>(
 const eraGenreStmt = db.prepare<[string], { name: string | null }>(
   `SELECT ${genreNameSql("?")} AS name`,
 );
-
-export function seededRandom(seed: string) {
-  let state = 2166136261;
-  for (const char of seed) state = Math.imul(state ^ char.charCodeAt(0), 16777619);
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let value = Math.imul(state ^ (state >>> 15), state | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 const pick = (
   candidates: Candidate[],
@@ -941,7 +929,7 @@ function getFriendBlend(userId: number, friend: FriendTracks, now: number) {
   ]);
 }
 
-export function getUserBlends(userId: number, now = Date.now()) {
+function getUserBlends(userId: number, now = Date.now()) {
   const people = visiblePeople(userId, now);
   const here = new Set(people.map(({ handle }) => handle));
   const partners: Partner[] = [
@@ -1169,3 +1157,5 @@ export function clearUserMixes() {
   blendCache.clear();
   artistSets.clear();
 }
+
+export { trackPlays, resolvePlays, ON_REPEAT_MS };

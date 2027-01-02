@@ -62,6 +62,14 @@ type ValidationRequest = NonNullable<Parameters<typeof buildTrackRequest>[0]> & 
   manualReplacementSearch?: boolean;
 };
 
+export type SourceAudioMetadata = {
+  title?: string | null;
+  artists?: string[];
+  album?: string | null;
+  videoTitle?: string | null;
+  channel?: string | null;
+};
+
 type ValidationOptions = {
   lastResort?: boolean;
   parseFile?: typeof parseFile;
@@ -73,6 +81,8 @@ type ValidationOptions = {
   catalogue?: boolean;
   release?: ReleaseManifest | null;
   isrcRecordingMbid?: string | null;
+  sourceMetadata?: SourceAudioMetadata | null;
+  exactSource?: boolean;
 };
 
 type ParsedFile = { filePath: string; parsed: IAudioMetadata };
@@ -116,7 +126,7 @@ function stripLeadingTrackNumber(baseName: string) {
   return raw || null;
 }
 
-export function readDurationMsFromParsed(parsed: IAudioMetadata) {
+function readDurationMsFromParsed(parsed: IAudioMetadata) {
   const seconds = Number(parsed.format.duration || 0);
   return seconds > 0 ? Math.round(seconds * 1000) : null;
 }
@@ -173,12 +183,59 @@ function readActualQuality(format: IAudioMetadata["format"]) {
   };
 }
 
-function readActualProvider(preDownloadCandidate: PreDownloadCandidate | null) {
-  const provider = preDownloadCandidate?.provider;
+function readProviderUploader(
+  preDownloadCandidate: PreDownloadCandidate | null,
+  sourceMetadata?: SourceAudioMetadata | null,
+) {
   const raw = preDownloadCandidate?.raw;
+  return (
+    preDownloadCandidate?.provider?.uploader ||
+    raw?.channel ||
+    raw?.uploader ||
+    readTagText(sourceMetadata?.channel) ||
+    null
+  );
+}
+
+function readActualProvider(
+  preDownloadCandidate: PreDownloadCandidate | null,
+  sourceMetadata?: SourceAudioMetadata | null,
+) {
   return {
-    id: provider?.id || null,
-    uploader: provider?.uploader || raw?.channel || raw?.uploader || null,
+    id: preDownloadCandidate?.provider?.id || null,
+    uploader: readProviderUploader(preDownloadCandidate, sourceMetadata),
+  };
+}
+
+function readUniqueTagTexts(values: readonly unknown[]) {
+  return [...new Set(values.map((entry) => readTagText(entry)).filter((entry) => entry !== null))];
+}
+
+function readActualArtists(
+  common: IAudioMetadata["common"],
+  sourceMetadata: SourceAudioMetadata | null,
+) {
+  const embedded = readUniqueTagTexts([
+    common.artist,
+    ...(Array.isArray(common.artists) ? common.artists : []),
+    common.albumArtist,
+  ]);
+  return embedded.length ? embedded : readUniqueTagTexts(sourceMetadata?.artists ?? []);
+}
+
+function readActualTitleFields(
+  common: IAudioMetadata["common"],
+  baseName: string,
+  sourceMetadata: SourceAudioMetadata | null,
+) {
+  const taggedTitle = readTagText(common.title) || readTagText(sourceMetadata?.title);
+  const filenameTitle = taggedTitle ? null : stripLeadingTrackNumber(baseName);
+  const title = taggedTitle || baseName;
+  return {
+    title,
+    filenameTitle,
+    cleanedTitle: claimedTitle(taggedTitle || filenameTitle || title),
+    album: readTagText(common.album) || readTagText(sourceMetadata?.album),
   };
 }
 
@@ -187,39 +244,26 @@ export function buildActualFileCandidate(
   filePath: string,
   source: string | undefined,
   preDownloadCandidate: PreDownloadCandidate | null = null,
+  sourceMetadata: SourceAudioMetadata | null = null,
 ) {
   const { common } = parsed;
-  const artists = [
-    ...new Set(
-      [common.artist, ...(Array.isArray(common.artists) ? common.artists : []), common.albumArtist]
-        .map((entry) => readTagText(entry))
-        .filter((entry) => entry !== null),
-    ),
-  ];
   const fileName = getFileName(evidencePath(filePath, source));
   const baseName = getFileBaseName(fileName);
-  const taggedTitle = readTagText(common.title);
-  const filenameTitle = taggedTitle ? null : stripLeadingTrackNumber(baseName);
-  const title = taggedTitle || baseName;
   return {
     source,
-    title,
-    filenameTitle,
-    cleanedTitle: claimedTitle(taggedTitle || filenameTitle || title),
-    artists,
-    album: readTagText(common.album),
+    ...readActualTitleFields(common, baseName, sourceMetadata),
+    artists: readActualArtists(common, sourceMetadata),
     durationMs: readDurationMsFromParsed(parsed),
     year: roundedFiniteOrNull(common.year),
     trackNumber: roundedFiniteOrNull(common.trackNumber),
     discNumber: roundedFiniteOrNull(common.discNumber),
-    recordingMbid:
-      readRecordingMbid(common.mbRecordingId) || readRecordingMbid(common.mbReleaseTrackId) || null,
+    recordingMbid: readRecordingMbid(common.mbRecordingId) || null,
     isrc: readIsrc(common.isrcs),
     releaseMbid: readTagText(common.mbReleaseId) || null,
     filename: fileName,
     path: filePath,
     quality: readActualQuality(parsed.format),
-    provider: readActualProvider(preDownloadCandidate),
+    provider: readActualProvider(preDownloadCandidate, sourceMetadata),
     raw: preDownloadCandidate?.raw || {},
   };
 }
@@ -313,8 +357,8 @@ function resolveCandidateFilenameTitle(
       .reduce<string | null>(
         (kept, option) =>
           kept === null ||
-          titleSimilarity(trackRequest.trackName, option) >
-            titleSimilarity(trackRequest.trackName, kept)
+          titleSimilarity(trackRequest.trackName, option, trackRequest.releaseYear) >
+            titleSimilarity(trackRequest.trackName, kept, trackRequest.releaseYear)
             ? option
             : kept,
         null,
@@ -391,15 +435,16 @@ function readYoutubeValidationOverlay(
   actual: ReturnType<typeof buildActualFileCandidate>,
   requestedArtists: string[],
   trackName: string | null,
+  sourceMetadata?: SourceAudioMetadata | null,
 ) {
-  // A YouTube Music song is tagged with its own track, artists, and album, so
-  // its tags are read as any other file's.
+  // A YouTube Music song carries its own track, artists, and album, so its
+  // metadata is read as any other file's.
   if (source !== "ytdlp" || actual.raw.song === true) return null;
   return readYoutubeFile(
     {
       tagTitle: actual.title,
       tagArtists: actual.artists,
-      videoTitle: rawString(actual.raw.title),
+      videoTitle: rawString(actual.raw.title) || readTagText(sourceMetadata?.videoTitle),
       channel: rawString(actual.provider.uploader),
     },
     requestedArtists,
@@ -500,12 +545,16 @@ function isExactReleaseIdentity(params: {
   actual: ReturnType<typeof buildActualFileCandidate>;
   trackRequest: ReturnType<typeof normalizeValidationRequest>;
   source: string | undefined;
+  sourceMetadata?: SourceAudioMetadata | null;
   youtube: ReturnType<typeof readYoutubeValidationOverlay>;
   verification: VerificationResult;
 }) {
-  const { parsed, actual, trackRequest, source, youtube, verification } = params;
+  const { parsed, actual, trackRequest, source, sourceMetadata, youtube, verification } = params;
+  const hasOriginalTitle = Boolean(
+    readTagText(parsed.common.title) || readTagText(sourceMetadata?.title),
+  );
   const tagsConfirmIdentity =
-    Boolean(readTagText(parsed.common.title)) &&
+    hasOriginalTitle &&
     verification.evidence.includes("title") &&
     verification.evidence.includes("artist");
   // Editions of one recording differ by a few seconds of mastering, fade, or
@@ -533,6 +582,18 @@ function hasDurationUncertainty(verification: VerificationResult, maxDurationGap
   );
 }
 
+function hasOriginalIdentityEvidence(
+  parsed: IAudioMetadata,
+  sourceMetadata?: SourceAudioMetadata | null,
+) {
+  return Boolean(
+    readTagText(parsed.common.title) ||
+    readTagText(parsed.common.artist) ||
+    readTagText(sourceMetadata?.title) ||
+    (sourceMetadata?.artists?.length ?? 0) > 0,
+  );
+}
+
 function classifyIdentityDecision(params: {
   parsed: IAudioMetadata;
   actual: ReturnType<typeof buildActualFileCandidate>;
@@ -555,14 +616,13 @@ function classifyIdentityDecision(params: {
     youtube,
     verification,
   } = params;
-  const hasOriginalIdentityTags = Boolean(
-    readTagText(parsed.common.title) || readTagText(parsed.common.artist),
-  );
+  const hasOriginalIdentityTags = hasOriginalIdentityEvidence(parsed, options.sourceMetadata);
   const { tagsConfirmIdentity, exactIdentity } = isExactReleaseIdentity({
     parsed,
     actual,
     trackRequest,
     source,
+    sourceMetadata: options.sourceMetadata,
     youtube,
     verification,
   });
@@ -600,6 +660,32 @@ function classifyIdentityDecision(params: {
   return { decision, reviewable, titleAgrees, maxDurationGapMs };
 }
 
+function exactSourceIdentity(
+  actual: ReturnType<typeof buildActualFileCandidate>,
+  trackRequest: ReturnType<typeof normalizeValidationRequest>,
+  verification: VerificationResult,
+) {
+  const gap = verification.durationGapMs;
+  const conflict = gap != null && gap > MATCH_POLICY.maxDurationGapMs;
+  if (!conflict) {
+    return {
+      decision: POST_DOWNLOAD_DECISIONS.VERIFIED,
+      reason: null,
+      contradictions: [],
+      verification,
+    };
+  }
+  const seconds = (Math.ceil(gap / 100) / 10).toFixed(1);
+  const direction =
+    (actual.durationMs ?? 0) > (trackRequest.durationMs ?? 0) ? "longer" : "shorter";
+  return {
+    decision: POST_DOWNLOAD_DECISIONS.CONFLICTED,
+    reason: `downloaded file is ${seconds}s ${direction} than the requested track`,
+    contradictions: ["duration"],
+    verification,
+  };
+}
+
 function evaluateDownloadedRecordingIdentity(params: {
   parsed: IAudioMetadata;
   actual: ReturnType<typeof buildActualFileCandidate>;
@@ -628,6 +714,7 @@ function evaluateDownloadedRecordingIdentity(params: {
     actual,
     requestedArtists,
     trackRequest.trackName,
+    options.sourceMetadata,
   );
   const verification = runDownloadedRecordingVerification({
     actual,
@@ -639,6 +726,7 @@ function evaluateDownloadedRecordingIdentity(params: {
     youtube,
     requestedArtists,
   });
+  if (options.exactSource) return exactSourceIdentity(actual, trackRequest, verification);
   const isEditionMismatch = isReleaseGroupEditionMismatch(
     parsed,
     options,
@@ -789,7 +877,13 @@ export async function validateDownloadedTrackFile({
     };
   }
 
-  const actual = buildActualFileCandidate(parsed, filePath, source, candidate);
+  const actual = buildActualFileCandidate(
+    parsed,
+    filePath,
+    source,
+    candidate,
+    options.sourceMetadata ?? null,
+  );
   const actualDurationMs = actual.durationMs;
   const kbps = await checkImplausibleDownloadedBitrate(
     filePath,

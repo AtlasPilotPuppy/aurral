@@ -191,7 +191,6 @@ test("personal refresh uses likes and plays, keeps unplayed Library artists, and
   for (const artist of body.recommendations) {
     assert.ok(artist.tags != null);
     assert.equal(artist.tags.includes("female vocalists"), false);
-    assert.ok(artist.tags != null);
     assert.equal(artist.tags.includes("seen live"), false);
   }
   assert.equal(getDiscoveryStatus(alice.id).isUpdating, false);
@@ -580,7 +579,9 @@ test("welcome picks seed the listener's first recommendations with one refresh",
   const second = { id: FROM_PLAYED.mbid, name: FROM_PLAYED.name };
   assert.equal((await save([pick, { id: "invalid", name: "Other" }])).status, 400);
   assert.deepEqual(discovery.getDiscoveryFeedback(listener.id), []);
+  assert.equal(userOps.isWelcomePending(listener.id), true);
   assert.equal((await save([pick, second, pick])).status, 200);
+  assert.equal(userOps.isWelcomePending(listener.id), false);
   assert.equal((await save([pick, second])).status, 200);
   const favorites = async (id: number) =>
     (await requestDiscoveryApi(id, "/favorites")).body.favorites;

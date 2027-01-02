@@ -12,7 +12,7 @@ import {
   getPlaylistShelf,
   saveBrowsePlaylist,
 } from "../../../services/discovery/browsePlaylists.ts";
-import { weeklyCards, musicNeighbor } from "../../../services/discovery/listenBrainz.ts";
+import { weeklyCards } from "../../../services/discovery/listenBrainz.ts";
 import { getExplorePage } from "../../../services/discovery/explore.ts";
 import { browseCoverFile } from "../../../services/discovery/browseCovers.ts";
 import {
@@ -70,20 +70,10 @@ export default new Hono<AppEnv>()
       return c.json({ playlists: [] }, 200);
     }
   })
-  .get("/music-neighbor", requireAuth, async (c) => {
-    c.header("Cache-Control", "no-store");
-    try {
-      return c.json({ neighbor: await musicNeighbor(c.var.user.id) }, 200);
-    } catch (error) {
-      logger.warn("discovery", "Failed to load ListenBrainz music neighbor", {
-        reason: safeLogDiagnostic(error),
-      });
-      return c.json({ neighbor: null }, 200);
-    }
-  })
+  // Removed from Aurral. Existing apps read a null neighbor as nothing to show.
+  .get("/music-neighbor", requireAuth, (c) => c.json({ neighbor: null }, 200))
   .get("/playlists", requireAuth, validate("query", shelfQuery), async (c) => {
     try {
-      c.header("Cache-Control", "no-store");
       const { scope, catalog, category } = c.req.valid("query");
       return c.json(
         catalog === "aurral"
@@ -108,7 +98,6 @@ export default new Hono<AppEnv>()
     ),
     async (c) => {
       try {
-        c.header("Cache-Control", "no-store");
         const { category, section, timeZone: tz } = c.req.valid("query");
         return c.json(await getExplorePage(c.var.user.id, category, section, tz), 200);
       } catch (error) {
@@ -118,7 +107,6 @@ export default new Hono<AppEnv>()
   )
   .get("/playlists/directory", requireAuth, async (c) => {
     try {
-      c.header("Cache-Control", "no-store");
       return c.json(await getPlaylistDirectory(c.var.user.id), 200);
     } catch (error) {
       return sendPlaylistError(c, error, "Failed to load genres");
@@ -130,7 +118,6 @@ export default new Hono<AppEnv>()
     validate("query", v.object({ timeZone: v.optional(timeZone) })),
     async (c) => {
       try {
-        c.header("Cache-Control", "no-store");
         return c.json(await getMadeForYou(c.var.user, c.req.valid("query").timeZone), 200);
       } catch (error) {
         return sendPlaylistError(c, error, "Failed to load your playlists");
@@ -142,7 +129,6 @@ export default new Hono<AppEnv>()
     requireAuth,
     validate("query", v.object({ catalog: v.optional(v.literal("aurral")) })),
     async (c) => {
-      c.header("Cache-Control", "no-store");
       return c.json(
         await getCommunityPlaylists(c.req.valid("query").catalog ? c.var.user.id : undefined),
         200,
@@ -172,7 +158,6 @@ export default new Hono<AppEnv>()
     async (c) => {
       const { provider, playlistId } = c.req.valid("param");
       try {
-        c.header("Cache-Control", "no-store");
         return c.json(await getBrowsePlaylist(c.var.user, provider, playlistId), 200);
       } catch (error) {
         return sendPlaylistError(c, error, "Failed to load playlist");

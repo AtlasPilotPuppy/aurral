@@ -135,6 +135,68 @@ test("locateCompletedDownload skips a missing slskd root and checks the playlist
   await fs.rm(root, { recursive: true, force: true });
 });
 
+test("locateCompletedDownload does not scan directories when the remote filename is empty", async (t: import("vite-plus/test").TestContext) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-slskd-empty-name-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(root, "Subdir"), { recursive: true });
+  const readdir = vi.spyOn(fs, "readdir");
+
+  const resolved = await locateCompletedDownload(root, null, "");
+
+  assert.equal(resolved, null);
+  assert.equal(readdir.mock.calls.length, 0);
+});
+
+test("locateCompletedDownload does not walk the Library root when slskd has its own download folder", async (t: import("vite-plus/test").TestContext) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-slskd-no-library-walk-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const slskdRoot = path.join(root, "slskd");
+  const libraryRoot = path.join(root, "library");
+  await fs.mkdir(slskdRoot, { recursive: true });
+  await fs.mkdir(path.join(libraryRoot, "Artist", "Other Folder"), { recursive: true });
+  const readdir = vi.spyOn(fs, "readdir");
+
+  const resolved = await locateCompletedDownload(
+    slskdRoot,
+    libraryRoot,
+    "Artist\\Album\\Missing.flac",
+  );
+
+  assert.equal(resolved, null);
+  assert.equal(
+    readdir.mock.calls.some(([dir]) => String(dir).startsWith(libraryRoot)),
+    false,
+  );
+});
+
+test("locateCompletedDownload caps its recursive fallback walk on large download folders", async (t: import("vite-plus/test").TestContext) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-slskd-walk-cap-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await Promise.all(
+    Array.from({ length: 550 }, (_, index) =>
+      fs.mkdir(path.join(root, `album-${String(index).padStart(4, "0")}`)),
+    ),
+  );
+  const readdir = vi.spyOn(fs, "readdir");
+
+  const resolved = await locateCompletedDownload(root, null, "Artist\\Album\\Missing.flac");
+
+  assert.equal(resolved, null);
+  assert.ok(
+    readdir.mock.calls.length <= 500,
+    `expected recursive scan to visit at most 500 directories, got ${readdir.mock.calls.length}`,
+  );
+});
+
 test("commitDownloadedFile moves without overwriting existing targets", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-commit-"));
   const source = path.join(root, "slskd", "Track.flac");
@@ -151,6 +213,73 @@ test("commitDownloadedFile moves without overwriting existing targets", async ()
   assert.equal(await fs.readFile(finalPath, "utf8"), "new-audio");
   await assert.rejects(() => fs.stat(source), /ENOENT/);
   await fs.rm(root, { recursive: true, force: true });
+});
+
+const importingJob = { createdAt: Date.now() - 1000, upgradeForJobId: null };
+
+async function importFolders(t: import("vite-plus/test").TestContext) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-resume-"));
+  t.onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, "Track.flac");
+  const target = path.join(root, "aurral", "Track.flac");
+  await fs.mkdir(path.dirname(target));
+  await fs.writeFile(source, "downloaded-audio", "utf8");
+  return { root, source, target };
+}
+
+test("commitDownloadedFile finishes an import that stopped before the download was removed", async (t: import("vite-plus/test").TestContext) => {
+  for (const place of [fs.link, fs.copyFile]) {
+    const { source, target } = await importFolders(t);
+    await place(source, target);
+
+    assert.equal(await commitDownloadedFile(source, target, { job: importingJob }), target);
+    assert.deepEqual(await fs.readdir(path.dirname(target)), ["Track.flac"]);
+    assert.equal(existsSync(source), false);
+  }
+});
+
+test("commitDownloadedFile adds its own file beside the same song from somewhere else", async (t: import("vite-plus/test").TestContext) => {
+  const later = { ...importingJob, createdAt: Date.now() + 60_000 };
+  const upgrade = { ...importingJob, upgradeForJobId: "original" };
+  for (const job of [undefined, later, upgrade]) {
+    const { source, target } = await importFolders(t);
+    await fs.copyFile(source, target);
+
+    const placed = await commitDownloadedFile(source, target, { job });
+    assert.equal(path.basename(placed), "Track (2).flac");
+    assert.equal(await fs.readFile(target, "utf8"), "downloaded-audio");
+  }
+});
+
+test("commitDownloadedFile never deletes a download that is already the file at its target", async (t: import("vite-plus/test").TestContext) => {
+  const { root, source, target } = await importFolders(t);
+  await fs.rename(source, target);
+  await fs.symlink(path.dirname(target), path.join(root, "downloads"));
+
+  const placed = await commitDownloadedFile(path.join(root, "downloads", "Track.flac"), target, {
+    job: importingJob,
+  });
+  assert.equal(await fs.readFile(placed, "utf8"), "downloaded-audio");
+});
+
+test("commitDownloadedFile never deletes a download that a link at its target leads to", async (t: import("vite-plus/test").TestContext) => {
+  const { source, target } = await importFolders(t);
+  const download = path.join(path.dirname(source), "download.flac");
+  await fs.rename(source, download);
+  await fs.symlink(download, target);
+
+  const placed = await commitDownloadedFile(download, target, { job: importingJob });
+  assert.equal(await fs.readFile(placed, "utf8"), "downloaded-audio");
+});
+
+test("commitDownloadedFile finishes an import that keeps its source without a second copy", async (t: import("vite-plus/test").TestContext) => {
+  const { source, target } = await importFolders(t);
+  await fs.copyFile(source, target);
+
+  const options = { preserveSource: true, job: importingJob };
+  assert.equal(await commitDownloadedFile(source, target, options), target);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ["Track.flac"]);
+  assert.equal(existsSync(source), true);
 });
 
 test("commitDownloadedFile keeps a copy made across filesystems when the download client's file cannot be removed", async (t: import("vite-plus/test").TestContext) => {
@@ -220,6 +349,57 @@ test("commitDownloadedFile copies to a share that refuses chmod", async (t: impo
     "false.m4a",
     "true.m4a",
   ]);
+});
+
+test("commitDownloadedFile waits for a new copy to become visible on a share", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-late-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const source = path.join(root, "source.flac");
+  const target = path.join(root, "target.flac");
+  await fs.writeFile(source, "audio");
+  const stat = fs.stat.bind(fs);
+  let probes = 0;
+  vi.spyOn(fs, "stat").mockImplementation(async (file, options) => {
+    if (String(file).includes(".aurral-import-") && ++probes === 1) {
+      throw Object.assign(new Error("not visible yet"), { code: "ENOENT" });
+    }
+    if (String(file).includes(".aurral-import-") && probes === 2) {
+      const stale = await stat(file);
+      stale.size = 0;
+      return stale;
+    }
+    return stat(file, options);
+  });
+  assert.equal(await commitDownloadedFile(source, target, { preserveSource: true }), target);
+  assert.ok(probes >= 3);
+  assert.equal(await fs.readFile(target, "utf8"), "audio");
+  assert.deepEqual((await fs.readdir(root)).sort(), ["source.flac", "target.flac"]);
+});
+
+test("commitDownloadedFile retries publishing a copy the share briefly hides", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-publish-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const source = path.join(root, "source.flac");
+  const target = path.join(root, "target.flac");
+  await fs.writeFile(source, "audio");
+  const link = fs.link.bind(fs);
+  let attempts = 0;
+  vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+    if (String(from).includes(".aurral-import-") && ++attempts === 1) {
+      throw Object.assign(new Error("not visible yet"), { code: "ENOENT" });
+    }
+    return link(from, to);
+  });
+  assert.equal(await commitDownloadedFile(source, target, { preserveSource: true }), target);
+  assert.ok(attempts >= 2);
+  assert.equal(await fs.readFile(target, "utf8"), "audio");
+  assert.deepEqual((await fs.readdir(root)).sort(), ["source.flac", "target.flac"]);
 });
 
 test("commitDownloadedFile can preserve a shared source for another consumer", async () => {

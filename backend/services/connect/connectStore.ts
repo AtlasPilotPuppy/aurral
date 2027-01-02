@@ -14,7 +14,18 @@ const connectConfigSchema = v.object({
   hubOrigin: v.optional(v.nullable(v.string()), null),
 });
 
-export type ConnectConfig = v.InferOutput<typeof connectConfigSchema>;
+export class ConnectServiceError extends Error {
+  status: 400 | 403 | 404 | 409 | 422 | 502;
+  code: string;
+
+  constructor(status: 400 | 403 | 404 | 409 | 422 | 502, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type ConnectConfig = v.InferOutput<typeof connectConfigSchema>;
 
 const DEFAULT_CONFIG: ConnectConfig = {
   enabled: false,

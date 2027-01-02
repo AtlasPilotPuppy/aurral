@@ -112,3 +112,48 @@ test("a release that lists no length for a track is not counted against it", () 
   // The missing length is filled from the pressings, so it is no contradiction.
   assert.equal(selectAlbumRelease({ releases: [twoDisc, withGap] })?.id, "with-gap");
 });
+
+test("translated editions with a local bonus song do not outvote the album's own title", () => {
+  const release = (id: string, title: string, trackCount: number) => ({
+    ...fixtureRelease({
+      id,
+      format: "Digital Media",
+      discs: 1,
+      lengths: AGREEING_LENGTHS.slice(0, trackCount),
+    }),
+    title,
+  });
+  const title = "Turning Red: Original Motion Picture Soundtrack";
+  const releases = [
+    release("chinese", "青春養成記", 4),
+    release("japanese-hires", "私ときどきレッサーパンダ", 4),
+    release("japanese", "私ときどきレッサーパンダ", 4),
+    release("original-hires", title, 3),
+    release("original", title, 3),
+  ];
+  assert.equal(selectAlbumRelease({ title, releases })?.title, title);
+  assert.equal(selectAlbumRelease({ title: "Another title", releases })?.tracks.length, 4);
+});
+
+test("translated editions do not outvote the original when the album shows its English title", () => {
+  const edition = (id: string, title: string, nativeTitle: string, tracks: number) => ({
+    ...fixtureRelease({
+      id,
+      format: "CD",
+      discs: 1,
+      lengths: Array.from({ length: tracks }, () => 180000),
+    }),
+    title,
+    nativeTitle,
+  });
+  const album = {
+    title: "First Love",
+    nativeTitle: "初恋",
+    releases: [
+      edition("original", "First Love", "初恋", 3),
+      edition("korean", "First Love", "첫사랑", 4),
+      edition("korean-reissue", "First Love", "첫사랑", 4),
+    ],
+  };
+  assert.equal(selectAlbumRelease(album)?.id, "original");
+});

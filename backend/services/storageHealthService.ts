@@ -7,6 +7,8 @@ import { asAppError } from "../../lib/errors.ts";
 import type { StoredIntegrations } from "../db/helpers/settings.ts";
 import { getLibraryTrackCount, getLibraryTrackSample } from "./libraryQueryService.ts";
 import { getDownloadClient } from "./download/downloadClientSettings.ts";
+import { getSourceLabel } from "./downloadSourceService.ts";
+import { integrationsWaitingToMove } from "./plugins/integrationMoves.ts";
 import { resolveDownloadRoot } from "./downloadPaths.ts";
 import { getPathMappings, looksLikeExternalOnlyPath, resolveLocalPath } from "./pathMappings.ts";
 import { downloadTracker } from "./downloadJobs/downloadTracker.ts";
@@ -14,7 +16,7 @@ import { commitDownloadedFile } from "./downloadUtils.ts";
 import {
   getFilesystemBrowseRoots,
   resolveEnvDownloadFolder,
-  getSuggestedDownloadFolderPath,
+  resolveDefaultDownloadRoot,
 } from "./downloadFolderConfig.ts";
 
 const DOWNLOAD_SPACE_WARNING_BYTES = 1024 ** 3;
@@ -48,7 +50,7 @@ const storageHealthResultSchema = v.looseObject({
   sections: v.array(storageHealthSectionSchema),
 });
 
-export type StorageHealthStep = v.InferOutput<typeof storageHealthStepSchema>;
+type StorageHealthStep = v.InferOutput<typeof storageHealthStepSchema>;
 type StorageHealthSection = v.InferOutput<typeof storageHealthSectionSchema>;
 type StorageHealthResult = v.InferOutput<typeof storageHealthResultSchema>;
 
@@ -336,7 +338,6 @@ function getStorageHealthCacheKey() {
     downloadTrackerRevision: downloadTracker.getRevision(),
     env: {
       LIBRARY_FOLDER: process.env.LIBRARY_FOLDER || "",
-      DOWNLOAD_FOLDER: process.env.DOWNLOAD_FOLDER || "",
       FILE_BROWSE_ROOTS: process.env.FILE_BROWSE_ROOTS || "",
       PATH_MAPPINGS: process.env.PATH_MAPPINGS || "",
       AURRAL_DB_PATH: process.env.AURRAL_DB_PATH || "",
@@ -455,7 +456,7 @@ async function checkDownloadsSection() {
   const steps = [];
   const settings = dbOps.getSettings();
   const downloadFolder = String(settings.downloadFolderPath || resolveDownloadRoot() || "").trim();
-  const suggested = getSuggestedDownloadFolderPath();
+  const suggested = resolveDefaultDownloadRoot();
 
   if (!downloadFolder) {
     steps.push(
@@ -535,7 +536,7 @@ async function checkDownloadsSection() {
   return buildSection("downloads", "Aurral downloads", steps);
 }
 
-type DownloadClientKey = "slskd" | "nzbget" | "sabnzbd" | "tidarr";
+type DownloadClientKey = "slskd" | "nzbget" | "sabnzbd";
 type DownloadClientConfig = { enabled?: boolean; completedPath?: string };
 type DownloadClientConnection = {
   ok: boolean;
@@ -544,7 +545,11 @@ type DownloadClientConnection = {
   serverState?: string;
   downloadPath?: string | null;
   downloadPathDenied?: boolean;
-  directories?: { completedPath?: string | null; destDir?: string | null };
+  directories?: {
+    completedPath?: string | null;
+    destDir?: string | null;
+    categoryDestDir?: string | null;
+  };
 };
 type DownloadClientSectionOptions = {
   client: {
@@ -728,8 +733,22 @@ async function checkSabnzbdSection() {
     title: "SABnzbd downloads",
     isEnabled: (config) => config.enabled === true,
     skipReason: "SABnzbd is not enabled.",
-    resolveCompletedPath: (_config, connection) =>
-      String(connection.downloadPath || connection.directories?.destDir || "").trim(),
+    resolveCompletedPath: (_config, connection) => {
+      const completedDir = String(
+        connection.downloadPath || connection.directories?.destDir || "",
+      ).trim();
+      const categoryDir = connection.directories?.categoryDestDir?.replace(/\*$/, "");
+      if (!categoryDir) return completedDir;
+      if (path.posix.isAbsolute(categoryDir) || looksLikeExternalOnlyPath(categoryDir)) {
+        return categoryDir;
+      }
+      if (!completedDir) return "";
+      const remotePath =
+        looksLikeExternalOnlyPath(completedDir) || completedDir.startsWith("//")
+          ? path.win32
+          : path.posix;
+      return remotePath.join(completedDir, categoryDir);
+    },
     missingPathFix:
       "Configure SABnzbd's Completed Download Folder, then make that reported path readable and writable by Aurral through a shared mount or a SABnzbd remote path mapping.",
     pathFix: () =>
@@ -737,20 +756,16 @@ async function checkSabnzbdSection() {
   });
 }
 
-async function checkTidarrSection() {
-  return checkDownloadClientSection({
-    client: getDownloadClient("tidarr"),
-    key: "tidarr",
-    title: "Tidarr downloads",
-    isEnabled: (config) => config.enabled === true,
-    skipReason: "Tidarr is not enabled.",
-    resolveCompletedPath: (_config, connection) =>
-      String(connection.downloadPath || connection.directories?.destDir || "").trim(),
-    missingPathFix: "Check that Tidarr reports its download folder.",
-    pathFix: () =>
-      "Mount Tidarr's /shared/nzb_downloads folder into Aurral, and add a Tidarr mapping from /downloads under Settings → Download Clients → Remote Path Mappings.",
-  });
-}
+// A built-in client that became a plugin downloads nothing until its plugin is installed.
+const movingSections = () =>
+  integrationsWaitingToMove().map((id) =>
+    buildSection(id, getSourceLabel(id), [
+      healthStep("move", "warn", `Moved ${getSourceLabel(id)} to its plugin`, {
+        detail: "Aurral keeps trying every 15 minutes.",
+        fix: `Check that ${getSourceLabel(id)} is running and that Aurral can reach github.com, or install ${getSourceLabel(id)} in Settings → Plugins.`,
+      }),
+    ]),
+  );
 
 async function hasReadableTrackFile(
   files: ReturnType<typeof getLibraryTrackSample>["tracks"][number]["files"],
@@ -813,7 +828,7 @@ async function buildStorageHealthCheck(): Promise<StorageHealthResult> {
     await checkSlskdSection(),
     await checkNzbgetSection(),
     await checkSabnzbdSection(),
-    await checkTidarrSection(),
+    ...movingSections(),
   ];
 
   const summary = summarizeResult(sections);

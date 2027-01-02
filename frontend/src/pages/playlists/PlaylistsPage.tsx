@@ -1,7 +1,10 @@
+import { GUEST } from "../../utils/server.ts";
+import { usePlaylistFolders } from "../../hooks/usePlaylistFolders.tsx";
 import { usePlaylistArtwork } from "../../hooks/usePlaylistArtwork.ts";
 import { lazy, Suspense, useEffect, useState, type ComponentProps } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { ArrowDownAZ, ArrowUpZA, MoreVertical, Plus, Upload } from "../../components/icons";
+import { PlaylistFolders } from "./PlaylistFolders";
 import { Select } from "../../components/Select";
 import TooltipButton from "../../components/TooltipButton";
 import { SkeletonLibraryGrid, SkeletonStatus } from "../../components/Skeletons";
@@ -52,6 +55,9 @@ export default function PlaylistsPage() {
   const { sort, direction } = readPlaylistSort(searchParams);
   const sortedPlaylists = sortPlaylists(staticPlaylists, sort, direction);
 
+  const { folders, saveFolders, moveItem, editFolder, createItems, editor } =
+    usePlaylistFolders(status);
+
   const updateSort = (next: { sort?: PlaylistSort; dir?: "asc" | "desc" }) =>
     setSearchParams(
       (params) => {
@@ -67,7 +73,7 @@ export default function PlaylistsPage() {
 
   const [handledRouteState, setHandledRouteState] = useState<unknown>(null);
   const { openImport, shareUrl } = routeStateOf(location.state);
-  if (openImport && handledRouteState !== location.state) {
+  if (!GUEST && openImport && handledRouteState !== location.state) {
     setHandledRouteState(location.state);
     setImportRequest(typeof shareUrl === "string" ? { initialShareUrl: shareUrl } : {});
   }
@@ -97,6 +103,23 @@ export default function PlaylistsPage() {
     return parts.join(" · ");
   };
 
+  const grid = (playlists: StaticPlaylist[], label: string) => (
+    <div className="native-library-grid" role="list" aria-label={label}>
+      {playlists.map((playlist) => (
+        <div key={playlist.id} role="listitem">
+          <LibraryPlaylistCard
+            playlist={playlist}
+            move={moveItem(playlist.id)}
+            stats={getPlaylistStats(playlist.id)}
+            playbackFor={playbackFor}
+            artworkUrl={artworkUrlFor(playlist.id)}
+            detail={describePlaylist(playlist)}
+          />
+        </div>
+      ))}
+    </div>
+  );
+
   const renderContent = () => {
     if (loading && !status) {
       return (
@@ -115,11 +138,13 @@ export default function PlaylistsPage() {
         </div>
       );
     }
-    if (staticPlaylists.length === 0) {
+    if (staticPlaylists.length === 0 && folders.length === 0) {
       return (
         <div className="native-library-state">
           <strong>No playlists yet</strong>
-          <span>Create or import a playlist.</span>
+          <span>
+            {GUEST ? "Playlists are saved in this browser." : "Create or import a playlist."}
+          </span>
           <div className="playlists-page__empty-actions">
             {creation.items.map(({ id, label, icon: Icon, onSelect }) => (
               <button
@@ -132,32 +157,29 @@ export default function PlaylistsPage() {
                 {label}
               </button>
             ))}
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setImportRequest({})}
-            >
-              <Upload aria-hidden="true" />
-              Import playlist
-            </button>
+            {!GUEST && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setImportRequest({})}
+              >
+                <Upload aria-hidden="true" />
+                Import playlist
+              </button>
+            )}
           </div>
         </div>
       );
     }
+    if (folders.length === 0) return grid(sortedPlaylists, "Playlists");
     return (
-      <div className="native-library-grid" role="list" aria-label="Playlists">
-        {sortedPlaylists.map((playlist) => (
-          <div key={playlist.id} role="listitem">
-            <LibraryPlaylistCard
-              playlist={playlist}
-              stats={getPlaylistStats(playlist.id)}
-              playbackFor={playbackFor}
-              artworkUrl={artworkUrlFor(playlist.id)}
-              detail={describePlaylist(playlist)}
-            />
-          </div>
-        ))}
-      </div>
+      <PlaylistFolders
+        playlists={sortedPlaylists}
+        folders={folders}
+        grid={grid}
+        onSave={saveFolders}
+        onEdit={editFolder}
+      />
     );
   };
 
@@ -182,12 +204,17 @@ export default function PlaylistsPage() {
               menuLabel="Create playlist"
               items={[
                 ...creation.items,
-                {
-                  id: "import",
-                  label: "Import playlist",
-                  icon: Upload,
-                  onSelect: () => setImportRequest({}),
-                },
+                ...(!GUEST
+                  ? [
+                      {
+                        id: "import",
+                        label: "Import playlist",
+                        icon: Upload,
+                        onSelect: () => setImportRequest({}),
+                      },
+                    ]
+                  : []),
+                ...createItems,
                 ...pluginActions,
               ]}
             />
@@ -222,6 +249,7 @@ export default function PlaylistsPage() {
       </header>
       <div className="native-library-content">{renderContent()}</div>
       {creation.dialog}
+      {editor}
       {importRequest ? (
         <Suspense fallback={null}>
           <PlaylistImportModal

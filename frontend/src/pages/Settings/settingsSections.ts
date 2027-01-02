@@ -32,9 +32,9 @@ const SETTINGS_SECTIONS = [
   { id: "metadata", label: "Metadata", icon: Database, group: "server", hidden: true },
 ] as const;
 
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export type SettingsSectionId = SettingsSection["id"];
-export type SettingsGroupId = SettingsSection["group"];
+type SettingsGroupId = SettingsSection["group"];
 
 export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; label: string }[] = [
   { id: "account", label: "Account" },
@@ -119,7 +119,10 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
       keywords: "Google SSO OIDC single sign-on connect linked accounts",
       when: (context) => context.signInMethods,
     },
-    Devices: { item: "devices", keywords: "sessions sign out music.aurral.org subsonic connect" },
+    Devices: {
+      item: "devices",
+      keywords: "sessions sign out phone qr code music.aurral.org subsonic connect",
+    },
     "Shared links": {
       item: "shared-links",
       keywords: "share playlist artist album revoke expire",
@@ -215,10 +218,8 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
     slskd: { item: "slskd", keywords: "Soulseek download client" },
     NZBGet: { item: "nzbget", keywords: "Usenet download client completed download path category" },
     SABnzbd: { item: "sabnzbd", keywords: "Usenet download client category" },
-    Tidarr: { item: "tidarr", keywords: "Tidal download client" },
     qBittorrent: { item: "qbittorrent", keywords: "torrent download client category" },
     "yt-dlp": { item: "ytdlp", keywords: "YouTube download client staging cookies" },
-    deemix: { item: "deemix", keywords: "Deezer download client bitrate" },
     Prowlarr: {
       item: "prowlarr",
       keywords: "indexers indexer manager search usenet torrent routing priority connections",
@@ -234,6 +235,8 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
   connect: {
     Connect:
       "set up aurral connect connection remote access away from home tunnel aurral.dev address subdomain music.aurral.org subsonic apps household billing subscribe trial online turn off",
+    "Your own domain":
+      "share from your own domain reverse proxy public URL lounge guest links tunnel cloudflared",
     "Server details": {
       keywords: "server name address slug Sign in with Aurral Connect aurral.org",
       when: (context) => context.connectEnabled,
@@ -270,7 +273,8 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
   system: {
     General: "date and time format all users API key X-Api-Key api_key admin authentication rotate",
     Cache: "clear cache cached data artwork metadata discovery refresh status",
-    Backup: "back up restore export import download upload config database migrate move server",
+    Backup:
+      "nightly connect back up restore export import download upload config database migrate move server",
     About:
       "version runtime application build uptime environment platform container database path data directory supporter key donate",
     Storage: { item: "storage", keywords: "disk space health free paths run checks status" },

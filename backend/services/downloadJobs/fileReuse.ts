@@ -24,7 +24,7 @@ import {
 import { parseFile } from "../musicMetadata.ts";
 import type { LibraryMediaFilesRow } from "../../db/rows.ts";
 import { classifyLibraryFileQuality, getQualityProfile } from "../qualityProfile.ts";
-import { removeSidecars } from "../libraryFiles/fileTransfer.ts";
+import { removeSidecars, transferSidecars } from "../libraryFiles/fileTransfer.ts";
 import {
   isLibraryScanActive,
   libraryScannedAt,
@@ -78,7 +78,7 @@ type ReuseSource = {
   albumMetadata?: DownloadTrackInput;
 };
 
-export type RemovedFolderRequeue = {
+type RemovedFolderRequeue = {
   downloadRoot?: string;
   removedFolders?: string[];
   keptFolders?: string[];
@@ -746,6 +746,9 @@ async function adoptFileIntoPlaylist(
     options.track,
   );
   const committed = await commitDownloadedFile(resolvedSource, destPath);
+  // Move the lyrics sidecar with the adopted file instead of leaving it in the
+  // flow folder that a reset deletes.
+  await transferSidecars(resolvedSource, committed, "move").catch(() => {});
   retargetJobsToPath(resolvedSource, committed);
   return path.resolve(committed);
 }
@@ -1534,7 +1537,7 @@ const isPlaylistRequest = (job: DownloadJob | null) =>
   job?.requestKind === "track" &&
   Boolean(job.startedByPlaylist || job.cause?.kind === "playlist");
 
-export type ReuseTrackResult = {
+type ReuseTrackResult = {
   reused: boolean;
   deferred?: boolean;
   sourceJobId?: string;

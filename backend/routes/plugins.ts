@@ -50,6 +50,9 @@ const actionParam = v.object({ id: v.string(), action: v.string() });
 const actionTargetFields = {
   playlistId: v.optional(v.pipe(v.string(), v.minLength(1))),
   albumId: v.optional(reference),
+  releaseGroupMbid: v.optional(v.string()),
+  albumTitle: v.optional(v.string()),
+  artistName: v.optional(v.string()),
   artistId: v.optional(reference),
   trackIds: v.optional(
     v.pipe(v.array(reference), v.minLength(1), v.maxLength(PLUGIN_ACTION_MAX_TRACKS)),
@@ -99,7 +102,7 @@ export default new Hono<AppEnv>()
       return c.json({ safeMode: enabled }, 200);
     },
   )
-  .get("/actions", requireAuth, noCache, (c) => {
+  .get("/actions", requireAuth, (c) => {
     const plugins = activePlugins();
     return c.json(
       {
@@ -110,17 +113,16 @@ export default new Hono<AppEnv>()
       200,
     );
   })
-  .get("/personal", requireAuth, requireUserAccount, noCache, (c) =>
+  .get("/personal", requireAuth, requireUserAccount, (c) =>
     c.json({ plugins: listPersonalPlugins(c.var.user) }, 200),
   )
   .get("/import-lists", requireAuth, (c) => c.json({ importLists: listPluginImportLists() }, 200))
-  .get("/album-groups/:albumId", requireAuth, noCache, (c) =>
+  .get("/album-groups/:albumId", requireAuth, (c) =>
     answer(c, () => pluginAlbumGroups(c.var.user, c.req.param("albumId"))),
   )
   .get(
     "/sections/:placement",
     requireAuth,
-    noCache,
     validate("param", v.object({ placement: v.picklist(PLUGIN_SECTION_PLACEMENTS) })),
     validate("query", sectionQuery),
     (c) =>

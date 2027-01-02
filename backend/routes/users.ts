@@ -8,6 +8,7 @@ import { releaseDeletedUserFromPlaylists } from "../services/playlists/playlistM
 import { Hono } from "hono";
 import * as v from "valibot";
 import { userOps, dbOps, userIdentityOps } from "../db/helpers/index.ts";
+import { playlistFolders, playlistIds } from "../db/helpers/settings.ts";
 import { hashPassword, verifyPassword } from "../services/passwordHash.ts";
 import {
   requireAuth,
@@ -15,6 +16,7 @@ import {
   requireRecentAuth,
   requireUserAccount,
 } from "../middleware/guards.ts";
+import { logFailedSignIn } from "../middleware/signInLog.ts";
 import { validate } from "../middleware/validate.ts";
 import type { AppEnv } from "../middleware/requestUser.ts";
 import { normalizeUserThemeDocument, ThemeValidationError } from "../services/userTheme.ts";
@@ -80,8 +82,13 @@ const themeBody = v.object({ theme: v.optional(v.unknown()) });
 const discoverLayoutBody = v.object({ layout: v.optional(v.unknown()) });
 const blendBody = v.object({ enabled: v.boolean() });
 const playlistOrderBody = v.object({
-  ids: v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(5000)),
+  ids: playlistIds,
+  folders: v.optional(playlistFolders),
 });
+function sidebarOrder(ids: string[], folders: v.InferOutput<typeof playlistFolders>) {
+  return { ids, ...(folders.length > 0 && { folders }) };
+}
+
 const passwordBody = v.object({
   currentPassword: v.optional(v.string()),
   newPassword: v.optional(v.string()),
@@ -428,7 +435,13 @@ export default new Hono<AppEnv>()
     }
   })
   .get("/me/playlist-order", requireAuth, requireUserAccount, (c) =>
-    c.json({ ids: dbOps.getUserPlaylistOrder(c.var.user.id) }, 200),
+    c.json(
+      sidebarOrder(
+        dbOps.getUserPlaylistOrder(c.var.user.id),
+        dbOps.getUserPlaylistFolders(c.var.user.id),
+      ),
+      200,
+    ),
   )
   .put(
     "/me/playlist-order",
@@ -443,9 +456,15 @@ export default new Hono<AppEnv>()
           ...flowPlaylistConfig.getStaticPlaylistsForUser(user),
         ].map(({ id }) => id),
       );
-      const ids = [...new Set(c.req.valid("json").ids)].filter((id) => visible.has(id));
+      const body = c.req.valid("json");
+      const ids = [...new Set(body.ids)].filter((id) => visible.has(id));
+      const folders = body.folders?.map((folder) => ({
+        ...folder,
+        ids: folder.ids.filter((id) => visible.delete(id)),
+      }));
       dbOps.setUserPlaylistOrder(user.id, ids);
-      return c.json({ ids }, 200);
+      if (folders) dbOps.setUserPlaylistFolders(user.id, folders);
+      return c.json(sidebarOrder(ids, folders ?? dbOps.getUserPlaylistFolders(user.id)), 200);
     },
   )
   .post("/me/password", requireAuth, requireRecentAuth(), validate("json", passwordBody), (c) => {
@@ -463,6 +482,7 @@ export default new Hono<AppEnv>()
         return c.json({ error: "Current password is incorrect" }, 400);
       }
       if (u.hasLocalPassword && !verifyPassword(currentPassword || "", u.passwordHash)) {
+        logFailedSignIn(c);
         return c.json({ error: "Current password is incorrect" }, 400);
       }
       userOps.updateUser(c.var.user.id, {

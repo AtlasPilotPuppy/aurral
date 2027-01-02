@@ -1,8 +1,10 @@
+import { catalogEditions, extractReleaseLabels } from "../../../../lib/albumEditions.ts";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import { UUID_REGEX } from "../../../../lib/uuid.ts";
 import { dbOps } from "../../../db/helpers/index.ts";
 import { cacheFor, noCache } from "../../../middleware/cacheHeaders.ts";
+import { sizedImage } from "../../../../lib/imageSizes.ts";
 import { requireStreamAuth } from "../../../middleware/guards.ts";
 import type { AppEnv } from "../../../middleware/requestUser.ts";
 import { validate } from "../../../middleware/validate.ts";
@@ -24,12 +26,7 @@ import {
   toLegacyReleaseGroupSummary,
 } from "../../../services/providers/metadataMappers.ts";
 import { logger } from "../../../services/logger.ts";
-import {
-  albumEditions,
-  chooseAlbumEdition,
-  editionOf,
-  libraryRelease,
-} from "../../../services/releaseResolver.ts";
+import { chooseAlbumEdition, libraryRelease } from "../../../services/releaseResolver.ts";
 import { asAppError } from "../../../../lib/errors.ts";
 import { queryText } from "../utils.ts";
 
@@ -39,7 +36,7 @@ const coverQuery = v.object({
   albumTitle: queryText,
 });
 
-const coverImageQuery = v.object({ artist: queryText, title: queryText });
+const coverImageQuery = v.object({ artist: queryText, title: queryText, w: queryText });
 
 const editionQuery = v.object({ release: queryText });
 
@@ -87,6 +84,7 @@ function formatReleaseGroupTrack(
     mbid: id,
     title: track.title,
     trackName: track.title,
+    ...(track.nativeTitle && { nativeTitle: track.nativeTitle }),
     trackNumber: position,
     discNumber,
     discTitle: track.discTitle,
@@ -124,36 +122,6 @@ async function resolvePreviewArtistInfo(
     deezerArtistId: getLinkedDeezerArtistId(metadataArtist.links) || "",
     artistName: metadataArtist.name || fallbackName,
   };
-}
-
-type ReleaseLike =
-  | Awaited<ReturnType<typeof getAlbumByMbid>>["releases"][number]
-  | null
-  | undefined;
-
-type LabelCredit = { id: string | null; name: string; catalogNumber: string | null };
-
-function dedupeLabelCredits(entries: LabelCredit[]) {
-  const byId = new Map<string, LabelCredit>();
-  for (const entry of entries) {
-    const key = entry.id ?? `name:${entry.name.toLowerCase()}`;
-    if (!byId.has(key)) byId.set(key, entry);
-  }
-  return [...byId.values()];
-}
-
-function extractReleaseLabels(release: ReleaseLike, albumLabels: LabelCredit[] = []) {
-  if (!release) return dedupeLabelCredits(albumLabels);
-  if (release.labels.length > 0) return dedupeLabelCredits(release.labels);
-  if (release.label.length > 0) {
-    const byName = new Map(albumLabels.map((entry) => [entry.name.toLowerCase(), entry]));
-    return dedupeLabelCredits(
-      release.label.map(
-        (name) => byName.get(name.toLowerCase()) ?? { id: null, name, catalogNumber: null },
-      ),
-    );
-  }
-  return dedupeLabelCredits(albumLabels);
 }
 
 export default new Hono<AppEnv>()
@@ -246,7 +214,7 @@ export default new Hono<AppEnv>()
     async (c) => {
       const mbid = c.req.param("mbid");
       if (!UUID_REGEX.test(mbid)) return c.json({ error: "Invalid MBID format" }, 400);
-      const { artist, title } = c.req.valid("query");
+      const { artist, title, w } = c.req.valid("query");
       const cover = await fetchReleaseGroupCoverUrl(mbid, {
         artistName: artist,
         albumTitle: title,
@@ -257,34 +225,16 @@ export default new Hono<AppEnv>()
         return c.json({ error: "Cover not found" }, 404);
       }
       c.header("Cache-Control", "private, max-age=86400");
-      return c.redirect(cover.imageUrl, 302);
+      return c.redirect(sizedImage(cover.imageUrl, Number(w) || 0), 302);
     },
   )
-  .get("/release-group/:mbid/editions", noCache, async (c) => {
+  .get("/release-group/:mbid/editions", async (c) => {
     const mbid = c.req.param("mbid");
     if (!UUID_REGEX.test(mbid)) return c.json({ error: "Invalid MBID format" }, 400);
     try {
       const group = await getAlbumByMbid(mbid, { withFallbackReleases: true });
       const current = libraryRelease(group);
-      const editions = albumEditions(group, current);
-      const releaseById = new Map(group.releases.map((release) => [release.id, release]));
-      const libraryId = editionOf(editions, current)?.id ?? null;
-      return c.json(
-        {
-          editions: editions.map(({ id, name, date, trackCount }) => ({
-            id,
-            name,
-            date,
-            trackCount,
-            labels: extractReleaseLabels(
-              id === libraryId && current ? current : releaseById.get(id),
-              group.labels,
-            ),
-          })),
-          library: libraryId,
-        },
-        200,
-      );
+      return c.json(catalogEditions(group, current), 200);
     } catch (error) {
       const failure = asAppError(error);
       if (isMetadataNotFoundError(error)) {
@@ -297,7 +247,7 @@ export default new Hono<AppEnv>()
       return metadataUnavailable(c, error);
     }
   })
-  .get("/release-group/:mbid/tracks", noCache, validate("query", editionQuery), async (c) => {
+  .get("/release-group/:mbid/tracks", validate("query", editionQuery), async (c) => {
     const mbid = c.req.param("mbid");
     if (!UUID_REGEX.test(mbid)) return c.json({ error: "Invalid MBID format" }, 400);
     const { release } = c.req.valid("query");

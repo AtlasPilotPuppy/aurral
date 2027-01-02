@@ -51,6 +51,8 @@ const [
   { retryTrackDownload },
   { playlistManager },
   { SourceBusyError },
+  { flowPlaylistConfig },
+  { usenetSource },
 ] = await setupIsolatedBackend(
   "release-first-sources",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -73,6 +75,8 @@ const [
   () => import("../../backend/services/albumJobs.ts"),
   () => import("../../backend/services/playlists/playlistManager.ts"),
   () => import("../../backend/services/download/downloadSource.ts"),
+  () => import("../../backend/services/playlists/flowPlaylistConfig.ts"),
+  () => import("../../backend/services/usenetSource.ts"),
 );
 const downloadWorker = localDownloadWorker(workerInstance);
 
@@ -93,12 +97,6 @@ function enqueuePipelineStep(
 
 function soulseekReleaseCandidates(payload: PipelinePayload | null) {
   assert.ok(isStepFrom(payload, "slskd"));
-  assert.ok(payload.candidates);
-  return payload.candidates;
-}
-
-function deemixCandidates(payload: PipelinePayload | null) {
-  assert.ok(isStepFrom(payload, "deemix"));
   assert.ok(payload.candidates);
   return payload.candidates;
 }
@@ -125,7 +123,6 @@ beforeEach(() => {
 });
 
 const slskd = getDownloadClient("slskd");
-const deemix = getDownloadClient("deemix");
 const ytdlp = getDownloadClient("ytdlp");
 
 const torrentIndexer = {
@@ -151,7 +148,7 @@ function useSources(integrations: StoredIntegrations) {
 function album(
   name: string,
   artist: string,
-  releases: { id: string; tracks: (string | { title: string; durationMs: number })[] }[],
+  releases: Parameters<typeof brainzmashGroup>[0]["releases"],
 ) {
   return brainzmashGroup({ id: `${name}-group`, title: `${name} Album`, artist, releases });
 }
@@ -353,6 +350,33 @@ test("album requests and upgrades of several tracks of a release try sources in 
   assert.equal(firstSource({ phase: "search", jobId: whole, albumGrab: true }), "usenet");
   assert.equal(firstSource({ ...upgrade, albumGroupJobIds: [track, sibling] }), "usenet");
   assert.equal(firstSource({ ...upgrade, albumGroupJobIds: [track] }), "slskd");
+});
+
+test("an imported video is tried first, then every other source in its own order", () => {
+  const sources = {
+    slskd: { enabled: true, url: "http://127.0.0.1:9", priority: 1 },
+    prowlarr: { enabled: true, url: "http://127.0.0.1:9", apiKey: "disposable" },
+    nzbget: { enabled: true, url: "http://127.0.0.1:9", priority: 2 },
+    ytdlp: { enabled: true, priority: 3 },
+  };
+  useSources(sources);
+  const configured = vi.spyOn(ytdlp, "isConfigured").mockImplementation(() => true);
+  const song = { artistName: "Video Band", trackName: "Video Song" };
+  const order = (sourceVideoId?: string) => {
+    const jobId = downloadTracker.addJob({ ...song, sourceVideoId }, sourceVideoId ?? "plain");
+    assert.ok(jobId);
+    const tried: (string | null | undefined)[] = [];
+    let payload = buildNextSourcePayload({ phase: "search", jobId });
+    while (payload?.source) {
+      tried.push(payload.source);
+      payload = buildNextSourcePayload(payload, payload.source);
+    }
+    return tried;
+  };
+  assert.deepEqual(order(), ["slskd", "usenet", "ytdlp"]);
+  assert.deepEqual(order("aaaaaaaaaaa"), ["ytdlp", "slskd", "usenet"]);
+  configured.mockImplementation(() => false);
+  assert.deepEqual(order("bbbbbbbbbbb"), ["slskd", "usenet"]);
 });
 
 // yt-dlp ranked above Soulseek, with every search logged in order and
@@ -898,7 +922,6 @@ test("a file the quick search holds waits with it while the release cannot be re
     [true, 2, true],
   );
   assert.equal(trackedJob(downloadTracker, track).status, "downloading");
-  assert.ok(waiting != null);
   assert.ok(waiting.heldForReview != null);
   assert.ok(waiting.heldForReview.sourcePath);
   await access(waiting.heldForReview.sourcePath);
@@ -917,7 +940,6 @@ test("a file the quick search holds waits with it while the release cannot be re
   assert.deepEqual([job.status, job.downloadSource], ["blocked", "ytdlp"]);
   assert.ok(job.error);
   assert.match(job.error, /shorter than the requested track/);
-  assert.ok(waiting != null);
   assert.ok(waiting.heldForReview != null);
   assert.equal(job.stagingPath, waiting.heldForReview.sourcePath);
   assert.ok(job.stagingPath);
@@ -1180,168 +1202,50 @@ test("one wanted track of an exact Soulseek release downloads only that track's 
   );
 });
 
-// A deemix that saves each queued item as a file once Aurral queues it.
-function mockDeemix(tracks: string[]) {
-  vi.spyOn(deemix, "searchAlbums").mockImplementation(async () => [
+// A Usenet client that has the whole album as soon as Aurral sends it.
+function mockFinishedAlbums(titles: string[]) {
+  useSources({
+    nzbget: { enabled: true, url: "http://127.0.0.1:9" },
+    prowlarr: { enabled: true, url: "http://127.0.0.1:9", apiKey: "key" },
+  });
+  assert.ok(usenetSource.albums);
+  vi.spyOn(usenetSource.albums, "search").mockImplementation(async (wanted) => [
     {
-      id: "42",
-      title: "deezer Album",
-      artist: "Deezer Band",
-      url: "https://www.deezer.com/album/42",
+      id: "nzb",
+      title: String(wanted.title),
+      artist: wanted.artist,
+      data: {
+        guid: "nzb",
+        title: String(wanted.title),
+        downloadUrl: "http://nzb",
+        indexerId: null,
+        indexer: null,
+        score: 0,
+      },
     },
   ]);
-  vi.spyOn(deemix, "getAlbum").mockImplementation(async () => ({
-    title: "deezer Album",
-    artist: "Deezer Band",
-    tracks: tracks.map((title, index) => ({
-      id: `${index + 1}`,
-      title,
-      artist: "Deezer Band",
-      durationSec: 200,
-      trackNumber: index + 1,
-      discNumber: 1,
-      url: `https://www.deezer.com/track/${index + 1}`,
-      readable: true,
-      album: "deezer Album",
-      albumId: "42",
-      albumUrl: "https://www.deezer.com/album/42",
-    })),
+  vi.spyOn(usenetSource.albums, "download").mockImplementation(async () => ({
+    pending: "nzbget:1",
   }));
-  const queue: Awaited<ReturnType<typeof deemix.getQueue>> = {};
-  const save = async (uuid: string) => {
-    const file = path.join(state.baseDir, "deemix-saved", `${uuid}.flac`);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, "audio");
-    queue[uuid] = { status: "completed", files: [{ path: file }] };
-    return uuid;
-  };
-  vi.spyOn(deemix, "getQueue").mockImplementation(async () => queue);
-  return {
-    queue,
-    track: vi
-      .spyOn(deemix, "addToQueue")
-      .mockImplementation(async (_url, id) => save(deemix.queueId("track", id))),
-    album: vi
-      .spyOn(deemix, "addAlbumToQueue")
-      .mockImplementation(async (_url, id) => save(deemix.queueId("album", id))),
-    removed: vi.spyOn(deemix, "removeFromQueue").mockImplementation(async (uuid) => {
-      delete queue[String(uuid)];
-      return true;
-    }),
-  };
+  vi.spyOn(usenetSource, "status").mockImplementation(async ({ directory }) => {
+    await mkdir(directory, { recursive: true });
+    for (const [index, title] of titles.entries())
+      await writeFile(path.join(directory, `0${index + 1} ${title}.flac`), "audio");
+    return { done: true };
+  });
+  return vi.spyOn(usenetSource, "discard").mockImplementation(async () => {});
 }
 
-test("an exact deemix release queues each wanted track by its own URL, and the album URL only when every track is wanted", async (t) => {
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
-  const titles = ["First", "Second", "Third"];
-  const queued = mockDeemix(titles);
-  const group = album("deezer", "Deezer Band", [{ id: "deemix-release", tracks: titles }]);
-  await serveGroups(t, [group]);
-  const ids = libraryJobs(group, ["First", "Third"]);
-
-  const searched = await processPipelinePayload(albumAttempt(ids, { source: "deemix" }));
-  assert.deepEqual(
-    deemixCandidates(searched).map((candidate) => candidate.raw.id),
-    ["42"],
-  );
-  const polling = await processPipelinePayload(searched);
-  assert.ok(isStepFrom(polling, "deemix"));
-  assert.equal(polling.phase, "poll");
-  assert.deepEqual(
-    queued.track.mock.calls.map((call) => call),
-    [
-      ["https://www.deezer.com/track/1", "1"],
-      ["https://www.deezer.com/track/3", "3"],
-    ],
-  );
-  assert.equal(queued.album.mock.calls.length, 0);
-
-  resetDatabase(db);
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
-  const whole = libraryJobs(group, titles);
-  await processPipelinePayload(
-    await processPipelinePayload(albumAttempt(whole, { source: "deemix" })),
-  );
-  assert.deepEqual(
-    queued.album.mock.calls.map((call) => call),
-    [["https://www.deezer.com/album/42", "42"]],
-  );
-  assert.equal(queued.track.mock.calls.length, 2);
-});
-
-test("every deemix track an album attempt queued is removed on cancel", async (t) => {
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
-  const titles = ["First", "Second", "Third"];
-  const { removed } = mockDeemix(titles);
-  const group = album("deezer", "Deezer Band", [{ id: "deemix-cancelled", tracks: titles }]);
-  await serveGroups(t, [group]);
-
-  const cancelled = libraryJobs(group, ["First", "Third"]);
-  enqueuePipelineStep(
-    await processPipelinePayload(
-      await processPipelinePayload(albumAttempt(cancelled, { source: "deemix" })),
-    ),
-    {},
-  );
-  await cancelDownloadWorkForJobs(cancelled.map((id) => trackedJob(downloadTracker, id)));
-  assert.deepEqual(removed.mock.calls.map((call) => call[0]).sort(), ["track_1_9", "track_3_9"]);
-});
-
-test("a later deemix release queues only the tracks its attempt still wants, by their own URLs", async (t) => {
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
-  const titles = ["First", "Second", "Third"];
-  const queued = mockDeemix(titles);
-  vi.spyOn(deemix, "searchAlbums").mockImplementation(async () =>
-    ["42", "43"].map((id) => ({
-      id,
-      title: "deezer Album",
-      artist: "Deezer Band",
-      url: `https://www.deezer.com/album/${id}`,
-    })),
-  );
-  queued.album.mockImplementation(async (_url, id) => {
-    const uuid = deemix.queueId("album", id);
-    queued.queue[uuid] = { status: "failed", files: [] };
-    return uuid;
-  });
-  const group = album("deezer", "Deezer Band", [{ id: "deemix-later", tracks: titles }]);
-  await serveGroups(t, [group]);
-  const ids = libraryJobs(group, titles);
-
-  const searched = await processPipelinePayload(albumAttempt(ids, { source: "deemix" }));
-  assert.deepEqual(
-    deemixCandidates(searched).map((candidate) => candidate.raw.id),
-    ["42", "43"],
-  );
-  const next = await processPipelinePayload(await processPipelinePayload(searched));
-  assert.ok(next != null);
-  assert.equal(next.phase, "download");
-  downloadTracker.setDone(requireFixture(ids[2]), "/library/Deezer Band/03 Third.flac");
-  await processPipelinePayload(next);
-  assert.deepEqual(
-    queued.album.mock.calls.map((call) => call),
-    [["https://www.deezer.com/album/42", "42"]],
-  );
-  assert.deepEqual(
-    queued.track.mock.calls.map((call) => call),
-    [
-      ["https://www.deezer.com/track/1", "1"],
-      ["https://www.deezer.com/track/2", "2"],
-    ],
-  );
-});
-
 test("a finished album download waits while its release cannot be read, and goes on without the wait's delay once it can", async (t) => {
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
   const titles = ["First", "Second", "Third"];
-  const { removed } = mockDeemix(titles);
-  const group = album("deezer", "Deezer Band", [{ id: "deemix-blink", tracks: titles }]);
+  const discarded = mockFinishedAlbums(titles);
+  const group = album("blink", "Blink Band", [{ id: "blink-release", tracks: titles }]);
   let down = false;
   await serveGroups(t, [group], { unavailable: () => down });
   const ids = libraryJobs(group, ["First", "Third"]);
   const finalizing = await processPipelinePayload(
     await processPipelinePayload(
-      await processPipelinePayload(albumAttempt(ids, { source: "deemix" })),
+      await processPipelinePayload(albumAttempt(ids, { source: "usenet" })),
     ),
   );
   assert.ok(finalizing != null);
@@ -1361,20 +1265,19 @@ test("a finished album download waits while its release cannot be read, and goes
   const fallback = await processPipelinePayload(waiting);
   assert.ok(fallback != null);
   assert.deepEqual([fallback.albumGrab, fallback.delaySeconds || 0], [false, 0]);
-  assert.deepEqual(removed.mock.calls.map((call) => call[0]).sort(), ["track_1_9", "track_3_9"]);
+  assert.deepEqual(discarded.mock.calls, [["nzbget:1"]]);
 });
 
 test("a finished album download takes the release a merge left in its place, and a later outage waits as long again before it goes on without one", async (t) => {
-  useSources({ deemix: { enabled: true, url: "http://127.0.0.1:9", bitrate: 9 } });
   const titles = ["First", "Second", "Third"];
-  const { removed } = mockDeemix(titles);
-  const group = album("deezer", "Deezer Band", [{ id: "deemix-waits", tracks: titles }]);
+  const discarded = mockFinishedAlbums(titles);
+  const group = album("waits", "Waits Band", [{ id: "waits-release", tracks: titles }]);
   let unknown = false;
   await serveGroups(t, [group], { missing: () => unknown });
   const ids = libraryJobs(group, ["First", "Third"]);
   let step = await processPipelinePayload(
     await processPipelinePayload(
-      await processPipelinePayload(albumAttempt(ids, { source: "deemix" })),
+      await processPipelinePayload(albumAttempt(ids, { source: "usenet" })),
     ),
   );
   assert.ok(step != null);
@@ -1385,17 +1288,17 @@ test("a finished album download takes the release a merge left in its place, and
   assert.deepEqual([step.phase, step.albumGrab], ["finalize", true]);
 
   unknown = false;
-  requireFixture(group.releases[0]).id = "deemix-waits-merged";
+  requireFixture(group.releases[0]).id = "waits-merged";
   clearApiCaches();
   step = await processPipelinePayload(step);
   assert.ok(step != null);
   assert.deepEqual(
     [step.phase, step.releaseMbid, step.delaySeconds],
-    ["finalize", "deemix-waits-merged", 0],
+    ["finalize", "waits-merged", 0],
   );
   assert.deepEqual(
     ids.map((id) => trackedJob(downloadTracker, id).releaseMbid),
-    ["deemix-waits-merged", "deemix-waits-merged"],
+    ["waits-merged", "waits-merged"],
   );
 
   unknown = true;
@@ -1407,7 +1310,7 @@ test("a finished album download takes the release a merge left in its place, and
   assert.ok(waits > 30 && waits < 100, `${waits} steps`);
   assert.equal(step.albumGrab, false);
   assert.equal(trackedJob(downloadTracker, ids[1]).error, NO_RELEASE_REASON);
-  assert.equal(removed.mock.calls.length, 2);
+  assert.equal(discarded.mock.calls.length, 1);
 });
 
 test("an album attempt whose release cannot be read when it searches gives every track back untried, and they wait to search by release until it can", async (t) => {
@@ -2384,7 +2287,6 @@ test("after an album attempt falls back, a sibling's own track search puts the c
   assert.ok(payload != null);
   assert.deepEqual(payload.albumGroupJobIds, [leader, sibling]);
   // The queued step stays in the queue while the attempt runs and falls back.
-  assert.ok(payload != null);
   while (payload?.albumGrab) payload = await processPipelinePayload(payload);
   assert.ok(payload);
   assert.equal(payload.jobId, leader);
@@ -2400,4 +2302,81 @@ test("after an album attempt falls back, a sibling's own track search puts the c
     soulseekReleaseCandidates(step).map((candidate) => candidate.raw.user),
     ["exact", "live"],
   );
+});
+
+test("a playlist song picked for a single downloads into the one Library album that lists it", async (t) => {
+  useQuickSources();
+  const recordingId = "33333333-3333-4333-8333-333333333333";
+  const single = {
+    ...album("wind-single", "Wind Band", [
+      { id: "wind-single-release", tracks: [{ title: "Wind", recordingId }] },
+    ]),
+    type: "Single",
+  };
+  const bestOf = {
+    ...album("wind-best", "Wind Band", [
+      { id: "wind-best-release", tracks: ["Opener", { title: "Wind", recordingId }] },
+    ]),
+    type: "Album",
+  };
+  const soundtrack = album("wind-film", "Wind Band", [
+    { id: "wind-film-release", tracks: ["Overture", "River", { title: "Wind", recordingId }] },
+  ]);
+  await serveGroups(t, [single, bestOf, soundtrack]);
+  const own = (group: typeof soundtrack) => {
+    const artist = libraryStore.upsertLibraryArtist({
+      identityKey: `mbid:${group.artistId}`,
+      name: "Wind Band",
+    });
+    const owned = libraryStore.upsertLibraryAlbum({
+      identityKey: `release-group:${group.id}`,
+      releaseGroupMbid: group.id,
+      artistId: artist.id,
+      title: group.title,
+    });
+    const link = (title: string, mbid: string, trackNumber: number) => {
+      const track = libraryStore.upsertLibraryTrack({ identityKey: `mbid:${mbid}`, mbid, title });
+      libraryStore.linkLibraryAlbumTrack({ albumId: owned.id, trackId: track.id, trackNumber });
+      return track.id;
+    };
+    link("Wind", recordingId, 3);
+    libraryStore.upsertLibraryMediaFile({
+      trackId: link("Overture", `${group.id}-overture`, 1),
+      albumId: owned.id,
+      source: "aurral",
+      path: `/library/${group.id}/overture.flac`,
+      available: true,
+    });
+  };
+  const settle = async (group: typeof soundtrack, owner?: string) => {
+    const track = {
+      artistName: "Wind Band",
+      artistMbid: group.artistId,
+      trackName: "Wind",
+      albumName: group.title,
+      albumMbid: group.id,
+      trackMbid: recordingId,
+      durationMs: 200000,
+    };
+    const playlistId =
+      owner ??
+      flowPlaylistConfig.createStaticPlaylist({ name: `From ${group.id}`, tracks: [track] }).id;
+    const jobId = createTrackedJob(downloadTracker, track, playlistId);
+    await downloadWorker.processJob(trackedJob(downloadTracker, jobId));
+    const { albumMbid, albumName, trackNumber } = trackedJob(downloadTracker, jobId);
+    return { albumMbid, albumName, trackNumber };
+  };
+  const on = (group: typeof soundtrack, trackNumber: number) => ({
+    albumMbid: group.id,
+    albumName: group.title,
+    trackNumber,
+  });
+
+  assert.deepEqual(await settle(single), on(single, 1), "nothing owned lists it");
+  own(soundtrack);
+  assert.deepEqual(await settle(single), on(soundtrack, 3));
+  assert.deepEqual(await settle(bestOf), on(bestOf, 2), "a full album keeps the song");
+  assert.deepEqual(await settle(single, "library"), on(single, 1), "a request keeps its album");
+  own(bestOf);
+  assert.deepEqual(await settle(single), on(single, 1), "two owned albums list it");
 });

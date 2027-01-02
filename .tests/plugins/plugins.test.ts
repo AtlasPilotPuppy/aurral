@@ -606,6 +606,7 @@ test("Library actions receive their targets and can return safe links", async (t
         { id: "open", label: "Open", target: "artist" },
         { id: "unsafeOpen", label: "Unsafe open", target: "artist" },
         { id: "album", label: "Album", target: "album" },
+        { id: "albumShape", label: "Album shape", target: "album" },
         { id: "tracks", label: "Tracks", target: "track" },
       ],
     },
@@ -615,6 +616,7 @@ test("Library actions receive their targets and can return safe links", async (t
       open: ({ artist }) => ({ message: artist.name, open: "https://example.org/release", links: [{ title: "Ignored", url: "https://example.org/" }] }),
       unsafeOpen: () => ({ open: "http://user:pass@example.org/" }),
       album: ({ album }) => ({ message: album.artist + " / " + album.title + ": " + album.tracks.map((track) => track.trackNumber + " " + track.title).join(", ") }),
+      albumShape: ({ album }) => ({ message: JSON.stringify({ ...album, tracks: album.tracks.length }) }),
       tracks: ({ tracks }) => ({ message: tracks.map((track) => track.title + " @ " + track.album + " " + (track.path !== null)).sort().join(", ") }),
     } };`,
   );
@@ -629,6 +631,39 @@ test("Library actions receive their targets and can return safe links", async (t
     message: "Morning Run @ Lowlands true, Night Drive @ Lowlands true",
   });
   assert.equal((await runOn("album", { albumId: "missing" })).status, 404);
+  const shape = async (body: object): Promise<unknown> => {
+    const response = await runOn("albumShape", body);
+    const { message } = v.parse(v.object({ message: v.string() }), await response.json());
+    return JSON.parse(message);
+  };
+  const catalogAlbum = {
+    releaseGroupMbid: "6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+    albumTitle: "Highlands",
+    artistName: "Glass Coast",
+  };
+  assert.deepEqual(await shape(catalogAlbum), {
+    id: null,
+    title: "Highlands",
+    artist: "Glass Coast",
+    mbid: null,
+    releaseGroupMbid: catalogAlbum.releaseGroupMbid,
+    year: null,
+    tracks: 0,
+  });
+  db.prepare("UPDATE library_albums SET release_group_mbid = ? WHERE id = ?").run(
+    catalogAlbum.releaseGroupMbid,
+    album.id,
+  );
+  const owned = v.parse(
+    v.object({ id: v.number(), title: v.string(), tracks: v.number() }),
+    await shape(catalogAlbum),
+  );
+  assert.deepEqual(
+    [owned.id, owned.title, owned.tracks],
+    [album.id, "Lowlands", 2],
+    "an album added since the page loaded is the Library's own",
+  );
+  assert.equal((await runOn("album", {})).status, 404);
   const artistId = album.artistId;
   const linked = await runOn("links", { artistId });
   assert.deepEqual(await linked.json(), {
@@ -1030,6 +1065,53 @@ test("a radio plugin picks a song's radio, minus tracks Aurral can't play there"
   await turnOn("mix");
 
   assert.deepEqual(await radioFor(seed!, { exclude: [String(queued)] }), [third, first, second]);
+});
+
+test("album and playlist radio reach only a radio plugin that takes several songs", async () => {
+  const [first, second, picked, other] = libraryTracks("Portishead", 4);
+  const [albumTrack] = libraryTracks("Morcheeba", 1);
+  const album = db
+    .prepare<[number], { id: string }>(
+      "SELECT CAST(album_id AS TEXT) AS id FROM library_album_tracks WHERE track_id = ?",
+    )
+    .get(albumTrack!)!;
+  const radio = (seed: Parameters<typeof buildRadio>[0]["seed"]) =>
+    buildRadio({
+      userId: owner.id,
+      user: owner,
+      seed,
+      limit: 2,
+      similarArtists: async () => [],
+    });
+  const answerFor = (seeds: number[]) => {
+    const expected = JSON.stringify({ trackId: seeds[0], trackIds: seeds });
+    const trackIds = JSON.stringify([...seeds, picked, other]);
+    return radioReturning(
+      `JSON.stringify(input.seed) === '${expected}' ? { trackIds: ${trackIds} } : null`,
+    );
+  };
+  const songs = { trackIds: [first, second].map(String) };
+
+  await install("mix", { radio: { multiTrackSeed: true } }, answerFor([first!, second!]));
+  await turnOn("mix");
+  assert.deepEqual(await radio({ ...songs, artists: [{ name: "Not in the Library" }] }), [
+    picked,
+    other,
+  ]);
+
+  await install("mix", { radio: { multiTrackSeed: true } }, answerFor([albumTrack!]));
+  await turnOn("mix");
+  assert.deepEqual(await radio({ albumIds: [album.id] }), [picked, other]);
+
+  await install("mix", { radio: true }, radioReturning("{ throw new Error('called') }"));
+  await turnOn("mix");
+  await radio(songs);
+  await radio({ albumIds: [album.id] });
+  assert.equal(
+    db.prepare<[], { error: string | null }>("SELECT last_error AS error FROM plugins").get()
+      ?.error,
+    null,
+  );
 });
 
 for (const [name, body] of [

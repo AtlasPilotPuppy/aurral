@@ -1,3 +1,4 @@
+import { GUEST } from "../utils/server.ts";
 import {
   lazy,
   Suspense,
@@ -16,11 +17,18 @@ import { activitySearch, activityViews, activityPath } from "../navigation/activ
 import { playlistStatusQueryOptions } from "../utils/playlistOrderQuery";
 import { hasReviewActivity } from "../utils/playlistStats";
 import { isPlaylistsPath } from "../navigation/playlistPaths";
-import RouteLink from "./RouteLink";
+import RouteLink, { isPlainClick } from "./RouteLink";
 import { Navigate, useLocation, useNavigate, useNavigationType } from "react-router";
+import { useCollapsingTitle } from "../hooks/useCollapsingTitle.ts";
+import { useDockFold } from "../hooks/useDockFold.ts";
+import { useTabLens } from "../hooks/useTabLens.ts";
+import { PageSnapshotKeeper } from "./PageSnapshotKeeper.tsx";
 import { useEdgeSwipeBack } from "../hooks/useEdgeSwipeBack.ts";
+import { useSheetDrag } from "../hooks/useSheetDrag.ts";
+import { MORE_TAB, parentOf, tabRootOf, tabStacks } from "../navigation/tabStacks.ts";
 import {
   Sparkles,
+  Download,
   Heart,
   Library,
   ListMusic,
@@ -59,16 +67,22 @@ import { isRecord } from "../../../lib/isRecord.ts";
 import { serverMenuItems } from "./serverMenuItems";
 import { HOSTED } from "../utils/server.ts";
 import { MainScrollContext } from "../contexts/mainScrollContext.ts";
+import { chromeModules } from "../navigation/chromeModules.ts";
+import { eagerLazy } from "../navigation/eagerLazy.tsx";
+import "./NativeShell.css";
+import "./NativePages.css";
 
 const SIDEBAR_THRESHOLD = 100;
 const SIDEBAR_MIN = 56;
 const SIDEBAR_MAX = 400;
 const SIDEBAR_DEFAULT = 208;
 const MOBILE_SHEET_EXIT_MS = 180;
+const RESTORE_STEADY_FRAMES = 10;
 const PLAYER_MINIMIZED_KEY = "playerMinimized";
 
 const SettingsModal = lazy(() => import("../pages/Settings/SettingsModal"));
-const GlobalPlayerBar = lazy(() => import("./GlobalPlayerBar"));
+const TrayPlayer = lazy(() => import("./TrayPlayer"));
+const GlobalPlayerBar = eagerLazy(chromeModules.globalPlayerBar);
 const GlobalSearch = lazy(() => import("./GlobalSearch"));
 
 const GlobalSearchPlaceholder = () => (
@@ -120,8 +134,19 @@ function isEditableKeyboardTarget(target: EventTarget | null) {
 
 const ActivityPanel = lazy(() => import("../pages/activity/ActivityPanel"));
 
-function ActivityToggle() {
+function useActivityNeedsReview() {
   const { hasPermission } = useAuth();
+  const afterPaint = useAfterPaint();
+  const canReview = hasPermission("accessPlaylists") || hasPermission("accessFlows");
+  const { data } = useQuery({
+    ...playlistStatusQueryOptions(),
+    enabled: afterPaint && canReview,
+    select: hasReviewActivity,
+  });
+  return Boolean(data);
+}
+
+function ActivityToggle() {
   const location = useLocation();
   const { pathname, search, hash } = location;
   const raw: unknown = location.state;
@@ -143,11 +168,7 @@ function ActivityToggle() {
     onClose: toggle,
     include: ".global-player",
   });
-  const { data: needsReview } = useQuery({
-    ...playlistStatusQueryOptions(),
-    enabled: hasPermission("accessPlaylists") || hasPermission("accessFlows"),
-    select: hasReviewActivity,
-  });
+  const needsReview = useActivityNeedsReview();
   if (legacy) return <Navigate replace to={activityPath(legacy)} state={state} />;
   return (
     <div
@@ -168,6 +189,11 @@ function ActivityToggle() {
         <Activity aria-hidden="true" />
         {needsReview && <span className="app-activity-link__alert" aria-hidden="true" />}
       </TooltipButton>
+      {desktop && (
+        <Suspense fallback={null}>
+          <TrayPlayer bridge={desktop} needsReview={needsReview} />
+        </Suspense>
+      )}
       {view && (
         <>
           <div className="app-activity__backdrop" onClick={handleBackdropClick} />
@@ -185,10 +211,12 @@ function LayoutTopbar({
   sectionNav,
   sidebarMode,
   afterPaint,
+  titleRef,
   children,
   onMobileBack,
 }: {
   isMobileRoot: boolean;
+  titleRef: RefObject<HTMLSpanElement | null>;
   sectionNav: ReturnType<typeof useSectionNav>;
   sidebarMode: "icons" | "full";
   afterPaint: boolean;
@@ -196,7 +224,7 @@ function LayoutTopbar({
   onMobileBack: () => void;
 }) {
   return (
-    <header className="app-topbar">
+    <header className="app-topbar" data-root={boolDataAttr(isMobileRoot)}>
       {!isMobileRoot ? (
         <button
           type="button"
@@ -207,6 +235,8 @@ function LayoutTopbar({
           <ChevronLeft aria-hidden="true" />
         </button>
       ) : null}
+
+      <span ref={titleRef} className="app-topbar__title app-mobile-only" aria-hidden="true" />
 
       {desktop ? <DesktopHistoryButtons platform={desktop.platform} /> : null}
 
@@ -238,7 +268,7 @@ function LayoutTopbar({
       )}
 
       <div className="app-header-actions">
-        <ActivityToggle />
+        {!GUEST && <ActivityToggle />}
         {children}
       </div>
     </header>
@@ -262,7 +292,7 @@ function useMobileNavigation(sectionRoot: ReturnType<typeof useSectionNav>) {
   const mobilePrimaryItems: MobileNavItem[] = [
     { path: "/", label: "Discover", icon: Sparkles },
     { path: "/favorites", label: "Favorites", icon: Heart },
-    { path: "/library", label: "Library", icon: Library },
+    ...(!GUEST ? [{ path: "/library", label: "Library", icon: Library }] : []),
     ...(canUsePlaylists
       ? [{ path: "/library/playlists", label: "Playlists", icon: ListMusic }]
       : []),
@@ -281,10 +311,17 @@ function useMobileNavigation(sectionRoot: ReturnType<typeof useSectionNav>) {
       icon: Puzzle,
     })),
   ];
-  const isMobileRoot =
-    Boolean(sectionRoot) || mobilePrimaryItems.some((item) => item.path === pathname);
+  const mobileRootTitle = tabRootOf(pathname)
+    ? (sectionRoot?.title ??
+      [...mobilePrimaryItems, ...mobileOverflowItems].find((item) => item.path === pathname)?.label)
+    : undefined;
 
-  return { mobilePrimaryItems, mobileOverflowItems, isMobileRoot };
+  return {
+    mobilePrimaryItems,
+    mobileOverflowItems,
+    mobileRootTitle,
+    isMobileRoot: mobileRootTitle !== undefined,
+  };
 }
 
 function LayoutMobileMenu({
@@ -308,6 +345,7 @@ function LayoutMobileMenu({
   onClose: () => void;
   onLogout: () => void;
 }) {
+  useSheetDrag(dialog.dialogRef, { enabled: presence === "open", onClose });
   if (presence === "closed") return null;
   return (
     <div
@@ -325,7 +363,9 @@ function LayoutMobileMenu({
       >
         <span className="app-mobile-menu__handle" aria-hidden="true" />
         <nav className="app-mobile-menu__nav">
-          {HOSTED && serverMenuItems("app-mobile-menu__item", "app-mobile-menu__item-icon")}
+          {!GUEST &&
+            HOSTED &&
+            serverMenuItems("app-mobile-menu__item", "app-mobile-menu__item-icon")}
           {overflowItems.map((item, index) => {
             const Icon = item.icon;
             const active = isActive(item.path);
@@ -342,35 +382,41 @@ function LayoutMobileMenu({
               </RouteLink>
             );
           })}
-          <MobileSupporter onClose={onClose} />
-          {profileLink ? (
-            <RouteLink
-              ref={overflowItems.length === 0 ? initialFocusRef : undefined}
-              to={profileLink.path}
-              className={`app-mobile-menu__item${isActive(profileLink.path) ? " is-active" : ""}`}
-              aria-current={isActive(profileLink.path) ? "page" : undefined}
-              onClick={onClose}
-            >
-              <User aria-hidden="true" />
-              <span>{profileLink.label}</span>
-            </RouteLink>
-          ) : null}
-          <SettingsLink to="" className="app-mobile-menu__item" onClick={onClose}>
-            <Settings aria-hidden="true" />
-            <span>Settings</span>
-          </SettingsLink>
-          {showLogout && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onLogout();
-              }}
-              className="app-mobile-menu__item"
-            >
-              <LogOut aria-hidden="true" />
-              <span>Log out</span>
-            </button>
+          {GUEST ? (
+            <GuestActions mobile />
+          ) : (
+            <>
+              <MobileSupporter onClose={onClose} />
+              {profileLink ? (
+                <RouteLink
+                  ref={overflowItems.length === 0 ? initialFocusRef : undefined}
+                  to={profileLink.path}
+                  className={`app-mobile-menu__item${isActive(profileLink.path) ? " is-active" : ""}`}
+                  aria-current={isActive(profileLink.path) ? "page" : undefined}
+                  onClick={onClose}
+                >
+                  <User aria-hidden="true" />
+                  <span>{profileLink.label}</span>
+                </RouteLink>
+              ) : null}
+              <SettingsLink to="" className="app-mobile-menu__item" onClick={onClose}>
+                <Settings aria-hidden="true" />
+                <span>Settings</span>
+              </SettingsLink>
+              {showLogout && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onLogout();
+                  }}
+                  className="app-mobile-menu__item"
+                >
+                  <LogOut aria-hidden="true" />
+                  <span>Log out</span>
+                </button>
+              )}
+            </>
           )}
         </nav>
       </div>
@@ -380,39 +426,48 @@ function LayoutMobileMenu({
 
 function LayoutMobileNav({
   primaryItems,
-  overflowItems,
   isMobileMenuOpen,
-  currentLocation,
-  mainScrollRef,
-  isActive,
+  currentTab,
+  folded,
+  onUnfold,
+  onSelectTab,
   onToggleMore,
 }: {
   primaryItems: MobileNavItem[];
-  overflowItems: MobileNavItem[];
   isMobileMenuOpen: boolean;
-  currentLocation: string;
-  mainScrollRef: RefObject<HTMLElement | null>;
-  isActive: (path: string) => boolean;
+  currentTab: string;
+  folded: boolean;
+  onUnfold: () => void;
+  onSelectTab: (path: string) => boolean;
   onToggleMore: () => void;
 }) {
-  const moreActive = isMobileMenuOpen || overflowItems.some((item) => isActive(item.path));
+  const moreActive = isMobileMenuOpen || currentTab === MORE_TAB;
+  const position = primaryItems.findIndex((item) => item.path === currentTab);
+  const activeIndex = moreActive || position < 0 ? primaryItems.length : position;
+  const gridRef = useRef<HTMLDivElement>(null);
+  useTabLens(gridRef, { selected: activeIndex, enabled: !folded });
   return (
     <nav className="app-mobile-nav app-mobile-only" aria-label="Mobile navigation">
-      <div className="app-mobile-nav__grid">
+      <div
+        ref={gridRef}
+        className="app-mobile-nav__grid"
+        style={{ "--tab-count": primaryItems.length + 1, "--tab-index": activeIndex }}
+      >
+        <span className="app-mobile-nav__indicator" aria-hidden="true" />
         {primaryItems.map((item) => {
           const Icon = item.icon;
-          const active = isActive(item.path);
+          const active = !moreActive && item.path === currentTab;
           return (
             <RouteLink
               key={item.path}
               to={item.path}
               className={`app-mobile-nav__item${active ? " is-active" : ""}`}
               aria-current={active ? "page" : undefined}
+              aria-label={folded ? `Show tabs, ${item.label}` : undefined}
               onClick={(event) => {
-                const main = mainScrollRef.current;
-                if (currentLocation !== item.path || !main?.scrollTop) return;
-                event.preventDefault();
-                main.scrollTo({ top: 0, behavior: "smooth" });
+                if (!isPlainClick(event)) return;
+                if (folded) onUnfold();
+                if (folded || onSelectTab(item.path)) event.preventDefault();
               }}
             >
               <Icon aria-hidden="true" fill={item.icon === Heart ? "currentColor" : "none"} />
@@ -422,9 +477,9 @@ function LayoutMobileNav({
         })}
         <button
           type="button"
-          onClick={onToggleMore}
+          onClick={folded ? onUnfold : onToggleMore}
           className={`app-mobile-nav__item${moreActive ? " is-active" : ""}`}
-          aria-label="More navigation options"
+          aria-label={folded ? "Show tabs, More" : "More navigation options"}
           aria-expanded={isMobileMenuOpen}
           aria-controls="mobile-navigation-menu"
         >
@@ -487,6 +542,60 @@ function LayoutSectionBar({
       ))}
     </nav>
   );
+}
+
+function LayoutSectionHeader({
+  hidden,
+  title,
+  ...props
+}: Parameters<typeof LayoutSectionBar>[0] & { hidden: boolean; title: string | undefined }) {
+  if (hidden || !title) return null;
+  return (
+    <div className="app-section-header">
+      <div className="app-section-header__title" aria-hidden="true">
+        {title}
+      </div>
+      <LayoutSectionBar {...props} />
+    </div>
+  );
+}
+
+function readHistoryIndex() {
+  const state: unknown = window.history.state;
+  return isRecord(state) ? Number(state.idx) || 0 : 0;
+}
+
+function useTabNavigation(scrollRef: RefObject<HTMLElement | null>) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const index = readHistoryIndex();
+  const currentTab = tabStacks.visit(
+    { to: location.pathname + location.search, key: location.key, index },
+    location.pathname,
+    navigationType,
+  );
+
+  const goBack = useCallback(() => {
+    const parent = tabStacks.back();
+    if (!parent) navigate(parentOf(location.pathname), { replace: true });
+    else if (parent.index === index - 1) navigate(-1);
+    else navigate(parent.to, { replace: true });
+  }, [index, location.pathname, navigate]);
+
+  /** Returns false when the link should open the tab's first page as usual. */
+  const selectTab = (tab: string) => {
+    const target = tab === currentTab ? tabStacks.popToRoot() : tabStacks.select(tab);
+    if (target) {
+      navigate(target.to);
+      return true;
+    }
+    if (tab !== currentTab || !scrollRef.current?.scrollTop) return false;
+    scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    return true;
+  };
+
+  return { currentTab, goBack, selectTab };
 }
 
 function LayoutMainScrollbar({
@@ -721,7 +830,11 @@ function useSidebarState() {
   };
 }
 
-function useMainScrollbar(mainScrollRef: RefObject<HTMLElement | null>, contentDep: ReactNode) {
+function useMainScrollbar(
+  mainScrollRef: RefObject<HTMLElement | null>,
+  contentDep: ReactNode,
+  enabled: boolean,
+) {
   const [scrollbar, setScrollbar] = useState({
     visible: false,
     active: false,
@@ -815,6 +928,7 @@ function useMainScrollbar(mainScrollRef: RefObject<HTMLElement | null>, contentD
   );
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const update = () => updateMainScrollbar();
     update();
     window.addEventListener("resize", update);
@@ -830,7 +944,7 @@ function useMainScrollbar(mainScrollRef: RefObject<HTMLElement | null>, contentD
       window.removeEventListener("resize", update);
       observer?.disconnect();
     };
-  }, [contentDep, mainScrollRef, updateMainScrollbar]);
+  }, [contentDep, enabled, mainScrollRef, updateMainScrollbar]);
 
   useEffect(
     () => () => {
@@ -877,17 +991,27 @@ function usePlayerLayout(desktop: boolean) {
   return { active, mode: desktop ? mode : "mobile", toggleRef, toggle, restore } as const;
 }
 
+function readSavedTop(
+  positions: ReadonlyMap<string, number>,
+  { action, key, resumedFrom }: { action: string; key: string; resumedFrom: string | undefined },
+) {
+  const savedKey = action === "POP" ? key : resumedFrom;
+  return (savedKey && positions.get(savedKey)) || 0;
+}
+
 function useMainScrollRestoration({
   mainScrollRef,
   location,
   navigationType,
   pageSearch,
+  resumedFrom,
   onRestored,
 }: {
   mainScrollRef: RefObject<HTMLElement | null>;
   location: { key: string; pathname: string };
   navigationType: ReturnType<typeof useNavigationType>;
   pageSearch: string;
+  resumedFrom: string | undefined;
   onRestored: () => void;
 }) {
   const scrollPositionsRef = useRef(new Map<string, number>());
@@ -903,26 +1027,51 @@ function useMainScrollRestoration({
       if (node) scrollPositionsRef.current.set(location.key, node.scrollTop);
       return undefined;
     }
+    const savedTop = readSavedTop(scrollPositionsRef.current, {
+      action: navigationType,
+      key: location.key,
+      resumedFrom,
+    });
+    if (resumedFrom) scrollPositionsRef.current.set(location.key, savedTop);
+    if (!previous && savedTop === 0) return undefined;
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
-    const savedTop =
-      navigationType === "POP" ? scrollPositionsRef.current.get(location.key) || 0 : 0;
+    if (!node) return undefined;
     let frameId: number | undefined;
+    let steadyFrames = 0;
     const startedAt = performance.now();
     const restore = () => {
-      if (!node) return;
-      node.scrollTo({ top: savedTop, left: 0, behavior: "auto" });
-      const restored = Math.abs(node.scrollTop - savedTop) < 1;
-      if (!restored && performance.now() - startedAt < 4000) {
+      const held = Math.abs(node.scrollTop - savedTop) < 1;
+      steadyFrames = held ? steadyFrames + 1 : 0;
+      if (!held) node.scrollTo({ top: savedTop, left: 0, behavior: "auto" });
+      // A page can be tall enough for a moment, then shrink while its list loads.
+      // The top is always in reach, and holding it would undo a list that jumps to a song.
+      const settled = !savedTop || steadyFrames >= RESTORE_STEADY_FRAMES;
+      if (!settled && performance.now() - startedAt < 4000) {
         frameId = window.requestAnimationFrame(restore);
         return;
       }
       onRestored();
     };
-    restore();
-    return () => {
+    const stop = () => {
       if (frameId) window.cancelAnimationFrame(frameId);
     };
-  }, [location.key, location.pathname, mainScrollRef, navigationType, onRestored, pageSearch]);
+    restore();
+    node.addEventListener("pointerdown", stop);
+    node.addEventListener("wheel", stop, { passive: true });
+    return () => {
+      stop();
+      node.removeEventListener("pointerdown", stop);
+      node.removeEventListener("wheel", stop);
+    };
+  }, [
+    location.key,
+    location.pathname,
+    mainScrollRef,
+    navigationType,
+    onRestored,
+    pageSearch,
+    resumedFrom,
+  ]);
 
   return scrollPositionsRef;
 }
@@ -964,8 +1113,30 @@ function PlayerLayoutControls({
   );
 }
 
+function GuestActions({ mobile = false }: { mobile?: boolean }) {
+  return (
+    <>
+      <a className={mobile ? "app-mobile-menu__item" : "btn btn-ghost"} href="/connect">
+        {mobile && <User aria-hidden="true" />}
+        <span>Sign in</span>
+      </a>
+      <a
+        className={mobile ? "app-mobile-menu__item" : "btn btn-primary"}
+        href="https://aurral.org/download"
+      >
+        {mobile && <Download aria-hidden="true" />}
+        <span>Get Aurral</span>
+      </a>
+    </>
+  );
+}
+
+function AccountMenu() {
+  return GUEST ? <GuestActions /> : <UserProfileMenu />;
+}
+
 function LayoutSettingsOverlay({ settingsOpen }: { settingsOpen: boolean }) {
-  if (!settingsOpen) return null;
+  if (GUEST || !settingsOpen) return null;
   return (
     <Suspense fallback={null}>
       <SettingsModal />
@@ -988,6 +1159,79 @@ function buildLayoutClassNames(
   };
 }
 
+function LayoutDesktopSidebar({ sidebar }: { sidebar: ReturnType<typeof useSidebarState> }) {
+  return (
+    <>
+      <Sidebar
+        mode={sidebar.sidebarMode}
+        width={sidebar.sidebarWidth}
+        onToggle={sidebar.toggleSidebarPin}
+      />
+
+      <LayoutSidebarResizeHandle
+        sidebarWidth={sidebar.sidebarWidth}
+        isResizing={sidebar.isResizing}
+        onPointerDown={sidebar.handleResizeStart}
+        onPointerMove={sidebar.handleResizeMove}
+        onPointerEnd={sidebar.handleResizeEnd}
+        onDoubleClick={sidebar.handleResizeReset}
+        onKeyDown={sidebar.handleResizeKeyDown}
+      />
+    </>
+  );
+}
+
+function LayoutBody({
+  hasRail,
+  mainWrapRef,
+  mainScrollRef,
+  isMainScrolled,
+  mainClass,
+  rail,
+  mainScrollbar,
+  sectionHeader,
+  onScroll,
+  children,
+}: {
+  hasRail: boolean;
+  mainWrapRef: RefObject<HTMLDivElement | null>;
+  mainScrollRef: RefObject<HTMLElement | null>;
+  isMainScrolled: boolean;
+  mainClass: string;
+  rail: ReturnType<typeof usePlayerRail>;
+  mainScrollbar: ReturnType<typeof useMainScrollbar>;
+  sectionHeader: ReactNode;
+  onScroll: (page: HTMLElement) => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="app-body">
+      <div ref={mainWrapRef} className="app-main-wrap" data-scrolled={boolDataAttr(isMainScrolled)}>
+        <main
+          className={mainClass}
+          ref={mainScrollRef}
+          onScroll={(event) => onScroll(event.currentTarget)}
+        >
+          {sectionHeader}
+          <div className="app-main__content">
+            <MainScrollContext value={mainScrollRef}>{children}</MainScrollContext>
+          </div>
+        </main>
+        {hasRail ? (
+          <LayoutMainScrollbar
+            scrollbarTrackRef={mainScrollbar.scrollbarTrackRef}
+            scrollbar={mainScrollbar.scrollbar}
+            onPointerDown={mainScrollbar.handleScrollbarPointerDown}
+            onPointerMove={mainScrollbar.handleScrollbarPointerMove}
+            onPointerEnd={mainScrollbar.handleScrollbarPointerEnd}
+          />
+        ) : null}
+      </div>
+      {hasRail ? <PlayerRail rail={rail} /> : null}
+    </div>
+  );
+}
+
 function Layout({ children, headerActions }: LayoutProps) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const mainScrollRef = useRef<HTMLElement>(null);
@@ -998,8 +1242,8 @@ function Layout({ children, headerActions }: LayoutProps) {
   const sidebar = useSidebarState();
   const hasRail = useMediaQuery("(min-width: 768px)");
   const player = usePlayerLayout(hasRail);
-  const mainScrollbar = useMainScrollbar(mainScrollRef, children);
   const afterPaint = useAfterPaint();
+  const mainScrollbar = useMainScrollbar(mainScrollRef, children, hasRail && afterPaint);
   const rail = usePlayerRail();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1022,11 +1266,16 @@ function Layout({ children, headerActions }: LayoutProps) {
     initialFocusRef: mobileMenuInitialFocusRef,
   });
 
+  const { currentTab, goBack, selectTab } = useTabNavigation(mainScrollRef);
+  const { titleRef, updateTitle } = useCollapsingTitle(mainScrollRef, location.key);
+  const { dockFolded, updateDock, unfoldDock } = useDockFold(location.key);
+
   const scrollPositionsRef = useMainScrollRestoration({
     mainScrollRef,
     location,
     navigationType,
     pageSearch,
+    resumedFrom: tabStacks.resumedFrom(location.key),
     onRestored: mainScrollbar.updateMainScrollbar,
   });
 
@@ -1051,22 +1300,14 @@ function Layout({ children, headerActions }: LayoutProps) {
     [isDiscoverSectionActive, location.pathname, sectionNav],
   );
 
-  const { mobilePrimaryItems, mobileOverflowItems, isMobileRoot } =
+  const { mobilePrimaryItems, mobileOverflowItems, mobileRootTitle, isMobileRoot } =
     useMobileNavigation(sectionRoot);
-
-  const handleMobileBack = useCallback(() => {
-    const historyState: unknown = window.history.state;
-    if (isRecord(historyState) && Number(historyState.idx) > 0) {
-      navigate(-1);
-      return;
-    }
-    navigate("/");
-  }, [navigate]);
 
   useEdgeSwipeBack(mainWrapRef, {
     enabled: !isMobileRoot,
-    onBack: handleMobileBack,
-    resetKey: location.key,
+    onBack: goBack,
+    pageKey: location.key,
+    previousKey: tabStacks.previousKey,
   });
 
   const [prevPathname, setPrevPathname] = useState(location.pathname);
@@ -1078,9 +1319,10 @@ function Layout({ children, headerActions }: LayoutProps) {
   useSectionBracketShortcuts(sectionRoot, navigate);
 
   useEffect(() => {
+    if (!afterPaint) return;
     const activeChip = sectionBarRef.current?.querySelector('[aria-current="page"]');
     activeChip?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [location.pathname, location.search, sectionRoot?.id]);
+  }, [afterPaint, location.pathname, location.search, sectionRoot?.id]);
 
   const { contentClass, mainClass } = buildLayoutClassNames(
     sidebar.sidebarMode,
@@ -1094,23 +1336,11 @@ function Layout({ children, headerActions }: LayoutProps) {
       data-sidebar-mode={sidebar.sidebarMode}
       data-resizing={boolDataAttr(sidebar.isResizing)}
       data-player={player.active ? player.mode : undefined}
+      data-dock-folded={boolDataAttr(dockFolded)}
       style={{ "--sidebar-width": `${sidebar.sidebarWidth}px` }}
     >
-      <Sidebar
-        mode={sidebar.sidebarMode}
-        width={sidebar.sidebarWidth}
-        onToggle={sidebar.toggleSidebarPin}
-      />
-
-      <LayoutSidebarResizeHandle
-        sidebarWidth={sidebar.sidebarWidth}
-        isResizing={sidebar.isResizing}
-        onPointerDown={sidebar.handleResizeStart}
-        onPointerMove={sidebar.handleResizeMove}
-        onPointerEnd={sidebar.handleResizeEnd}
-        onDoubleClick={sidebar.handleResizeReset}
-        onKeyDown={sidebar.handleResizeKeyDown}
-      />
+      <PageSnapshotKeeper pageKey={location.key} pageRef={mainWrapRef} enabled={!hasRail} />
+      {hasRail ? <LayoutDesktopSidebar sidebar={sidebar} /> : null}
 
       <div className={contentClass}>
         <LayoutTopbar
@@ -1118,45 +1348,44 @@ function Layout({ children, headerActions }: LayoutProps) {
           sectionNav={sectionNav}
           sidebarMode={sidebar.sidebarMode}
           afterPaint={afterPaint}
-          onMobileBack={handleMobileBack}
+          titleRef={titleRef}
+          onMobileBack={goBack}
         >
           {hasRail && <PlayerLayoutControls rail={rail} player={player} />}
-          <UserProfileMenu />
+          <AccountMenu />
           {headerActions}
         </LayoutTopbar>
 
-        <LayoutSectionBar sectionRoot={sectionRoot} sectionBarRef={sectionBarRef} />
-
-        <div className="app-body">
-          <div
-            ref={mainWrapRef}
-            className="app-main-wrap"
-            data-scrolled={boolDataAttr(isMainScrolled)}
-          >
-            <main
-              className={mainClass}
-              ref={mainScrollRef}
-              onScroll={(event) => {
-                scrollPositionsRef.current.set(location.key, event.currentTarget.scrollTop);
-                setIsMainScrolled(event.currentTarget.scrollTop > 0);
-                mainScrollbar.updateMainScrollbar();
-                mainScrollbar.showScrollbarTemporarily();
-              }}
-            >
-              <div className="app-main__content">
-                <MainScrollContext value={mainScrollRef}>{children}</MainScrollContext>
-              </div>
-            </main>
-            <LayoutMainScrollbar
-              scrollbarTrackRef={mainScrollbar.scrollbarTrackRef}
-              scrollbar={mainScrollbar.scrollbar}
-              onPointerDown={mainScrollbar.handleScrollbarPointerDown}
-              onPointerMove={mainScrollbar.handleScrollbarPointerMove}
-              onPointerEnd={mainScrollbar.handleScrollbarPointerEnd}
+        <LayoutBody
+          hasRail={hasRail}
+          mainWrapRef={mainWrapRef}
+          mainScrollRef={mainScrollRef}
+          isMainScrolled={isMainScrolled}
+          mainClass={mainClass}
+          rail={rail}
+          mainScrollbar={mainScrollbar}
+          sectionHeader={
+            <LayoutSectionHeader
+              hidden={hasRail}
+              title={mobileRootTitle}
+              sectionRoot={sectionRoot}
+              sectionBarRef={sectionBarRef}
             />
-          </div>
-          {hasRail ? <PlayerRail rail={rail} /> : null}
-        </div>
+          }
+          onScroll={(page) => {
+            const { scrollTop } = page;
+            updateTitle();
+            if (!hasRail) updateDock(page);
+            scrollPositionsRef.current.set(location.key, scrollTop);
+            setIsMainScrolled(scrollTop > 0);
+            if (hasRail) {
+              mainScrollbar.updateMainScrollbar();
+              mainScrollbar.showScrollbarTemporarily();
+            }
+          }}
+        >
+          {children}
+        </LayoutBody>
 
         {player.active && (
           <Suspense fallback={null}>
@@ -1178,11 +1407,11 @@ function Layout({ children, headerActions }: LayoutProps) {
 
         <LayoutMobileNav
           primaryItems={mobilePrimaryItems}
-          overflowItems={mobileOverflowItems}
           isMobileMenuOpen={isMobileMenuOpen}
-          currentLocation={location.pathname + location.search}
-          mainScrollRef={mainScrollRef}
-          isActive={isActive}
+          currentTab={currentTab}
+          folded={dockFolded}
+          onUnfold={unfoldDock}
+          onSelectTab={selectTab}
           onToggleMore={() => setIsMobileMenuOpen((open) => !open)}
         />
       </div>

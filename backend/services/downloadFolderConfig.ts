@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveAurralDataDir } from "../config/data-dir.ts";
+import { asAppError } from "../../lib/errors.ts";
 
 const stripTrailingSeparators = (value: unknown) => {
   const text = String(value ?? "");
@@ -8,6 +9,10 @@ const stripTrailingSeparators = (value: unknown) => {
   while (end > 0 && (text[end - 1] === "/" || text[end - 1] === "\\")) end -= 1;
   return text.slice(0, end);
 };
+
+// A network share or a mounted drive went away while its mount stayed.
+export const isStorageDisconnected = (error: unknown) =>
+  ["ENOTCONN", "ESTALE"].includes(String(asAppError(error)?.code));
 
 let storedDownloadFolderPath: string | null = null;
 
@@ -27,16 +32,7 @@ function resolvePathValue(raw: unknown) {
 }
 
 export function resolveEnvDownloadFolder() {
-  for (const key of [
-    "LIBRARY_FOLDER",
-    "PLAYLIST_FOLDER",
-    "WEEKLY_FLOW_FOLDER",
-    "DOWNLOAD_FOLDER",
-  ]) {
-    const resolved = resolvePathValue(process.env[key]);
-    if (resolved) return resolved;
-  }
-  return null;
+  return resolvePathValue(process.env.LIBRARY_FOLDER);
 }
 
 function isWritableDirectory(targetPath: string) {
@@ -59,10 +55,6 @@ export function resolveDefaultDownloadRoot({ dataRoot = "/data" }: { dataRoot?: 
     return path.join(dataRoot, "downloads", "aurral");
   }
   return path.join(resolveAurralDataDir(), "downloads", "aurral");
-}
-
-export function getSuggestedDownloadFolderPath() {
-  return resolveDefaultDownloadRoot();
 }
 
 export function resolveDownloadRoot(explicitRoot?: string | null) {
@@ -141,7 +133,7 @@ export function formatBrowseDisplayPath(pathValue: string) {
   return normalized.endsWith(path.sep) ? normalized : `${normalized}${path.sep}`;
 }
 
-export function normalizeSelectedFolderPath(pathValue: unknown) {
+function normalizeSelectedFolderPath(pathValue: unknown) {
   const resolved = resolvePathValue(pathValue);
   if (!resolved) {
     return null;
@@ -249,19 +241,27 @@ export function validateDownloadFolderPath(
       error: "Path must be an absolute path.",
     };
   }
-  if (!fs.existsSync(resolved)) {
-    if (!create) {
+  try {
+    if (!fs.existsSync(resolved)) {
+      if (!create) {
+        return {
+          valid: false,
+          error: "Path does not exist.",
+        };
+      }
+      fs.mkdirSync(resolved, { recursive: true });
+    }
+    if (!fs.statSync(resolved).isDirectory()) {
       return {
         valid: false,
-        error: "Path does not exist.",
+        error: "Path must be a directory.",
       };
     }
-    fs.mkdirSync(resolved, { recursive: true });
-  }
-  if (!fs.statSync(resolved).isDirectory()) {
+  } catch (error) {
+    if (!isStorageDisconnected(error)) throw error;
     return {
       valid: false,
-      error: "Path must be a directory.",
+      error: `The storage at ${resolved} is disconnected. Reconnect the drive or network share, then restart Aurral.`,
     };
   }
   return { valid: true, path: resolved };
@@ -362,7 +362,7 @@ export function listBrowseDirectory(
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
 
-  const suggestedDownloadFolder = getSuggestedDownloadFolderPath();
+  const suggestedDownloadFolder = resolveDefaultDownloadRoot();
   return {
     path: pathValue,
     displayPath: formatBrowseDisplayPath(pathValue),

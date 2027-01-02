@@ -36,6 +36,8 @@ export const API_FEATURES = [
   "smartRepeat",
   "activityActions",
   "trackRetries",
+  "stopWatchingMissing",
+  "songFavorites",
   "friendLibraries",
   "streamMp4",
   "historyRetryAll",
@@ -43,6 +45,7 @@ export const API_FEATURES = [
   "showLocation",
   "activityProgress",
   "discoveryPosition",
+  "recentPicks",
   "discoverSongRadio",
   "managedSlskdApiKey",
   "queueResolution",
@@ -66,16 +69,32 @@ export const API_FEATURES = [
   "pluginSearch",
   "pluginPlayerControl",
   "playlistTrackAddedAt",
+  "playlistFolders",
   "supporterKeys",
   "supporterLogo",
   "logTriageKeys",
   "artistAppearsOnTracks",
+  "flowFavorites",
+  "manualSearchTools",
+  "guestCollectionImport",
+  "deezerClipFallback",
+  "playlistRadio",
+  "radioNewSongs",
+  "scopedDownloadState",
+  "connectBackups",
+  "ownShareOrigin",
+  "pairPage",
+  "pluginCatalogAlbumActions",
+  "favoriteAlbumQueue",
   DESKTOP_API_FEATURE,
   DESKTOP_HUB_SIGN_IN_FEATURE,
   DESKTOP_OIDC_SIGN_IN_FEATURE,
 ] as const;
 
 export type ApiFeature = (typeof API_FEATURES)[number];
+
+export const DOWNLOAD_STATE_MAX_TARGETS = 500;
+export const DOWNLOAD_STATE_MAX_KEY_LENGTH = 500;
 
 export const API_CONTRACT: { version: number; features: string[] } = {
   version: API_VERSION,

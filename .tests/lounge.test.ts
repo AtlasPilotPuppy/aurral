@@ -3,6 +3,8 @@ import { afterAll, beforeEach, describe, it } from "vite-plus/test";
 import {
   computeExpectedPositionMs,
   computeSyncCorrection,
+  getListenerSyncStep,
+  loungeSilenceReason,
   LOUNGE_MAX_GUEST_QUEUED_PER_USER,
   type LoungeEndReason,
   type LoungeSnapshot,
@@ -117,6 +119,36 @@ describe("lounge sync math", () => {
     assert.equal(computeExpectedPositionMs(base, 1_500_000), 180_000);
   });
 
+  it("says why listeners hear nothing when the host plays something it can't share", () => {
+    const manager = createLoungeManager({ resolvePlaylistJobFile: () => null });
+    const hosted = manager.createLounge({
+      hostUserId: 1,
+      hostName: "Lee",
+      playback: { currentTrack: null, isPlaying: true, positionMs: 0 },
+      queue: [],
+    });
+    assert.match(String(loungeSilenceReason(hosted, "listener")), /^Lee is playing a preview/u);
+    assert.match(String(loungeSilenceReason(hosted, "host")), /can't hear previews/u);
+
+    const play = (isPlaying: boolean, playlistJobId?: string) =>
+      manager.updateHostState(hosted.id, 1, {
+        playback: {
+          currentTrack: {
+            entryId: "1",
+            title: "Fire It Up",
+            artist: "Modest Mouse",
+            album: "",
+            playlistJobId,
+          },
+          isPlaying,
+          positionMs: 0,
+        },
+        queue: [],
+      });
+    assert.match(String(loungeSilenceReason(play(true), "listener")), /"Fire It Up"/u);
+    assert.equal(loungeSilenceReason(play(false), "listener"), null);
+  });
+
   it("picks none, gentle rate nudge, or seek based on drift thresholds", () => {
     assert.equal(computeSyncCorrection(10_000, 10_040).action, "none");
     const nudgeAhead = computeSyncCorrection(10_000, 10_200);
@@ -130,6 +162,31 @@ describe("lounge sync math", () => {
     const seek = computeSyncCorrection(10_000, 10_700);
     assert.equal(seek.action, "seek");
     if (seek.action === "seek") assert.equal(seek.targetMs, 10_700);
+  });
+
+  it("keeps a listener who joins while playing their own music", () => {
+    const own = { entryId: "q0", inLounge: false };
+    assert.equal(getListenerSyncStep("q0", null, own), "load");
+
+    const load = { entryId: "q0", replacedEntryId: "q0", arrived: false };
+    assert.equal(getListenerSyncStep("q0", load, own), "wait");
+    const shared = { entryId: "q0", inLounge: true };
+    assert.equal(getListenerSyncStep("q0", load, shared), "arrive");
+    const arrived = { ...load, arrived: true };
+    assert.equal(getListenerSyncStep("q0", arrived, shared), "sync");
+
+    const next = { entryId: "q1", replacedEntryId: "q0", arrived: false };
+    assert.equal(getListenerSyncStep("q1", arrived, shared), "load");
+    assert.equal(getListenerSyncStep("q1", next, shared), "wait");
+  });
+
+  it("lets a listener leave by playing their own music", () => {
+    const load = { entryId: "q0", replacedEntryId: "q3", arrived: false };
+    const chosen = { entryId: "q4", inLounge: false };
+    assert.equal(getListenerSyncStep("q0", load, chosen), "leave");
+    assert.equal(getListenerSyncStep("q0", { ...load, arrived: true }, chosen), "leave");
+    const restored = { entryId: "q3", inLounge: false };
+    assert.equal(getListenerSyncStep("q0", { ...load, arrived: true }, restored), "leave");
   });
 });
 

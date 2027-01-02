@@ -3,13 +3,11 @@ import type { QueueTrack } from "../utils/audioQueue.ts";
 import { Shuffle } from "./icons";
 import { playbackAction } from "./playbackAction";
 import { DotLoader } from "./DotLoader";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import TooltipButton from "./TooltipButton";
-import { useAfterPaint } from "../hooks/useAfterPaint.ts";
+import { useCollectionTint } from "../hooks/useCollectionTint.ts";
 import { useSharedArtworkStyle } from "../navigation/viewTransitions.ts";
 import { formatTrackTotal } from "../utils/trackAvailability.ts";
-
-const ArtworkTint = lazy(() => import("./ArtworkTint.tsx"));
 
 export function CollectionPage({
   tintSrc,
@@ -20,18 +18,12 @@ export function CollectionPage({
   className?: string;
   children?: ReactNode;
 }) {
-  const afterPaint = useAfterPaint();
-  const [tint, setTint] = useState<string | null>(null);
+  const tint = useCollectionTint(tintSrc);
   return (
     <div
       className={`library-page native-library-page collection-page${className ? ` ${className}` : ""}`}
-      style={tintSrc && tint ? { "--collection-tint": tint } : undefined}
+      style={tint ? { "--collection-tint": tint } : undefined}
     >
-      {afterPaint && tintSrc ? (
-        <Suspense fallback={null}>
-          <ArtworkTint src={tintSrc} onTint={setTint} />
-        </Suspense>
-      ) : null}
       <div className="native-library-content">
         <div className="native-library-detail">{children}</div>
       </div>
@@ -131,6 +123,7 @@ export function CollectionPlayButtons({
 interface CollectionHeaderProps {
   cover: ReactNode;
   title: ReactNode;
+  nativeTitle?: string | null;
   subtitle?: ReactNode;
   meta?: ReactNode;
   status?: ReactNode;
@@ -139,9 +132,22 @@ interface CollectionHeaderProps {
   embedded?: boolean;
 }
 
+export function NativeName({
+  name,
+  shown,
+  className,
+}: {
+  name: string | null | undefined;
+  shown: ReactNode;
+  className: string;
+}) {
+  return name && name !== shown ? <p className={className}>{name}</p> : null;
+}
+
 export function CollectionHeader({
   cover,
   title,
+  nativeTitle,
   subtitle,
   meta,
   status,
@@ -170,6 +176,7 @@ export function CollectionHeader({
       <div className="native-library-detail__body">
         <div className="collection-header__info">
           <Title className="collection-header__title">{title}</Title>
+          <NativeName name={nativeTitle} shown={title} className="collection-header__native" />
           {subtitleNode}
           {meta ? <p className="native-library-detail__meta">{meta}</p> : null}
           {status}

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import * as v from "valibot";
 import { afterAll, afterEach, beforeEach, test, vi } from "vite-plus/test";
 import {
@@ -7,7 +9,7 @@ import {
   setupIsolatedBackend,
 } from "../helpers/backendTestHarness.ts";
 import { pipelinePayloadSchema } from "../../backend/services/pipelinePayloadSchema.ts";
-import { createTrackedJob } from "./fixtures.ts";
+import { createTrackedJob, trackedJob } from "./fixtures.ts";
 
 const [
   state,
@@ -21,7 +23,10 @@ const [
   { downloadPipelineQueue },
   { continuePipeline },
   { pollSweepSchema },
+  { nativeDownloadSource },
   { runPipelineJob, afterPipelineJob, startDownloadPipelineWorker, stopDownloadPipelineWorker },
+  { countLimitedSearches },
+  { cancelDownloadWorkForJobs },
 ] = await setupIsolatedBackend(
   "poll-sweeps",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -34,7 +39,10 @@ const [
   () => import("../../backend/services/jobs/queues.ts"),
   () => import("../../backend/services/downloadPipeline.ts"),
   () => import("../../backend/services/downloadPollSweep.ts"),
+  () => import("../../backend/services/download/nativeSources.ts"),
   () => import("../../backend/services/downloadPipelineWorker.ts"),
+  () => import("../../backend/services/downloadJobs/slskdSearchSlots.ts"),
+  () => import("../../backend/services/downloadJobs/downloadCancellationService.ts"),
 );
 
 const SECOND = 1000;
@@ -111,7 +119,7 @@ beforeEach(() => {
     return found ? [torrent(tag, found)] : [];
   });
   vi.spyOn(qbittorrentClient, "torrentFiles").mockImplementation(async () => [
-    { name: "Album/Track 1.flac", size: 1000, priority: 1, index: 0 },
+    { name: "Album/Track 1.flac", size: 1000, priority: 1, progress: 1, index: 0 },
   ]);
   vi.spyOn(qbittorrentClient, "skipFiles").mockImplementation(async () => undefined);
   vi.spyOn(qbittorrentClient, "startTorrent").mockImplementation(async (hash) => {
@@ -147,7 +155,11 @@ function addJob(name: string) {
   );
 }
 
-function qbitPoll(name: string, extra: { filesChecked?: boolean; unreadPolls?: number } = {}) {
+// Past its quick polls unless a test passes its own start.
+function qbitPoll(
+  name: string,
+  extra: { filesChecked?: boolean; unreadPolls?: number; pollingSince?: number } = {},
+) {
   const jobId = addJob(name);
   torrents.set(`aurral-${name}`, "downloading");
   return {
@@ -157,7 +169,7 @@ function qbitPoll(name: string, extra: { filesChecked?: boolean; unreadPolls?: n
     playlistId: "poll-sweeps",
     playlistGeneration: 0,
     pendingId: `aurral-${name}`,
-    pollingSince: Date.now(),
+    pollingSince: Date.now() - QBIT_SWEEP_MS,
     unreadPolls: 0,
     filesChecked: true,
     allowedSources: ["qbittorrent"],
@@ -448,6 +460,101 @@ test("an slskd poll that ran before its window ended parks again on the deadline
   );
 });
 
+const timeline = (steps: Step[]) =>
+  steps.map((done) => [(done.at - origin) / SECOND, done.phase, done.error]);
+
+test("a new download is polled after 3, 6 and 12 seconds, then waits for the regular sweeps", async () => {
+  await continuePipeline({ ...qbitPoll("new", { pollingSince: origin }), delaySeconds: 3 });
+
+  assert.deepEqual(timeline(await run(origin + 45 * SECOND)), [
+    [3, "poll", null],
+    [6, "poll", null],
+    [12, "poll", null],
+    [15, "sweep", null],
+    [30, "sweep", null],
+    [45, "sweep", null],
+  ]);
+  assert.equal(parkedRows()[0]?.payload?.progress, 50);
+});
+
+test("a download that finishes in seconds is picked up by its first quick poll", async () => {
+  const payload = qbitPoll("small", { pollingSince: origin });
+  const other = qbitPoll("long");
+  await continuePipeline(other);
+  await continuePipeline({ ...payload, delaySeconds: 3 });
+  const source = nativeDownloadSource("qbittorrent");
+  assert.ok(source?.status);
+  vi.spyOn(source, "status").mockImplementation(async ({ directory }) => {
+    await writeFile(join(directory, "song.flac"), "audio");
+    return { done: true, path: "song.flac" };
+  });
+
+  const steps = await run(origin + 3 * SECOND);
+  assert.deepEqual(
+    steps.slice(0, 2).map((done) => [done.at - origin, done.phase, done.jobId]),
+    [
+      [3 * SECOND, "poll", payload.jobId],
+      [3 * SECOND, "finalize", payload.jobId],
+    ],
+  );
+  assert.deepEqual(
+    parkedRows().map((row) => row.payload?.jobId),
+    [other.jobId],
+  );
+});
+
+test("an slskd transfer whose file has moved is imported without another poll's wait", async () => {
+  const payload = slskdPoll("moved");
+  vi.spyOn(slskd, "getEvents").mockImplementation(async () => ({
+    events: [
+      {
+        id: "event-1",
+        timestamp: new Date(origin).toISOString(),
+        type: "DownloadFileComplete" as const,
+        data: {
+          localFilename: "/downloads/moved.flac",
+          remoteFilename: "moved.flac",
+          transfer: { id: "moved", username: "peer0", filename: "moved.flac" },
+        },
+      },
+    ],
+    count: 1,
+    totalCount: 1,
+  }));
+  setTransfer("moved", "Completed, Succeeded");
+  await continuePipeline({ ...payload, delaySeconds: 3 });
+
+  const steps = await run(origin + SWEEP_MS);
+  assert.ok(steps.some((done) => done.phase === "finalize" && done.at - origin === SWEEP_MS));
+});
+
+test("an slskd transfer that completed without its event gets time to move its file", async () => {
+  setTransfer("unmoved", "Completed, Succeeded");
+  await continuePipeline(slskdPoll("unmoved"));
+
+  assert.equal(count(await run(origin + SWEEP_MS), "finalize", "slskd"), 0);
+  assert.equal(count(await run(origin + 2 * SWEEP_MS), "finalize", "slskd"), 1);
+});
+
+test("a torrent qBittorrent has not listed yet fails at its first regular poll, not at a quick one", async () => {
+  const failed = vi.spyOn(downloadTracker, "setFailed");
+  const payload = qbitPoll("unlisted", { pollingSince: origin });
+  torrents.delete(payload.pendingId);
+  await continuePipeline({ ...payload, delaySeconds: 3 });
+
+  await run(origin + 14 * SECOND);
+  assert.deepEqual(failed.mock.calls, []);
+
+  const steps = await run(origin + 15 * SECOND);
+  assert.deepEqual(timeline(steps), [
+    [15, "sweep", null],
+    [15, "poll", null],
+  ]);
+  assert.deepEqual(failed.mock.calls, [
+    [payload.jobId, "qBittorrent: download failed: qBittorrent no longer has the torrent"],
+  ]);
+});
+
 test("a sweep wakes the worker only after its changes have committed", async () => {
   const payload = qbitPoll("committed");
   await continuePipeline(payload);
@@ -472,15 +579,15 @@ test("a contract source download fails a day after it started polling, and not b
   const [parked] = parkedRows();
   assert.equal(parked?.run_at, payload.pollingSince + DAY);
 
-  vi.setSystemTime(origin + DAY - 1);
+  vi.setSystemTime(payload.pollingSince + DAY - 1);
   const before = await step();
   assert.deepEqual([before?.phase, before?.source], ["sweep", "qbittorrent"]);
   assert.equal(await step(), null);
   assert.equal(parkedRows().length, 1);
 
-  vi.setSystemTime(origin + DAY);
+  vi.setSystemTime(payload.pollingSince + DAY);
   const last = await step();
-  assert.deepEqual([last?.at, last?.phase], [origin + DAY, "poll"]);
+  assert.deepEqual([last?.at, last?.phase], [payload.pollingSince + DAY, "poll"]);
   assert.deepEqual(failed.mock.calls, [
     [payload.jobId, "qBittorrent: download failed: didn't finish the download within a day"],
   ]);
@@ -664,6 +771,55 @@ test("a download cancelled while parked never runs and its sweep stops", async (
     [[QBIT_SWEEP_MS, "sweep", "qbittorrent"]],
   );
   assert.deepEqual(downloadPipelineQueue.list(), []);
+});
+
+test("tracks that move on to slskd wait for a place without holding one of the worker's, oldest first", async () => {
+  const { concurrency } = dbOps.getSettings().playlistWorker;
+  const search = (name: string, triedSources: string[], running = false) => ({
+    phase: "search",
+    source: "slskd" as const,
+    jobId: addJob(name),
+    playlistId: "poll-sweeps",
+    playlistGeneration: 0,
+    allowedSources: ["slskd"],
+    triedSources,
+    ...(running && { searchQueries: [name] }),
+  });
+  const rows = (phase: string) =>
+    downloadPipelineQueue.list().filter((row) => row.payload?.phase === phase);
+  const running = Array.from({ length: concurrency }, (_, index) =>
+    search(`running-${index}`, ["tidarr"], true),
+  );
+  const waiting = Array.from({ length: 3 }, (_, index) => search(`waiting-${index}`, ["tidarr"]));
+  for (const payload of [...running, ...waiting]) await continuePipeline(payload);
+
+  assert.equal(rows("search").length, concurrency);
+  assert.deepEqual(
+    rows("waiting").map((row) => row.payload?.jobId),
+    waiting.map(({ jobId }) => jobId),
+  );
+  assert.equal(countLimitedSearches(), 0);
+  // A search that ends, or is cancelled, gives its place to the oldest waiting track.
+  const [first, second] = rows("search");
+  assert.ok(first && second);
+  downloadPipelineQueue.cancel(first.id);
+  afterPipelineJob(search("ended", ["tidarr"], true));
+  assert.deepEqual(
+    rows("waiting").map((row) => row.payload?.jobId),
+    waiting.slice(1).map(({ jobId }) => jobId),
+  );
+  assert.equal(rows("search").length, concurrency);
+  const cancelled = String(second.payload?.jobId);
+  await cancelDownloadWorkForJobs([trackedJob(downloadTracker, cancelled)]);
+  assert.deepEqual(
+    rows("waiting").map((row) => row.payload?.jobId),
+    waiting.slice(2).map(({ jobId }) => jobId),
+  );
+
+  // A track that starts at slskd was let in by the worker, so it goes on and counts.
+  await continuePipeline(search("starts-here", []));
+  assert.equal(rows("search").length, concurrency + 1);
+  assert.equal(countLimitedSearches(), 1);
 });
 
 test("starting the pipeline worker arms a sweep for each source with parked downloads", async () => {

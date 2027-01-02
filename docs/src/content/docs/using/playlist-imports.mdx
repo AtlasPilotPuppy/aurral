@@ -15,9 +15,9 @@ By default, if a song is removed from the source playlist, it leaves your Aurral
 
 ## Spotify
 
-1. Select **Spotify**, click **Connect Spotify**, and approve access in the pop-up (allow pop-ups if your browser blocks it).
+1. Select **Spotify**, click **Connect Spotify**, and approve access in the pop-up (allow pop-ups if your browser blocks it). The pop-up can show another app's name, because Aurral signs in through a shared Spotify app. If it asks before returning you, check that the address is your Aurral server.
 2. Pick any playlist you own or collaborate on — **Liked Songs** is right at the top.
-3. Choose a name and sync schedule, then start the import.
+3. Choose a name and sync schedule, then start the import. Spotify playlists sync at most every 12 hours. **Sync now** works any time.
 
 To bring in several at once, tick the playlists you want (or **Select all**) and choose **Import**. Aurral imports them one after another with the same sync schedule, skips any you already keep synced, and labels the playlists Spotify made. If Spotify asks you to sign in again or to slow down, the import stops and **Resume** continues with the rest.
 
@@ -33,7 +33,7 @@ Works with any public (or anonymously accessible unlisted) `youtube.com` or `mus
 2. Preview the tracks (Aurral skips unavailable entries, podcasts, and duplicates).
 3. Choose a name and sync schedule, then start the import.
 
-Aurral remembers the video each track came from. When no better source has the track, Aurral downloads that video with yt-dlp and trusts it as the track, even when its channel and title differ from the artist and title in the playlist, as long as its length matches. A synced playlist adds the video to tracks that were imported before Aurral kept it, and searches again for the ones that failed without it.
+For a video uploaded by someone other than the artist, Aurral reads the artist from a title like "Artist - Song" and uses it when Deezer lists that recording at the same length. Otherwise the channel stays as the artist.
 
 Private playlists and **Liked Music** can't be imported because they require Google sign-in.
 

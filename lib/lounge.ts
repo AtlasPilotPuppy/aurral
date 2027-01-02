@@ -147,6 +147,27 @@ export type LoungeChannelPayload =
   | { type: "lounge_ended"; loungeId: string; reason: LoungeEndReason }
   | { type: "lounge_list_changed"; lounges: LoungeSummary[] };
 
+const inLibrary = (track: LoungeTrack) => Boolean(track.libraryAlbumId && track.libraryTrackId);
+
+// Why listeners hear nothing while the host plays. The host's app leaves out
+// the current track when it's a preview.
+export function loungeSilenceReason(
+  { playback, hostName }: Pick<LoungeSnapshot, "playback" | "hostName">,
+  role: "host" | "listener",
+): string | null {
+  if (!playback.isPlaying) return null;
+  const track = playback.currentTrack;
+  if (!track) {
+    return role === "host"
+      ? "Listeners can't hear previews. Play a downloaded track."
+      : `${hostName} is playing a preview, which can't be shared.`;
+  }
+  if (inLibrary(track) || track.guestStreamable) return null;
+  return role === "host"
+    ? `Listeners can't hear "${track.title}" because it isn't downloaded.`
+    : `${hostName} is playing "${track.title}", which can't be shared.`;
+}
+
 export function computeExpectedPositionMs(
   playback: Pick<LoungePlaybackState, "isPlaying" | "positionMs" | "updatedAtMs" | "currentTrack">,
   nowServerMs: number,
@@ -161,7 +182,7 @@ export function computeExpectedPositionMs(
   return raw;
 }
 
-export type SyncCorrection =
+type SyncCorrection =
   | { action: "none"; playbackRate: 1; driftMs: number }
   | { action: "nudge"; playbackRate: number; driftMs: number }
   | { action: "seek"; targetMs: number; playbackRate: 1; driftMs: number };
@@ -181,4 +202,29 @@ export function computeSyncCorrection(actualMs: number, expectedMs: number): Syn
   const delta = Math.min(LOUNGE_DRIFT_MAX_RATE_DELTA, 0.01 + ratio * 0.02);
   const playbackRate = Number((1 + (driftMs > 0 ? delta : -delta)).toFixed(4));
   return { action: "nudge", playbackRate, driftMs };
+}
+
+export type LoungeListenerLoad = {
+  entryId: string;
+  replacedEntryId: string | null;
+  arrived: boolean;
+};
+
+/**
+ * The player switches songs a moment after it is asked to. Until then it still reports the song
+ * being replaced, which must not count as the listener choosing their own music. The queue also
+ * changes before the audio, so `arrive` leaves one pass before `sync` may seek.
+ */
+export function getListenerSyncStep(
+  hostEntryId: string,
+  load: LoungeListenerLoad | null,
+  current: { entryId: string; inLounge: boolean } | null,
+): "load" | "wait" | "arrive" | "sync" | "leave" {
+  if (load?.entryId !== hostEntryId) return "load";
+  if (!current) return "wait";
+  if (current.inLounge) {
+    if (current.entryId !== hostEntryId) return "wait";
+    return load.arrived ? "sync" : "arrive";
+  }
+  return !load.arrived && current.entryId === load.replacedEntryId ? "wait" : "leave";
 }

@@ -1,3 +1,4 @@
+import { GUEST } from "../utils/server.ts";
 import ArtworkImage from "./ArtworkImage";
 import {
   lazy,
@@ -16,9 +17,12 @@ import { CSS } from "@dnd-kit/utilities";
 import { SortableList } from "./SortableList";
 import { GripVertical, ListMusic, Music, Plus, X } from "./icons";
 import { MusicItemMenu, type MusicMenu } from "./MusicItemMenu";
+import { groupMenuItems } from "./LibraryItemMenu";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { useSwipeToRemove } from "../hooks/useSwipeToRemove.ts";
 import { queueEntryToSong, useSongMenu } from "./TrackActions";
 import type { FavoriteControl } from "./FavoriteButton";
-import { useTrackFavorites } from "../hooks/useTrackFavorites";
+import { useTrackFavorites, queueFavorite } from "../hooks/useTrackFavorites";
 import {
   useAudioConnect,
   useAudioQueue,
@@ -48,6 +52,7 @@ const LoungeListenerQueueList = lazy(() =>
   import("./LoungeControls").then((module) => ({ default: module.LoungeListenerQueueList })),
 );
 import { PANEL_VIEWS, type PlayerPanelView, type PlayerRailState } from "./PlayerRailShell";
+import { tabId, Tabs } from "./Tabs";
 
 export { type PlayerRailState };
 
@@ -168,6 +173,7 @@ const QueueRow = memo(function QueueRow({
       ref={setRefs}
       data-index={itemIndex}
       data-library-menu-target
+      data-entry={track.entryId}
       className={`player-queue__item${isDragging ? " is-dragging" : ""}`}
       style={style}
     >
@@ -212,6 +218,9 @@ interface QueueListProps {
   className?: string;
   onReorder: (entryIds: string[]) => void;
 }
+
+// A hosted speaker's queue can be added to and reordered, but nothing can be taken out of it.
+const useHostedQueue = () => useAudioConnect().controlledDevice?.hosted !== undefined;
 
 const QueueList = memo(function QueueList({ entries, className = "", onReorder }: QueueListProps) {
   const { skipTo, removeFromQueue } = useAudioQueueActions();
@@ -287,9 +296,23 @@ const QueueList = memo(function QueueList({ entries, className = "", onReorder }
 
   const virtualItems = windowed ? virtualizer.getVirtualItems() : [];
   const visibleIndexes = windowed ? virtualItems.map((item) => item.index) : undefined;
-  const tracks = useMemo(() => entries.map(({ track }) => track), [entries]);
+  const tracks = useMemo(() => entries.map(({ track }) => queueFavorite(track)), [entries]);
   const favoriteFor = useTrackFavorites(tracks, visibleIndexes);
-  const menuFor = (track: QueueTrack) => songMenu(queueEntryToSong(track), track).menu;
+  const phone = useMediaQuery("(max-width: 767px)");
+  const hosted = useHostedQueue();
+  const removable = phone && !hosted;
+  useSwipeToRemove(listNode, { enabled: removable, onRemove: removeFromQueue });
+  const menuFor = (track: QueueTrack) => {
+    const { menu } = songMenu(queueEntryToSong(track), track);
+    if (!removable) return menu;
+    const remove = {
+      id: "remove",
+      label: "Remove from queue",
+      icon: X,
+      onSelect: () => removeFromQueue(track.entryId),
+    };
+    return { ...menu, items: groupMenuItems([remove], menu.items) };
+  };
   const pinned = virtualItems.find(
     (item) =>
       item.index === pickedIndex &&
@@ -338,11 +361,7 @@ const QueueList = memo(function QueueList({ entries, className = "", onReorder }
                   pinnedTop={pinned?.index === item.index ? pinned.start - scrollMargin : undefined}
                   addedBy={addedByEntryId.get(entry.track.entryId)}
                   menu={menuFor(entry.track)}
-                  favorite={
-                    entry.track.isPreview && !entry.track.favoriteId
-                      ? null
-                      : favoriteFor(entry.track)
-                  }
+                  favorite={favoriteFor(queueFavorite(entry.track))}
                   onPlay={skipTo}
                   onRemove={removeFromQueue}
                 />
@@ -355,9 +374,7 @@ const QueueList = memo(function QueueList({ entries, className = "", onReorder }
                 queueIndex={entry.index}
                 addedBy={addedByEntryId.get(entry.track.entryId)}
                 menu={menuFor(entry.track)}
-                favorite={
-                  entry.track.isPreview && !entry.track.favoriteId ? null : favoriteFor(entry.track)
-                }
+                favorite={favoriteFor(queueFavorite(entry.track))}
                 onPlay={skipTo}
                 onRemove={removeFromQueue}
               />
@@ -377,6 +394,7 @@ function queuePlaylistTracks(tracks: QueueTrack[]) {
       normalizePlaylistTrackEntry({
         artistName: track.artist ?? "",
         trackName: track.title ?? "",
+        artworkUrl: track.artwork,
         albumName: track.album,
         artistMbid: track.artistMbid,
         albumMbid: track.albumMbid,
@@ -406,46 +424,6 @@ function SaveQueueButton({ tracks }: { tracks: QueueTrack[] }) {
         </Suspense>
       ) : null}
     </>
-  );
-}
-
-function AutoplaySection({
-  entries,
-  enabled,
-  onToggle,
-  onReorder,
-}: {
-  entries: QueueEntry[];
-  enabled: boolean;
-  onToggle: (enabled: boolean) => void;
-  onReorder: (entryIds: string[]) => void;
-}) {
-  const headingId = useId();
-  const toggleId = useId();
-  return (
-    <section className="player-queue__section" aria-labelledby={headingId}>
-      <div className="player-queue__section-header player-queue__autoplay-row">
-        <h3 id={headingId} className="player-queue__heading">
-          <label className="player-queue__autoplay-label" htmlFor={toggleId}>
-            Autoplay
-          </label>
-        </h3>
-        <PillToggle
-          id={toggleId}
-          className="player-queue__autoplay-toggle"
-          checked={enabled}
-          onChange={(event) => onToggle(event.target.checked)}
-          aria-label="Autoplay similar music when the queue ends"
-        />
-      </div>
-      {entries.length > 0 ? (
-        <QueueList
-          entries={entries}
-          className="player-queue__list--autoplay"
-          onReorder={onReorder}
-        />
-      ) : null}
-    </section>
   );
 }
 
@@ -502,6 +480,37 @@ function UpNextActions({
   );
 }
 
+function AutoplayQueue({ entries, onReorder }: QueueListProps) {
+  const { autoplayEnabled, setAutoplayEnabled } = useAudioQueue();
+  const autoplayHeadingId = useId();
+  const autoplayToggleId = useId();
+  return (
+    <section className="player-queue__section" aria-labelledby={autoplayHeadingId}>
+      <div className="player-queue__section-header player-queue__autoplay-row">
+        <h3 id={autoplayHeadingId} className="player-queue__heading">
+          <label className="player-queue__autoplay-label" htmlFor={autoplayToggleId}>
+            Autoplay
+          </label>
+        </h3>
+        <PillToggle
+          id={autoplayToggleId}
+          className="player-queue__autoplay-toggle"
+          checked={autoplayEnabled}
+          onChange={(event) => setAutoplayEnabled(event.target.checked)}
+          aria-label="Autoplay similar music when the queue ends"
+        />
+      </div>
+      {entries.length > 0 ? (
+        <QueueList
+          entries={entries}
+          className="player-queue__list--autoplay"
+          onReorder={onReorder}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 export function UpNextQueue({
   className = "",
   showOrigin = false,
@@ -512,17 +521,10 @@ export function UpNextQueue({
   onOriginNavigate?: () => void;
 }) {
   const audio = useAudioQueue();
-  const {
-    activeSource,
-    upcoming,
-    reorderUpcoming,
-    clearUpcoming,
-    autoplayEnabled,
-    setAutoplayEnabled,
-  } = audio;
+  const { activeSource, upcoming, reorderUpcoming, clearUpcoming } = audio;
   const { lounge, role } = useLounge();
   const { addToast } = useToast();
-  const hosted = useAudioConnect().controlledDevice?.hosted !== undefined;
+  const hosted = useHostedQueue();
   const headingId = useId();
   const queued = useMemo(() => upcoming.filter(({ track }) => !isAutoplayEntry(track)), [upcoming]);
   const autoplayed = useMemo(
@@ -587,13 +589,8 @@ export function UpNextQueue({
           <QueueList entries={queued} onReorder={reorderQueued} />
         )}
       </section>
-      {hosted ? null : (
-        <AutoplaySection
-          entries={autoplayed}
-          enabled={autoplayEnabled}
-          onToggle={setAutoplayEnabled}
-          onReorder={reorderAutoplayed}
-        />
+      {GUEST || hosted ? null : (
+        <AutoplayQueue entries={autoplayed} onReorder={reorderAutoplayed} />
       )}
     </div>
   );
@@ -605,7 +602,7 @@ export const PlayerQueuePanel = memo(function PlayerQueuePanel({
   rail: PlayerRailState;
 }) {
   const { currentTrack, activeSource } = useAudioQueue();
-  const tabsId = useId();
+  const panelId = useId();
   const playingFrom = activeSource?.label;
   const [managingFriends, setManagingFriends] = useState(false);
   const friends = useFriends(rail.view === "friends");
@@ -624,22 +621,14 @@ export const PlayerQueuePanel = memo(function PlayerQueuePanel({
       }}
     >
       <div className="player-queue__header">
-        <div className="player-queue__tabs" role="tablist" aria-label="Player panel">
-          {PANEL_VIEWS.map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              role="tab"
-              id={`${tabsId}-${entry.id}`}
-              aria-selected={view === entry.id}
-              aria-controls={`${tabsId}-panel`}
-              className={`player-queue__tab${view === entry.id ? " is-active" : ""}`}
-              onClick={() => rail.setView(entry.id)}
-            >
-              {entry.label}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          variant="heading"
+          label="Player panel"
+          tabs={PANEL_VIEWS}
+          value={view}
+          onChange={rail.setView}
+          panelId={panelId}
+        />
         {view === "friends" && friends.data?.state === "linked" ? (
           <TooltipButton
             label="Add friends"
@@ -658,9 +647,9 @@ export const PlayerQueuePanel = memo(function PlayerQueuePanel({
         </TooltipButton>
       </div>
       <div
-        id={`${tabsId}-panel`}
+        id={panelId}
         role="tabpanel"
-        aria-labelledby={`${tabsId}-${view}`}
+        aria-labelledby={tabId(panelId, view)}
         className="player-queue__view"
       >
         <PlayerRailTabPanel

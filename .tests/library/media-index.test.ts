@@ -465,7 +465,7 @@ function deleteIndexedFile(source: string, filePath: string) {
   }
 }
 
-test("scanMusicRoot indexes tagged media, dated by the original release, and ignores Flow output", async () => {
+test("scanMusicRoot indexes tagged media, dated by the original release, and ignores Flow output and recycle bins", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "aurral-library-scan-"));
   const source = `test-aurral-${process.pid}`;
   let filePath: string | undefined;
@@ -477,6 +477,9 @@ test("scanMusicRoot indexes tagged media, dated by the original release, and ign
     await createAudioFile(root, "_fallback/ignored.flac");
     await createAudioFile(root, "_flows/flow/ignored.flac");
     await createAudioFile(root, ".hidden/ignored.flac");
+    await createAudioFile(root, "#recycle/Artist/Album/deleted.flac");
+    await createAudioFile(root, "@Recycle/Artist/Album/deleted.flac");
+    await createAudioFile(root, "$RECYCLE.BIN/deleted.flac");
 
     const result = await scanMusicRoot({
       rootPath: root,
@@ -2039,10 +2042,10 @@ test("refreshing tags on a partial unmonitored album retags owned files without 
     db
       .prepare<[number], { metadata_json: string | null; owned: number }>(
         `SELECT album.metadata_json,
-                CASE WHEN json_valid(album.metadata_json)
-                  THEN json_extract(album.metadata_json, '$.librarySource') IS NOT NULL
-                    OR COALESCE(json_extract(album.metadata_json, '$.trackListComplete'), 0) = 1
-                  ELSE 0 END AS owned
+                EXISTS (
+                  SELECT 1 FROM library_management
+                  WHERE entity_kind = 'album' AND entity_id = album.id AND monitor_mode IS NOT NULL
+                ) AS owned
          FROM library_albums AS album
          WHERE album.id = ?`,
       )
@@ -2404,12 +2407,24 @@ test("an owned album lets go of a song it does not list once the song's file is 
         title: "Bonus",
         artistName: artist,
       });
-      linkLibraryAlbumTrack({ albumId, trackId: saved.id, trackNumber: 3, keepPosition: true });
+      linkLibraryAlbumTrack({
+        albumId,
+        trackId: saved.id,
+        trackNumber: 3,
+        position: "keep",
+        saved: true,
+      });
       const encore = upsertLibraryTrack({
         identityKey: `recording:${requireFixture(elsewhere.group.recordings.Encore)}`,
         title: "Encore",
       });
-      linkLibraryAlbumTrack({ albumId, trackId: encore.id, trackNumber: 4, keepPosition: true });
+      linkLibraryAlbumTrack({
+        albumId,
+        trackId: encore.id,
+        trackNumber: 4,
+        position: "keep",
+        saved: true,
+      });
       await rm(other);
       await album.file(root, "Sabre Dance (extended)");
       await scanConfiguredLibrary({ musicRoot: root, includeReadOnly: false });
@@ -3560,6 +3575,104 @@ const untagged = (artist: string, album: string, title: string, track: number = 
     discTotal: 1,
   },
   format: { duration: 100 + track },
+});
+
+test("a rescan updates disc and track numbers in place on an album without a release", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "aurral-tag-position-"));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const source = "test-tag-position";
+  const file = path.join(root, "Radio/Show/Episode.flac");
+  const tags = { ARTIST: "Radio", ALBUM: "Show", TITLE: "Episode" };
+  const scan = (force = false) => scanMusicRoot({ rootPath: root, source, force });
+  await makeTrack(file, { ...tags, TRACKNUMBER: 23 });
+  await scan();
+  const before = requireValue(fileRows(source, file));
+  const positions = () =>
+    db
+      .prepare<
+        [number | null],
+        Pick<Rows.LibraryAlbumTracksRow, "track_id" | "disc_number" | "track_number">
+      >("SELECT track_id, disc_number, track_number FROM library_album_tracks WHERE album_id = ?")
+      .all(before.albumId);
+  assert.deepEqual(positions(), [{ track_id: before.trackId, disc_number: 1, track_number: 23 }]);
+  await makeTrack(file, { ...tags, TRACKNUMBER: 2 });
+  await scan();
+  assert.deepEqual(positions(), [{ track_id: before.trackId, disc_number: 1, track_number: 2 }]);
+  await makeTrack(file, { ...tags, TRACKNUMBER: 2, DISCNUMBER: 2 });
+  await scan(true);
+  assert.deepEqual(positions(), [{ track_id: before.trackId, disc_number: 2, track_number: 2 }]);
+});
+
+test("a second copy of a recording cannot renumber the first file on every scan", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "aurral-shared-position-"));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const source = "test-shared-position";
+  const tags = {
+    ARTIST: "Radio",
+    ALBUM: "Replay",
+    TITLE: "Episode",
+    MUSICBRAINZ_TRACKID: uuid("dddddddd", 7623),
+  };
+  const first = await makeTrack(path.join(root, "First.flac"), { ...tags, TRACKNUMBER: 1 });
+  await scanMusicRoot({ rootPath: root, source });
+  const copy = await makeTrack(path.join(root, "Copy.flac"), { ...tags, TRACKNUMBER: 3 });
+  const scanCopy = () => scanMusicRoot({ rootPath: root, source, filePaths: [copy], force: true });
+  await scanCopy();
+  const { albumId } = requireValue(fileRows(source, first));
+  const positions = () =>
+    db
+      .prepare<[number | null], number>(
+        "SELECT track_number FROM library_album_tracks WHERE album_id = ?",
+      )
+      .pluck()
+      .all(albumId);
+  assert.deepEqual(positions(), [1]);
+  await scanCopy();
+  assert.deepEqual(positions(), [1]);
+});
+
+test("a rescan separates an album artist previously filed under the performer's ID", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "aurral-guest-artist-"));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const source = "test-guest-artist";
+  const file = path.join(root, "Anna Nalick/Album/Song.flac");
+  const mbid = "8c47bd34-449b-404e-a261-7be4d7c0e662";
+  const tags = {
+    ARTIST: "John McEuen",
+    ALBUMARTIST: "Anna Nalick",
+    ALBUM: "Album",
+    TITLE: "Song",
+    MUSICBRAINZ_ARTISTID: mbid,
+  };
+  // Seed the pair an older scan stored, then rescan with only the performer's ID.
+  await makeTrack(file, { ...tags, MUSICBRAINZ_ALBUMARTISTID: mbid });
+  await scanMusicRoot({ rootPath: root, source });
+  const performer = () =>
+    db
+      .prepare<[string], string>("SELECT name FROM library_artists WHERE mbid = ?")
+      .pluck()
+      .get(mbid);
+  assert.equal(performer(), tags.ALBUMARTIST);
+  await makeTrack(file, tags);
+  await makeTrack(path.join(root, "Solo.flac"), {
+    ...tags,
+    ALBUMARTIST: tags.ARTIST,
+    ALBUM: "Solo",
+    TITLE: "Solo",
+  });
+  await scanMusicRoot({ rootPath: root, source, force: true });
+  const albumId = requireValue(fileRows(source, file)).albumId;
+  const artist = db
+    .prepare<[number | null], Pick<Rows.LibraryArtistsRow, "mbid" | "name">>(
+      "SELECT artist.mbid, artist.name FROM library_artists artist JOIN library_albums album ON album.artist_id = artist.id WHERE album.id = ?",
+    )
+    .get(albumId);
+  assert.deepEqual(artist, { mbid: null, name: tags.ALBUMARTIST });
+  assert.equal(performer(), tags.ARTIST);
+  assert.deepEqual(
+    artistAlbums(tags.ARTIST).map((row) => row.title),
+    ["Solo"],
+  );
 });
 
 function starFor(userId: number, ...keys: [string, string][]) {

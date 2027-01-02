@@ -28,6 +28,8 @@ on:
       - "backend/services/nzbget*.ts"
       - "backend/services/sabnzbd*.ts"
       - "backend/services/ytdlp*.ts"
+      - "backend/services/youtubeMatches.ts"
+      - "backend/assets/yt-dlp/**"
       - "hub/src/**"
       - ".github/workflows/eden.yml"
   schedule:
@@ -54,7 +56,7 @@ jobs:
 
       - uses: ./.github/actions/install-ffmpeg
 
-      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version-file: .nvmrc
           cache: true

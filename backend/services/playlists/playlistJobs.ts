@@ -124,6 +124,7 @@ function synthesizedMetadataFields(
     releaseYear: media.album_release_date?.slice(0, 4) || null,
     durationMs:
       media.duration_ms ?? (typeof track.durationMs === "number" ? track.durationMs : null),
+    sourceVideoId: stringOrNull(track.sourceVideoId),
   };
 }
 
@@ -142,7 +143,6 @@ function synthesizeLibraryTrackJob(
     albumTrackCount: null,
     albumTrackTitles: [],
     artistAliases,
-    youtubeId: stringOrNull(track.youtubeId),
     playlistId: "library",
     playlistType: "library",
     playlistGeneration: 0,

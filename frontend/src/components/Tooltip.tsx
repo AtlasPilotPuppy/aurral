@@ -1,10 +1,13 @@
 import {
   cloneElement,
+  createContext,
+  useContext,
   isValidElement,
   useCallback,
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type AriaAttributes,
@@ -21,6 +24,10 @@ import {
   isHoverPointer,
   subscribeToTooltipDismiss,
 } from "./tooltip-interaction.ts";
+
+export const TooltipWindow = createContext<Window | null>(
+  typeof window === "undefined" ? null : window,
+);
 
 type TooltipPlacement = "side" | "top";
 type TooltipSource = "focus" | "pointer";
@@ -69,18 +76,20 @@ interface TooltipProps {
 }
 
 function computeSideLeft(
+  viewport: Window,
   rightPosition: number,
   leftPosition: number,
   tooltipWidth: number,
   edge: number,
   maxLeft: number,
 ) {
-  if (rightPosition + tooltipWidth <= window.innerWidth - edge) return rightPosition;
+  if (rightPosition + tooltipWidth <= viewport.innerWidth - edge) return rightPosition;
   if (leftPosition >= edge) return leftPosition;
   return Math.min(Math.max(edge, rightPosition), maxLeft);
 }
 
 function computeTooltipCoords(
+  viewport: Window,
   triggerRect: DOMRect,
   tooltipWidth: number,
   tooltipHeight: number,
@@ -88,7 +97,7 @@ function computeTooltipCoords(
 ) {
   const edge = 8;
   const gap = 8;
-  const maxLeft = Math.max(edge, window.innerWidth - tooltipWidth - edge);
+  const maxLeft = Math.max(edge, viewport.innerWidth - tooltipWidth - edge);
 
   if (placement === "top") {
     const centeredLeft = triggerRect.left + triggerRect.width / 2 - tooltipWidth / 2;
@@ -101,6 +110,7 @@ function computeTooltipCoords(
   }
 
   const left = computeSideLeft(
+    viewport,
     triggerRect.right + gap,
     triggerRect.left - gap - tooltipWidth,
     tooltipWidth,
@@ -109,7 +119,7 @@ function computeTooltipCoords(
   );
   const centerY = triggerRect.top + triggerRect.height / 2;
   const minTop = edge + tooltipHeight / 2;
-  const maxTop = Math.max(minTop, window.innerHeight - edge - tooltipHeight / 2);
+  const maxTop = Math.max(minTop, viewport.innerHeight - edge - tooltipHeight / 2);
   const top = Math.min(Math.max(minTop, centerY), maxTop);
   return { left: `${left}px`, top: `${top}px` };
 }
@@ -133,14 +143,12 @@ export default function Tooltip({
   delay = 0,
   children,
 }: TooltipProps) {
+  const viewport = useContext(TooltipWindow);
   const tooltipId = useId();
   const tooltipRef = useRef<HTMLSpanElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const interactionRef = useRef<ReturnType<typeof createTooltipInteractionState> | null>(null);
   const showTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [tooltipPosition, setTooltipPosition] = useState<{ left: string; top: string } | null>(
-    null,
-  );
   const [isTooltipVisible, setIsTooltipVisible] = useState(false);
 
   const getInteraction = useCallback(() => {
@@ -151,26 +159,26 @@ export default function Tooltip({
   const updateTooltipPosition = useCallback(() => {
     const trigger = triggerRef.current;
     const tooltip = tooltipRef.current;
-    if (!trigger || !tooltip) return;
-    setTooltipPosition(
-      computeTooltipCoords(
-        trigger.getBoundingClientRect(),
-        tooltip.offsetWidth,
-        tooltip.offsetHeight,
-        placement,
-      ),
+    if (!trigger || !tooltip || !viewport) return;
+    const coords = computeTooltipCoords(
+      viewport,
+      trigger.getBoundingClientRect(),
+      tooltip.offsetWidth,
+      tooltip.offsetHeight,
+      placement,
     );
-  }, [placement]);
+    tooltip.style.left = coords.left;
+    tooltip.style.top = coords.top;
+  }, [placement, viewport]);
 
   const showTooltip = useCallback(
     (trigger: HTMLElement, source: TooltipSource) => {
       const interaction = getInteraction();
       triggerRef.current = trigger;
       interaction.enter(source);
-      updateTooltipPosition();
       setIsTooltipVisible(interaction.isVisible());
     },
-    [getInteraction, updateTooltipPosition],
+    [getInteraction],
   );
 
   const cancelPendingShow = useCallback(() => {
@@ -213,26 +221,34 @@ export default function Tooltip({
 
   useEffect(() => subscribeToTooltipDismiss(dismissForModal), []);
 
+  const shown =
+    isTooltipVisible &&
+    isValidElement<TriggerProps>(children) &&
+    !isMenuTriggerExpanded(children.props);
+
+  useLayoutEffect(() => {
+    if (shown) updateTooltipPosition();
+  }, [shown, updateTooltipPosition]);
+
   useEffect(() => {
-    if (!isTooltipVisible) return undefined;
+    if (!isTooltipVisible || !viewport) return undefined;
 
     const handleViewportChange = () => updateTooltipPosition();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") dismissTooltip();
     };
-    window.addEventListener("resize", handleViewportChange);
-    window.addEventListener("scroll", handleViewportChange, true);
-    window.addEventListener("keydown", handleKeyDown);
+    viewport.addEventListener("resize", handleViewportChange);
+    viewport.addEventListener("scroll", handleViewportChange, true);
+    viewport.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener("resize", handleViewportChange);
-      window.removeEventListener("scroll", handleViewportChange, true);
-      window.removeEventListener("keydown", handleKeyDown);
+      viewport.removeEventListener("resize", handleViewportChange);
+      viewport.removeEventListener("scroll", handleViewportChange, true);
+      viewport.removeEventListener("keydown", handleKeyDown);
     };
-  }, [dismissTooltip, isTooltipVisible, updateTooltipPosition]);
+  }, [dismissTooltip, isTooltipVisible, updateTooltipPosition, viewport]);
 
   if (!isValidElement<TriggerProps>(children) || content == null || content === "") return children;
 
-  const shown = isTooltipVisible && !isMenuTriggerExpanded(children.props);
   const needsLabel = needsTooltipLabel(children);
   const tooltipProvidesLabel = needsLabel || children.props["aria-label"] === String(content);
   return (
@@ -273,23 +289,18 @@ export default function Tooltip({
           hideTooltip("pointer");
         }}
       />
-      {typeof document !== "undefined"
+      {shown && viewport
         ? createPortal(
             <span
               ref={tooltipRef}
               id={tooltipId}
               className="aurral-tooltip"
               role="tooltip"
-              aria-hidden={!shown}
-              style={{
-                ...tooltipPosition,
-                opacity: shown ? 1 : 0,
-                visibility: shown ? "visible" : "hidden",
-              }}
+              style={{ opacity: 1, visibility: "visible" }}
             >
               {content}
             </span>,
-            document.body,
+            viewport.document.body,
           )
         : null}
     </>

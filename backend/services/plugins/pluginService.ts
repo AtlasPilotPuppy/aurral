@@ -35,6 +35,7 @@ import {
   type ResolvedPluginDestination,
 } from "./pluginPages.ts";
 import {
+  ALBUM_PRIORITY,
   EXCLUSIVE_ALBUMS,
   activePlugin,
   activePlugins,
@@ -71,7 +72,6 @@ const TEST_TIMEOUT_MS = 30_000;
 const SUGGEST_TIMEOUT_MS = 10_000;
 const MAX_SUGGESTIONS = 10;
 const MAX_TEXT_SETTING = 2000;
-export { DEFAULT_PLUGIN_PRIORITY };
 
 const message = v.optional(v.pipe(v.string(), v.maxLength(500)));
 export const messageResult = v.nullish(v.looseObject({ message }));
@@ -126,18 +126,31 @@ function summarizeUninstalledPluginFolder(
 }
 
 function pluginSettings(manifest: PluginManifest): PluginManifest["settings"] {
-  if (!manifest.downloadSource?.keeps) return manifest.settings;
-  return [
-    ...manifest.settings,
-    {
+  const { albums, tracks, keeps } = manifest.downloadSource ?? {};
+  const added: PluginManifest["settings"] = [];
+  if (albums && tracks) {
+    added.push({
+      key: ALBUM_PRIORITY,
+      label: "Album priority",
+      type: "number",
+      required: false,
+      suggest: false,
+      min: 1,
+      max: 1000,
+      help: "Empty uses the plugin's priority for albums too. Lower numbers go first.",
+    });
+  }
+  if (keeps) {
+    added.push({
       key: EXCLUSIVE_ALBUMS,
       label: `Use ${manifest.name} exclusively for albums`,
       type: "boolean",
       required: false,
       suggest: false,
       help: "Aurral won’t try other sources for missing or incomplete albums. Single tracks, playlists and Flows still use your other sources.",
-    },
-  ];
+    });
+  }
+  return [...manifest.settings, ...added];
 }
 
 function summarizePluginFolder(
@@ -401,7 +414,7 @@ async function buildActionTargetContext(
   }
 }
 
-export type RunPluginActionResponse =
+type RunPluginActionResponse =
   | { message: string; refresh?: PluginRefreshTarget }
   | { message: string; open: string; refresh?: PluginRefreshTarget }
   | {

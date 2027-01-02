@@ -17,12 +17,12 @@ const [
   cancellationService,
   { processSourcePipelinePayload },
   { usenetSource },
-  { deemixSource },
   { processPipelinePayload },
   { sabnzbdClient },
-  { deemixClient },
   { slskdClient },
   { prowlarrClient },
+  { downloadPipelineQueue },
+  { withPlaylistMutationLock },
 ] = await setupIsolatedBackend(
   "provider-enqueue-cancellation",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -31,12 +31,12 @@ const [
   () => import("../../backend/services/downloadJobs/downloadCancellationService.ts"),
   () => import("../../backend/services/download/sourcePipeline.ts"),
   () => import("../../backend/services/usenetSource.ts"),
-  () => import("../../backend/services/deemixSource.ts"),
   () => import("../../backend/services/downloadPipeline.ts"),
   () => import("../../backend/services/sabnzbdClient.ts"),
-  () => import("../../backend/services/deemixClient.ts"),
   () => import("../../backend/services/slskdClient.ts"),
   () => import("../../backend/services/prowlarrClient.ts"),
+  () => import("../../backend/services/jobs/queues.ts"),
+  () => import("../../backend/services/downloadJobs/downloadLocks.ts"),
 );
 
 beforeEach(() => resetDatabase(db));
@@ -185,58 +185,6 @@ test("SABnzbd cancellation waits for an in-flight append and lets go when the pr
   }
 });
 
-test("deemix cancellation waits for an in-flight enqueue and lets go when the provider refuses", async () => {
-  const playlistId = "deemix-enqueue-race";
-  const { job, payload } = createJob(playlistId, "Deemix Song");
-  const gate = createGate();
-  const originalSettings = dbOps.getSettings();
-  let removalAttempts = 0;
-
-  dbOps.updateSettings({
-    integrations: { deemix: { enabled: true, url: "http://deemix.test", bitrate: 1 } },
-  });
-  vi.spyOn(deemixClient, "isConfigured").mockImplementation(() => true);
-  vi.spyOn(deemixClient, "addToQueue").mockImplementation(async () => {
-    await gate.wait();
-    return "deemix-race-item";
-  });
-  const queue: Awaited<ReturnType<typeof deemixClient.getQueue>> = {
-    "deemix-race-item": { status: "downloading" },
-  };
-  vi.spyOn(deemixClient, "getQueue").mockImplementation(async () => queue);
-  vi.spyOn(deemixClient, "removeFromQueue").mockImplementation(async (uuid) => {
-    removalAttempts += 1;
-    throw new Error(`deemix cleanup unavailable for ${uuid}`);
-  });
-  const pipelinePayload = {
-    ...payload,
-    phase: "download" as const,
-    source: "deemix" as const,
-    candidates: [
-      {
-        raw: {
-          id: "deemix-race-track",
-          url: "https://deemix.test/track/race",
-          title: "Deemix Song",
-          artist: "Race Artist",
-        },
-      },
-    ],
-  };
-
-  try {
-    await assertCancellationWaitsForAdmission({
-      gate,
-      job,
-      runPipeline: () => processSourcePipelinePayload(pipelinePayload, deemixSource, failTheSource),
-    });
-    assert.equal(removalAttempts, 1);
-  } finally {
-    dbOps.updateSettings(originalSettings);
-    downloadTracker.removeJob(job.id);
-  }
-});
-
 test("slskd cancellation waits for an in-flight enqueue and lets go when the provider refuses", async () => {
   const playlistId = "slskd-enqueue-race";
   const { job, payload } = createJob(playlistId, "slskd Song");
@@ -288,4 +236,29 @@ test("slskd cancellation waits for an in-flight enqueue and lets go when the pro
     dbOps.updateSettings(originalSettings);
     downloadTracker.removeJob(job.id);
   }
+});
+
+test("a cancellation removes a transfer from the peer its job learned while the cancellation waited", async () => {
+  const { job, payload } = createJob("learned-peer", "Learned Peer");
+  vi.spyOn(slskdClient, "isConfigured").mockImplementation(() => true);
+  const removed = vi.spyOn(slskdClient, "deleteTransfer").mockImplementation(async () => true);
+  downloadPipelineQueue.enqueue({
+    ...payload,
+    phase: "poll",
+    source: "slskd",
+    legacyTransfer: { id: "learned-transfer" },
+  });
+
+  const gate = createGate();
+  const holding = withPlaylistMutationLock("learned-peer", () => gate.wait());
+  await gate.started;
+  const cancelling = cancellationService.cancelDownloadWorkForJobs([job]);
+  db.prepare("UPDATE download_jobs SET remote_username = 'peer' WHERE id = ?").run(job.id);
+  gate.release();
+  await Promise.all([holding, cancelling]);
+
+  assert.deepEqual(
+    removed.mock.calls.map(([username, id]) => [username, id]),
+    [["peer", "learned-transfer"]],
+  );
 });

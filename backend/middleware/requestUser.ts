@@ -14,6 +14,7 @@ export interface RequestSession {
   user: RequestUser;
   expiresAt: number;
   reauthenticatedAt: number;
+  welcomePending: boolean;
 }
 
 export interface PluginRequestAuth {

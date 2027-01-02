@@ -77,11 +77,11 @@ export function pairRecordingsWithVideos(songs: TrackSearchResult[]) {
   return songs.flatMap((song) => {
     if (used.has(song)) return [];
     const video = pinned.get(song);
-    if (!video?.youtubeId) return [song];
+    if (!video?.sourceVideoId) return [song];
     return [
       {
         ...song,
-        youtubeId: video.youtubeId,
+        sourceVideoId: video.sourceVideoId,
         durationMs: song.durationMs ?? video.durationMs,
       },
     ];

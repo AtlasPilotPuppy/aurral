@@ -891,6 +891,34 @@ test("editions include pseudo-releases separately from official pressings withou
   assert.equal(editionOf(editions, enPseudo)?.id, "en-pseudo");
 });
 
+test("a release answers to its original names, so files in either language match", () => {
+  const manifest = toReleaseManifest(
+    {
+      id: GROUP,
+      title: "First Love",
+      nativeTitle: "初恋",
+      artists: [{ id: "band", name: "Hikaru Utada", aliases: ["宇多田ヒカル"] }],
+    },
+    {
+      id: "japanese-cd",
+      title: "First Love",
+      nativeTitle: "初恋",
+      tracks: [
+        { ...track("The Way", "way", 1, 210000), nativeTitle: "道" },
+        track("Automatic", "automatic", 2, 210000),
+      ],
+    },
+  );
+  assert.deepEqual(manifest?.albumAliases, ["初恋"]);
+  assert.deepEqual(
+    manifest?.tracks.map((entry) => [entry.title, entry.titleAliases, entry.artistAliases]),
+    [
+      ["The Way", ["道"], ["宇多田ヒカル"]],
+      ["Automatic", undefined, ["宇多田ヒカル"]],
+    ],
+  );
+});
+
 test("unavailable metadata leaves the request unresolved instead of guessing a tracklist from the jobs", async (t) => {
   await stubMetadata(t, []);
   assert.equal(
@@ -1622,7 +1650,7 @@ describe("while MusicBrainz is busy", () => {
   const named = { title: "Indrayani Kathi", length: 394000 };
 
   test("the recording is asked for again, and its name is saved", async (t) => {
-    const { asked } = await searchSolo(t, solo("34", "retried"), "retried", named, 4);
+    const { asked } = await searchSolo(t, solo("34", "retried"), "retried", named, 2);
 
     assert.deepEqual(asked?.titleAliases, ["Indrayani Kathi"]);
     const saved = await dbOps.getMetadataResponseAsync("recording-name:retried");
@@ -1657,4 +1685,29 @@ describe("while MusicBrainz is busy", () => {
     assert.equal(next && Reflect.get(next, "recordingWaits"), 1);
     assert.equal(next && Reflect.get(next, "heldForName"), true);
   });
+});
+
+test("jobs named only by punctuation find their own track (#2635)", () => {
+  const manifest = {
+    tracks: ["/", "\\", "Song"].map((title, index) => ({
+      title,
+      trackNumber: index + 1,
+      discNumber: 1,
+      recordingMbid: null,
+      recordingMbidAliases: [],
+    })),
+  };
+  const { wanted, offManifest } = mapRequest(manifest, [
+    { id: "backslash", trackName: "\\", trackNumber: 2 },
+    { id: "slash", trackName: "/" },
+    { id: "elsewhere", trackName: "?", trackNumber: 3 },
+  ]);
+  assert.deepEqual(
+    [...wanted],
+    [
+      [0, "slash"],
+      [1, "backslash"],
+    ],
+  );
+  assert.deepEqual(offManifest, ["elsewhere"]);
 });

@@ -24,7 +24,26 @@ import { lenient } from "./storedSchemas.ts";
 
 export type { StoredIntegrations } from "./integrationSettings.ts";
 
-export type SettingsPlaylistWorker = ReturnType<typeof normalizePlaylistWorkerSettings>;
+type SettingsPlaylistWorker = ReturnType<typeof normalizePlaylistWorkerSettings>;
+
+export const playlistIds = v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(5000));
+export const playlistFolders = v.pipe(
+  v.array(
+    v.object({
+      name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+      collapsed: v.boolean(),
+      ids: playlistIds,
+    }),
+  ),
+  v.maxLength(200),
+  v.check(
+    (folders) =>
+      new Set(folders.map((folder) => folder.name.toLowerCase())).size === folders.length,
+    "Choose unique folder names",
+  ),
+  v.check((folders) => folders.reduce((count, folder) => count + folder.ids.length, 0) <= 5000),
+);
+type PlaylistFolders = v.InferOutput<typeof playlistFolders>;
 
 const flag = lenient(v.boolean());
 
@@ -36,7 +55,7 @@ const securitySchema = v.looseObject({
 
 type StoredSecurity = v.InferOutput<typeof securitySchema>;
 
-export interface StoredPlaylistWorker {
+interface StoredPlaylistWorker {
   concurrency?: unknown;
   retryPausedPlaylistIds?: unknown;
   paused?: unknown;
@@ -68,7 +87,7 @@ export interface AppSettings {
   onboardingComplete: boolean;
 }
 
-export interface SettingsUpdate {
+interface SettingsUpdate {
   integrations?: StoredIntegrations;
   dateTimeFormat?: string | null;
   qualityProfile?: unknown;
@@ -81,7 +100,7 @@ export interface SettingsUpdate {
   onboardingComplete?: boolean;
 }
 
-export interface SettingsOps {
+interface SettingsOps {
   invalidateSettingsCache: () => void;
   getJSONSetting: <Schema extends v.GenericSchema>(
     key: string,
@@ -91,6 +110,8 @@ export interface SettingsOps {
   getUserDiscoverLayout: (userId: number) => unknown;
   setUserDiscoverLayout: (userId: number, layout: unknown) => void;
   getUserTheme: (userId: number) => unknown;
+  getUserPlaylistFolders: (userId: number) => PlaylistFolders;
+  setUserPlaylistFolders: (userId: number, folders: PlaylistFolders) => void;
   getUserPlaylistOrder: (userId: number) => string[];
   setUserPlaylistOrder: (userId: number, ids: string[]) => void;
   setUserTheme: (userId: number, theme: unknown) => void;
@@ -193,6 +214,14 @@ export const settingsOps: SettingsOps = {
 
   setUserTheme(userId, theme) {
     settingsOps.setJSONSetting(`user:${parseInt(String(userId), 10)}:theme`, theme);
+  },
+
+  getUserPlaylistFolders(userId) {
+    return getJSONSetting(`user:${userId}:playlistFolders`, playlistFolders) ?? [];
+  },
+
+  setUserPlaylistFolders(userId, folders) {
+    setJSONSetting(`user:${userId}:playlistFolders`, folders);
   },
 
   getUserPlaylistOrder(userId) {

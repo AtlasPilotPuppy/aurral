@@ -1,4 +1,5 @@
 import { TrackDownloadStatus } from "../components/TrackDownloadStatus";
+import { GUEST } from "../utils/server.ts";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { parseResponse, type InferResponseType } from "hono/client";
@@ -16,7 +17,6 @@ import { useTrackPlayback } from "../hooks/useTrackPlayback";
 import { playlistQueue } from "../utils/trackAvailability";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { PlaylistSyncAction } from "./PlaylistSync";
-import { resolveAlbumPath, resolveArtistPath } from "../navigation/resolveLinks.ts";
 import { queryClient } from "../queryClient.ts";
 import { trendingChartsQueryOptions } from "../queryOptions.ts";
 import { discoveryClient } from "../utils/api/clients/discovery.ts";
@@ -24,10 +24,14 @@ import { normalizePlaylistQueueTrack } from "../utils/audioQueue.ts";
 import { browsePlaylistPath } from "../navigation/playlistPaths.ts";
 import type { TrackPlayback } from "../components/playbackAction";
 import { CollectionPlayButtons } from "../components/CollectionHeader";
-import { mapPreviewTracks } from "./deezerPreviewTracks.ts";
+import {
+  getPreviewAlbumLink,
+  getPreviewArtistLink,
+  mapPreviewTracks,
+} from "./deezerPreviewTracks.ts";
 import { getApiErrorMessage } from "../utils/api/errors.ts";
 import { TrendingArtistsRail } from "./TrendingArtistsRail";
-import { TrackList, type TrackListRow } from "../components/TrackList";
+import { TrackList } from "../components/TrackList";
 import { useSongMenu, useSongSelectionMenu } from "../components/TrackActions";
 import { useTrackFavorites } from "../hooks/useTrackFavorites";
 import { MusicItemMenu } from "../components/MusicItemMenu";
@@ -185,7 +189,6 @@ function TrendingSpotlightSection({
   leadArtwork,
   playback,
   spotlight,
-  favorite,
   menu,
 }: {
   lead: Songs["items"][number];
@@ -193,16 +196,16 @@ function TrendingSpotlightSection({
   leadArtwork: string | null | undefined;
   playback: TrackPlayback;
   spotlight: Spotlight | null;
-  favorite: TrackListRow["favorite"];
   menu: ReturnType<ReturnType<typeof useSongMenu>>;
 }) {
-  const leadAlbumPath = resolveAlbumPath({
-    artistName: lead.artistName,
-    albumName: lead.albumName,
-    deezerAlbumId: lead.deezerAlbumId,
-    trackName: lead.trackName,
-  });
-  const leadArtistPath = resolveArtistPath({ name: lead.artistName });
+  const target = {
+    title: leadTrack.trackName,
+    libraryTrackId: leadTrack.libraryTrackId,
+    favoriteSong: menu.favoriteSong,
+  };
+  const favoriteFor = useTrackFavorites([target]);
+  const leadAlbum = getPreviewAlbumLink(leadTrack);
+  const leadArtist = getPreviewArtistLink(leadTrack);
   const showAlbum = Boolean(lead.albumName && lead.albumName !== lead.trackName);
 
   return (
@@ -222,19 +225,11 @@ function TrendingSpotlightSection({
         <h2 className="trending-spotlight__title">{lead.trackName}</h2>
         <p className="trending-spotlight__by">
           No. 1 ·{" "}
-          {leadArtistPath ? (
-            <RouteLink to={leadArtistPath}>{lead.artistName}</RouteLink>
-          ) : (
-            lead.artistName
-          )}
+          {leadArtist ? <RouteLink {...leadArtist}>{lead.artistName}</RouteLink> : lead.artistName}
           {showAlbum ? (
             <>
               {" · "}
-              {leadAlbumPath ? (
-                <RouteLink to={leadAlbumPath}>{lead.albumName}</RouteLink>
-              ) : (
-                lead.albumName
-              )}
+              {leadAlbum ? <RouteLink {...leadAlbum}>{lead.albumName}</RouteLink> : lead.albumName}
             </>
           ) : null}
           <TrackDownloadStatus status={menu.downloadStatus} />
@@ -247,7 +242,7 @@ function TrendingSpotlightSection({
             onPlay={playback.onPlay ?? undefined}
             disabled={!playback.onPlay}
           />
-          <MusicItemMenu label={lead.trackName} favorite={favorite} {...menu.menu} />
+          <MusicItemMenu label={lead.trackName} favorite={favoriteFor(target)} {...menu.menu} />
         </div>
       </div>
       {spotlight ? (
@@ -268,13 +263,11 @@ function TrendingTopSongsSection({
   songs,
   tracks,
   playback,
-  favoriteFor,
   menuFor,
 }: {
   songs: Songs;
   tracks: PreviewTracks;
   playback: ReturnType<typeof useTrackPlayback>["playback"];
-  favoriteFor: ReturnType<typeof useTrackFavorites>;
   menuFor: ReturnType<typeof useSongMenu>;
 }) {
   const [showAllSongs, setShowAllSongs] = useState(false);
@@ -339,10 +332,7 @@ function TrendingTopSongsSection({
             time: formatDuration(track.durationMs),
             ...playback(queueTrack),
             trailing: <Movement value={song.movement} />,
-            favorite: favoriteFor({
-              libraryTrackId: track.libraryTrackId,
-              title: track.trackName,
-            }),
+            libraryTrackId: track.libraryTrackId,
             ...menuFor(track, queueTrack),
           }))}
           selectionMenu={selectSongs(
@@ -465,7 +455,6 @@ function TrendingChartsBody({
   playback: ReturnType<typeof useTrackPlayback>["playback"];
   onRetry: () => void;
 }) {
-  const favoriteFor = useTrackFavorites(tracks);
   const menuFor = useSongMenu();
   if (isPending) return <TrendingSkeleton />;
   if (error || !data || !hasAnyTrendingCharts(data)) {
@@ -484,10 +473,6 @@ function TrendingChartsBody({
           leadArtwork={leadArtwork}
           playback={playback(leadSong)}
           spotlight={songs.spotlight}
-          favorite={favoriteFor({
-            libraryTrackId: leadTrack.libraryTrackId,
-            title: leadTrack.trackName,
-          })}
           menu={menuFor(leadTrack, leadSong)}
         />
       ) : null}
@@ -496,7 +481,6 @@ function TrendingChartsBody({
           songs={songs}
           tracks={tracks}
           playback={playback}
-          favoriteFor={favoriteFor}
           menuFor={menuFor}
         />
       ) : null}
@@ -562,7 +546,7 @@ export default function TrendingPage() {
       <TrendingHeader
         data={data}
         pendingRegion={regionMutation.isPending ? regionMutation.variables : undefined}
-        onSelectRegion={user?.role === "admin" ? regionMutation.mutate : undefined}
+        onSelectRegion={GUEST || user?.role === "admin" ? regionMutation.mutate : undefined}
       />
       <TrendingChartsBody
         data={data}

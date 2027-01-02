@@ -25,6 +25,7 @@ import { queryClient, queryKeys } from "../../../queryClient.ts";
 import { pluginImportListsQueryOptions } from "../../../queryOptions.ts";
 import { apiFetchWithin, type ApiError } from "../../../utils/api/core.ts";
 import { getApiErrorBody, getApiErrorMessage } from "../../../utils/api/errors.ts";
+import { minSyncIntervalHours } from "../../../../../lib/importProviders.ts";
 import { isRecord } from "../../../../../lib/isRecord.ts";
 import { reserveUniqueName, normalizeNameKey } from "../../../utils/staticPlaylists.ts";
 import { continueOnServer, HOSTED } from "../../../utils/server.ts";
@@ -104,11 +105,13 @@ function postImport(
   );
 }
 
-type SpotifyTokens = {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: string | number | null | undefined;
-};
+type SpotifyTokens =
+  | { code: string }
+  | {
+      accessToken: string;
+      refreshToken: string;
+      expiresIn: string | number | null | undefined;
+    };
 
 const SYNC_INTERVAL_OPTIONS = [
   { value: 0, label: "None" },
@@ -217,6 +220,8 @@ function ImportTracks({
 
 function tokensFromHandoffPayload(payload: unknown): SpotifyTokens | null {
   const fields = isRecord(payload) ? payload : {};
+  const code = String(fields.code || "").trim();
+  if (code) return { code };
   const accessToken = String(fields.access_token || "").trim();
   const refreshToken = String(fields.refresh_token || "").trim();
   if (!accessToken || !refreshToken) return null;
@@ -230,7 +235,7 @@ function tokensFromHandoffPayload(payload: unknown): SpotifyTokens | null {
 
 function getOAuthCallbackUrl() {
   const base = normalizeBasePathWithTrailingSlash(getAppBasePath());
-  return `${window.location.origin}${base}oauth.html`;
+  return `${window.location.origin}${base}callback/spotify`;
 }
 
 function openSpotifyOAuthPopup(oauthUrl: string) {
@@ -280,12 +285,13 @@ function openSpotifyOAuthPopup(oauthUrl: string) {
       onComplete?.();
       const params = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
       const tokens = tokensFromHandoffPayload({
+        code: params.get("code"),
         access_token: params.get("access_token"),
         refresh_token: params.get("refresh_token"),
         expires_in: params.get("expires_in"),
       });
       if (!tokens) {
-        fail("Spotify sign-in returned no tokens");
+        fail("Spotify sign-in was not completed");
         return;
       }
       finish(tokens);
@@ -690,16 +696,20 @@ function ImportSyncRows({
   importing,
   onChangeSyncInterval,
   onChangeKeepRemoved,
-}: Omit<ImportOptions, "downloadMissing" | "onChangeDownloadMissing"> & { importing: boolean }) {
+  minSyncInterval,
+}: Omit<ImportOptions, "downloadMissing" | "onChangeDownloadMissing"> & {
+  importing: boolean;
+  minSyncInterval: number;
+}) {
   return (
     <>
       <SettingsRow label="Sync" htmlFor="playlist-import-interval">
         <Select
           id="playlist-import-interval"
-          value={syncIntervalHours}
+          value={syncIntervalHours && Math.max(syncIntervalHours, minSyncInterval)}
           onChange={onChangeSyncInterval}
           disabled={importing}
-          options={SYNC_INTERVAL_OPTIONS}
+          options={SYNC_INTERVAL_OPTIONS.filter(({ value }) => !value || value >= minSyncInterval)}
         />
       </SettingsRow>
       {syncIntervalHours > 0 ? (
@@ -773,11 +783,14 @@ function SelectedExternalImportView({
   previewLoading: boolean;
   onChangeName: (value: string) => void;
 }) {
+  const minSyncInterval = minSyncIntervalHours(source === "spotify" ? "spotify-playlist" : source);
   return (
     <>
       <SettingsGroup>
         <ImportNameRow value={playlistName} disabled={importing} onChange={onChangeName} />
-        {allowSync ? <ImportSyncRows {...options} importing={importing} /> : null}
+        {allowSync ? (
+          <ImportSyncRows {...options} importing={importing} minSyncInterval={minSyncInterval} />
+        ) : null}
         {source === "spotify" ? (
           <SpotifyDownloadRow
             downloadMissing={options.downloadMissing}
@@ -821,7 +834,11 @@ function SpotifyListSettings({
 }) {
   return (
     <>
-      <ImportSyncRows {...options} importing={importing} />
+      <ImportSyncRows
+        {...options}
+        importing={importing}
+        minSyncInterval={minSyncIntervalHours("spotify-playlist")}
+      />
       <SpotifyDownloadRow
         downloadMissing={options.downloadMissing}
         syncing={options.syncIntervalHours > 0}

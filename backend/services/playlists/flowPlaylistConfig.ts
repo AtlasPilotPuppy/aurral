@@ -1,3 +1,4 @@
+import { isOwnOrShared } from "../../../lib/playlistOwnership.ts";
 import { organizeTracks } from "./smartOrganize.ts";
 import * as v from "valibot";
 import { smartRecipeSchema } from "../../../lib/smartPlaylist.ts";
@@ -9,6 +10,7 @@ import {
   isImportProvider,
   playlistSourceKey,
   type NativeImportProvider,
+  minSyncIntervalHours,
 } from "../../../lib/importProviders.ts";
 import { isRecord } from "../../../lib/isRecord.ts";
 import { UUID_REGEX } from "../../../lib/uuid.ts";
@@ -26,6 +28,7 @@ import {
 } from "../../../lib/flows.ts";
 import {
   buildCoreTrackIdentity,
+  buildPlaylistTrackIdentity,
   dedupePlaylistTracks,
   filterMissingPlaylistTracks,
   tracksShareMembership,
@@ -51,7 +54,7 @@ type SharedEntity = OwnedEntity & { memberUserIds?: readonly number[] };
 
 type FlowMixInput = Partial<Record<FlowSource, unknown>>;
 
-export interface StoredFlow {
+interface StoredFlow {
   id?: string;
   name?: unknown;
   ownerUserId?: unknown;
@@ -113,9 +116,10 @@ interface StoredImportSource {
   lastSyncFailedAt?: unknown;
   lastSyncError?: unknown;
   lastSyncTrackCount?: unknown;
+  sourceVersion?: unknown;
 }
 
-export interface StoredStaticPlaylist {
+interface StoredStaticPlaylist {
   id?: string;
   name?: unknown;
   ownerUserId?: unknown;
@@ -337,12 +341,15 @@ export function normalizeImportSource(value: StoredImportSource | null | undefin
     ...(typeof value.syncDescription === "boolean" && { syncDescription: value.syncDescription }),
     artworkUrl: normalizeArtworkUrl(value.artworkUrl, provider, externalId),
     syncEnabled: hasSync,
-    syncIntervalHours: hasSync ? Math.min(Math.max(Math.round(syncIntervalHours), 1), 168) : 0,
+    syncIntervalHours: hasSync
+      ? Math.min(Math.max(Math.round(syncIntervalHours), minSyncIntervalHours(provider)), 168)
+      : 0,
     keepRemovedTracks: value.keepRemovedTracks !== false,
     lastSyncAt: positiveTimestampOrNull(value.lastSyncAt),
     lastSyncFailedAt: positiveTimestampOrNull(value.lastSyncFailedAt),
     lastSyncError: trimmedOrNull(value.lastSyncError),
     lastSyncTrackCount: finiteNumberOrNull(value.lastSyncTrackCount),
+    sourceVersion: trimmedOrNull(value.sourceVersion),
   };
 }
 
@@ -519,7 +526,8 @@ const insertTracksBatchStmt = db.prepare<[string, string]>(`
     membership_id, playlist_id, position, library_track_id, library_album_id,
     canonical_job_id, artist_name, track_name, album_name, artist_mbid, album_mbid,
     track_mbid, release_mbid, release_year, duration_ms, track_number, disc_number,
-    artist_aliases_json, reason, added_by_user_id, smart_pending, added_at, youtube_id
+    artist_aliases_json, reason, added_by_user_id, smart_pending, added_at,
+    source_video_id
   )
   SELECT
     json_extract(value, '$.membershipId'),
@@ -544,7 +552,7 @@ const insertTracksBatchStmt = db.prepare<[string, string]>(`
     json_extract(value, '$.addedByUserId'),
     json_extract(value, '$.smartPending'),
     json_extract(value, '$.addedAt'),
-    json_extract(value, '$.youtubeId')
+    json_extract(value, '$.sourceVideoId')
   FROM json_each(?)
 `);
 const deletePlaylistStmt = db.prepare<[string]>("DELETE FROM playlists WHERE id = ?");
@@ -575,6 +583,11 @@ const libraryMediaByJobsStmt = db.prepare<
 const linkLibraryTrackForJobStmt = db.prepare<[number, number | null, string]>(`
   UPDATE playlist_tracks
   SET library_track_id = ?, library_album_id = coalesce(?, library_album_id)
+  WHERE canonical_job_id = ?
+`);
+const replaceLibraryTrackForJobStmt = db.prepare<[number, number | null, string]>(`
+  UPDATE playlist_tracks
+  SET library_track_id = ?, library_album_id = ?
   WHERE canonical_job_id = ?
 `);
 const reconcileUnlinkedLibraryTracksStmt = db.prepare(`
@@ -678,14 +691,6 @@ function rowOptionalTrackFields(row: PlaylistTracksRow) {
     ...(row.release_mbid && UUID_REGEX.test(row.release_mbid) && { releaseMbid: row.release_mbid }),
     ...(row.track_number != null && row.track_number > 0 && { trackNumber: row.track_number }),
     ...(row.disc_number != null && row.disc_number > 0 && { discNumber: row.disc_number }),
-    ...(row.youtube_id && { youtubeId: row.youtube_id }),
-    ...rowLinkFields(row),
-  };
-}
-
-// Where the track sits in the Library and who added it.
-function rowLinkFields(row: PlaylistTracksRow) {
-  return {
     ...(row.canonical_job_id && { canonicalJobId: row.canonical_job_id }),
     ...(row.library_track_id != null && { libraryTrackId: row.library_track_id }),
     ...(row.library_album_id != null && { libraryAlbumId: row.library_album_id }),
@@ -711,6 +716,7 @@ function rowToTrack(row: PlaylistTracksRow): PlaylistTrack & { membershipId: str
     artistAliases,
     reason: row.reason,
     membershipId: row.membership_id || randomUUID(),
+    ...(row.source_video_id && { sourceVideoId: row.source_video_id }),
     ...rowOptionalTrackFields(row),
   };
 }
@@ -904,7 +910,7 @@ function writeStaticPlaylistRow(playlist: StaticPlaylist, position: number, wasE
         reason: track.reason,
         addedByUserId: track.addedByUserId ?? null,
         addedAt: track.addedAt ?? null,
-        youtubeId: track.youtubeId ?? null,
+        sourceVideoId: track.sourceVideoId ?? null,
       };
     });
     insertTracksBatchStmt.run(playlist.id, JSON.stringify(batch));
@@ -1051,11 +1057,17 @@ function mergeStaticPlaylistTracks(
   actorUserId: number | null | undefined,
 ) {
   const now = Date.now();
+  // Both exact and core matches share this prefix, even when a tag contains the separator.
+  const artistAndTitle = (track: PlaylistTrack) =>
+    buildPlaylistTrackIdentity(track).split("\u0001", 2).join("\u0001");
+  const candidates = Map.groupBy(current.tracks, artistAndTitle);
   return dedupePlaylistTracks(incomingTracks).map((track) => {
-    const previous = current.tracks.find(
-      (entry) =>
-        entry.canonicalJobId === track.canonicalJobId && tracksShareMembership(entry, track),
-    );
+    const previous = candidates
+      .get(artistAndTitle(track))
+      ?.find(
+        (entry) =>
+          entry.canonicalJobId === track.canonicalJobId && tracksShareMembership(entry, track),
+      );
     return stampAddedAt(
       previous,
       {
@@ -1100,6 +1112,24 @@ export const flowPlaylistConfig = {
     if (result.changes > 0) {
       bumpRevisionStmt.run();
       invalidateFlowPlaylistConfigCache();
+    }
+    return result.changes;
+  },
+
+  replaceLibraryTrackForJob(
+    canonicalJobId: string | null | undefined,
+    libraryTrackId: number | null | undefined,
+    libraryAlbumId: number | null | undefined = null,
+    { invalidateCache = true }: { invalidateCache?: boolean } = {},
+  ) {
+    const jobId = String(canonicalJobId || "").trim();
+    if (!jobId || !libraryTrackId || !hasLibraryTrackStmt.get(libraryTrackId)) return 0;
+    const validAlbumId =
+      libraryAlbumId && hasLibraryAlbumStmt.get(libraryAlbumId) ? libraryAlbumId : null;
+    const result = replaceLibraryTrackForJobStmt.run(libraryTrackId, validAlbumId, jobId);
+    if (result.changes > 0) {
+      bumpRevisionStmt.run();
+      if (invalidateCache) invalidateFlowPlaylistConfigCache();
     }
     return result.changes;
   },
@@ -1197,6 +1227,10 @@ export const flowPlaylistConfig = {
 
   getFlowsForUser(user: AccessUser) {
     return this.getFlows().filter((flow) => this.canUserAccessFlow(user, flow));
+  },
+
+  getListedFlows(user: AccessUser) {
+    return this.getFlowsForUser(user).filter((flow) => isOwnOrShared(user?.id, flow.ownerUserId));
   },
 
   getFlowsOwnedByUser(userId: number | null) {
@@ -1428,6 +1462,12 @@ export const flowPlaylistConfig = {
   getStaticPlaylistsForUser(user: AccessUser) {
     return this.getStaticPlaylists().filter((playlist) =>
       this.canUserAccessStaticPlaylist(user, playlist),
+    );
+  },
+
+  getListedStaticPlaylists(user: AccessUser) {
+    return this.getStaticPlaylistsForUser(user).filter((playlist) =>
+      isOwnOrShared(user?.id, playlist.ownerUserId, playlist.memberUserIds),
     );
   },
 

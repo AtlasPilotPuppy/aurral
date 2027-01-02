@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { clientAddress } from "./middleware/clientAddress.ts";
 import { httpCompress } from "./middleware/compress.ts";
-import { authenticate } from "./middleware/guards.ts";
+import { authenticate, requireSetupLink } from "./middleware/guards.ts";
+import { ownShares } from "./middleware/ownShares.ts";
 import { accountRequestLimit, anonymousRequestLimit, rateLimit } from "./middleware/rateLimit.ts";
 import { createRequestFailureLogger } from "./middleware/requestFailureLogger.ts";
 import type { AppEnv } from "./middleware/requestUser.ts";
 import { corsHeaders, securityHeaders } from "./middleware/security.ts";
+import { logSignInLimit } from "./middleware/signInLog.ts";
 import { api, handleError } from "./routes/api.ts";
 import frontend from "./routes/frontend.ts";
 import sso from "./routes/sso.ts";
@@ -19,10 +21,12 @@ const signInLimit = rateLimit({
   windowMs: FIFTEEN_MINUTES,
   limit: 10,
   skipSuccessfulRequests: true,
+  onLimit: logSignInLimit,
 });
 const hubSignInStartLimit = rateLimit({
   windowMs: FIFTEEN_MINUTES,
   limit: 20,
+  onLimit: logSignInLimit,
 });
 
 export const app = new Hono<AppEnv>({ strict: false })
@@ -50,10 +54,12 @@ export const app = new Hono<AppEnv>({ strict: false })
     await next();
   })
   .use(clientAddress)
+  .use("/share/*", ownShares)
   .use(corsHeaders)
   .use(createRequestFailureLogger())
   .use(securityHeaders)
   .use(anonymousRequestLimit)
+  .use(requireSetupLink)
   .use(authenticate)
   .use(accountRequestLimit)
   .use("/api/auth/login", signInLimit)

@@ -1,9 +1,12 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { parseResponse, type InferRequestType } from "hono/client";
-import { catalogIdentity } from "../../../lib/catalogFavorite.ts";
+import { catalogIdentity } from "../../../lib/catalogIdentity.ts";
+import { GUEST } from "../utils/server.ts";
 import { useAuth } from "../contexts/AuthContext";
+import { useAfterPaint } from "./useAfterPaint.ts";
 import { useToast } from "../contexts/ToastContext";
 import { queryClient, queryKeys } from "../queryClient";
+import { getApiErrorText } from "../utils/api/errors";
 import { discoveryClient } from "../utils/api/clients/discovery";
 import { clearLibraryFavoritesCache, clearLibraryPageCache } from "../utils/api/endpoints/library";
 import { useFavoriteChanges } from "./useLibraryFavorite";
@@ -16,9 +19,10 @@ const favoriteKey = (item: CatalogFavorite) => item.kind + ":" + catalogIdentity
 
 export function useCatalogFavorites(enabled = true) {
   const { user } = useAuth();
+  const afterPaint = useAfterPaint();
   return useQuery({
     queryKey: [...queryKeys.catalogFavorites, user?.id],
-    enabled: enabled && user?.id != null,
+    enabled: enabled && afterPaint && user?.id != null,
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const { keys, favorites } = await parseResponse(api.$get(undefined, { init: { signal } }));
@@ -51,7 +55,10 @@ export function useCatalogFavoriteChange(key = "") {
       await queryClient.invalidateQueries({ queryKey: queryKeys.catalogFavorites });
       return result.starredAt;
     },
-    onError: () => toast.showError("Couldn’t update favorites. Try again."),
+    onError: (error) =>
+      toast.showError(
+        (GUEST && getApiErrorText(error, "message")) || "Couldn’t update favorites. Try again.",
+      ),
     onSuccess: (starredAt, change) => {
       if (change.starred && change.source === "menu" && !change.starredAt) {
         toast.showSuccess(`Added ${change.item.name} to favorites`);
@@ -75,7 +82,26 @@ export function useCatalogFavoriteChange(key = "") {
   };
 }
 
-export function useCatalogFavorite(item: CatalogFavorite | null) {
+export function useCatalogFavoriteControls(enabled: boolean) {
+  const { mutate } = useCatalogFavoriteChange();
+  const { pending } = useFavoriteChanges();
+  const { data, isError, refetch } = useCatalogFavorites(enabled);
+  return (item: CatalogFavorite) => {
+    const key = favoriteKey(item);
+    const saving = pending.find((change) => change?.id === key);
+    const active = saving?.starred ?? Boolean(data?.keys.has(key));
+    return {
+      active,
+      pending: Boolean(saving) || (!data && !isError),
+      onToggle: (source?: "menu") => {
+        if (!data) void refetch();
+        else if (!saving) mutate({ item, starred: !active }, source);
+      },
+    };
+  };
+}
+
+export function useCatalogFavorite(item: CatalogFavorite | null, image?: string | null) {
   const key = item ? favoriteKey(item) : "";
   const { mutate, isPending, saving } = useCatalogFavoriteChange(key);
   const { data, isError, refetch } = useCatalogFavorites(Boolean(item));
@@ -85,7 +111,10 @@ export function useCatalogFavorite(item: CatalogFavorite | null) {
       void refetch();
       return;
     }
-    if (item && data && !isPending) mutate({ item, starred: !active }, source);
+    if (item && data && !isPending) {
+      const favorite = GUEST && image ? { ...item, image } : item;
+      mutate({ item: favorite, starred: !active }, source);
+    }
   };
   return { active, pending: isPending || (!data && !isError), onToggle };
 }

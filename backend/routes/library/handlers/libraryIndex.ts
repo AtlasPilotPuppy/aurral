@@ -21,6 +21,7 @@ import {
 import { getArtistAppearsOnTracks } from "../../../services/queueTracks.ts";
 import {
   getLibraryStars,
+  getLibraryPageStars,
   getLibraryFavorites,
   getTrackFavorites,
   restoreStars,
@@ -133,17 +134,11 @@ function buildLibraryHomePayload(
   user: AppEnv["Variables"]["user"],
   options: { source?: string; limit?: number; compact: boolean },
 ) {
-  const stars = getLibraryStars(user);
-  return toPublicLibraryHome(
-    getLibraryHome({
-      ...options,
-      userId: user?.id ?? null,
-    }),
-    user ? stars.keys : null,
-  );
+  const home = getLibraryHome({ ...options, userId: user?.id ?? null });
+  return toPublicLibraryHome(home, getLibraryPageStars(user, home));
 }
 
-const libraryHome = factory.createHandlers(noCache, validate("query", homeQuery), (c) => {
+const libraryHome = factory.createHandlers(validate("query", homeQuery), (c) => {
   const query = c.req.valid("query");
   try {
     const parsedLimit = query.limit === undefined ? undefined : Number(query.limit);
@@ -188,30 +183,28 @@ const fetchPublicLibraryPage = (
   user: AppEnv["Variables"]["user"],
   parsed: NonNullable<ReturnType<typeof parseLibraryPageQuery>>,
 ) => {
-  const stars = getLibraryStars(user);
-  return toPublicLibraryPage(
-    getLibraryPage({
-      source: query.source,
-      availableOnly: resolveAvailableOnly(query.availableOnly),
-      kind: parsed.kind,
-      page: query.page,
-      pageSize: parsed.pageSize,
-      query: query.query,
-      genre: query.genre,
-      status: query.status,
-      sort: query.sort,
-      direction: query.direction,
-      artistId: query.artistId,
-      albumId: query.albumId,
-      userId: user?.id ?? null,
-      favorites: query.favorite ? stars.favorites : null,
-      includeGenres: !parsed.compact,
-    }),
-    user ? stars.keys : null,
-  );
+  const stars = query.favorite ? getLibraryStars(user) : null;
+  const page = getLibraryPage({
+    source: query.source,
+    availableOnly: resolveAvailableOnly(query.availableOnly),
+    kind: parsed.kind,
+    page: query.page,
+    pageSize: parsed.pageSize,
+    query: query.query,
+    genre: query.genre,
+    status: query.status,
+    sort: query.sort,
+    direction: query.direction,
+    artistId: query.artistId,
+    albumId: query.albumId,
+    userId: user?.id ?? null,
+    favorites: stars?.favorites ?? null,
+    includeGenres: !parsed.compact,
+  });
+  return toPublicLibraryPage(page, user && stars ? stars.keys : getLibraryPageStars(user, page));
 };
 
-const libraryPage = factory.createHandlers(noCache, validate("query", pageQuery), (c) => {
+const libraryPage = factory.createHandlers(validate("query", pageQuery), (c) => {
   try {
     const query = c.req.valid("query");
     const parsed = parseLibraryPageQuery(query);
@@ -291,11 +284,11 @@ export default new Hono<AppEnv>()
     "/favorites/page",
     requireAuth,
     requireUserAccount,
-    noCache,
     validate(
       "query",
       v.object({
         type: v.optional(v.picklist(FAVORITE_FILTERS), "all"),
+        songs: v.optional(v.literal("1")),
         direction: v.optional(v.picklist(["asc", "desc"]), "asc"),
         page: v.optional(v.string()),
         pageSize: v.optional(v.string()),
@@ -307,11 +300,10 @@ export default new Hono<AppEnv>()
     "/favorites/tracks",
     requireAuth,
     requireUserAccount,
-    noCache,
     validate("query", trackFavoritesQuery),
     (c) => c.json(getTrackFavorites(c.var.user, c.req.valid("query").ids), 200),
   )
-  .get("/favorites", requireAuth, noCache, (c) => {
+  .get("/favorites", requireAuth, (c) => {
     const { library, ...favorites } = getLibraryFavorites(c.var.user);
     return c.json({ ...favorites, library: toPublicLibrary(library) }, 200);
   })

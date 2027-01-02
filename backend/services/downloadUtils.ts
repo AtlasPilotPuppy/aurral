@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "path";
 import Database from "better-sqlite3";
 import * as v from "valibot";
@@ -48,8 +49,8 @@ export type DownloadTrackFields = {
   albumTrackCount?: number | null;
   albumTrackTitles?: string[] | null;
   artistAliases?: string[] | null;
-  youtubeId?: string | null;
   manualReplacementSearch?: boolean;
+  sourceVideoId?: string | null;
 };
 
 const aurralIdentitySchema = v.object({
@@ -69,7 +70,7 @@ const parseIdentity = (text: string) => {
   }
 };
 
-export type IdentitySource = {
+type IdentitySource = {
   native?: IAudioMetadata["native"];
   common?: Partial<ICommonTagsResult>;
 };
@@ -189,11 +190,6 @@ export function parseStringListJson(value: string | null | undefined) {
   }
 }
 
-export function stringifyStringListJson(value: unknown) {
-  const normalized = normalizeStringList(value);
-  return normalized.length > 0 ? JSON.stringify(normalized) : null;
-}
-
 const libraryReleaseStmt = db.prepare<[string], Pick<LibraryAlbumsRow, "release_group_mbid">>(
   `SELECT release_group_mbid FROM library_albums WHERE mbid = ?
    ORDER BY release_group_mbid IS NULL LIMIT 1`,
@@ -210,7 +206,7 @@ export function withJobRelease(fields: DownloadTrackFields): DownloadTrackFields
   };
 }
 
-export function buildAurralIdentity(metadata: DownloadTrackFields = {}) {
+function buildAurralIdentity(metadata: DownloadTrackFields = {}) {
   const identity: AurralIdentity = {};
   for (const key of ["artistMbid", "albumMbid", "trackMbid"] as const) {
     const value = String(metadata[key] || "").trim();
@@ -293,10 +289,16 @@ export function buildResolvedJobTrack(
     albumTrackCount: normalizePositiveInteger(job.albumTrackCount ?? track.albumTrackCount),
     albumTrackTitles: pickNonEmptyList(job.albumTrackTitles, track.albumTrackTitles),
     artistAliases: resolveArtistAliases(job, track),
-    youtubeId: pickTextField(job.youtubeId, track.youtubeId) || null,
+    youtubeId: pickTextField(job.sourceVideoId, track.sourceVideoId) || null,
     manualReplacementSearch: job.manualReplacementSearch === true,
+    ...sourceVideoFields(job, track),
   };
 }
+
+const sourceVideoFields = (job: DownloadTrackFields, track: DownloadTrackFields) => {
+  const sourceVideoId = pickTextField(job.sourceVideoId, track.sourceVideoId);
+  return sourceVideoId ? { sourceVideoId } : {};
+};
 
 // A Usenet job's remote name is the whole release, so the held file is the
 // only name that identifies the track waiting for review.
@@ -336,7 +338,10 @@ function suffixedFileName(base: string, suffix: string, ext: string) {
   return `${head}${tail}`;
 }
 
-const LINK_UNSUPPORTED = new Set<string | undefined>([
+// Some systems, like Android, answer EACCES where links aren't allowed but moves
+// are. In a folder Aurral may not write to, the move that follows fails too.
+export const LINK_UNSUPPORTED = new Set<string | undefined>([
+  "EACCES",
   "EPERM",
   "ENOTSUP",
   "EOPNOTSUPP",
@@ -437,15 +442,81 @@ function* candidateTargetPaths(targetPath: string) {
   }
 }
 
-async function publishReadyFile(
-  readyPath: string,
-  targetPath: string,
-  { removeReady = false }: { removeReady?: boolean } = {},
-) {
+type ImportingJob = { createdAt?: number | null; upgradeForJobId?: string | null };
+
+async function contentHash(file: string) {
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(file), hash);
+  return hash.digest("hex");
+}
+
+async function folderId(file: string) {
+  const { dev, ino } = await fs.stat(path.dirname(file));
+  return `${dev}:${ino}`;
+}
+
+// Two paths can lead to one file, such as through a linked folder or a second
+// mount, and some drives ignore case.
+async function isSamePath(left: string, right: string) {
+  const isSameName = path.basename(left).toLowerCase() === path.basename(right).toLowerCase();
+  return isSameName && (await folderId(left)) === (await folderId(right));
+}
+
+// The file an import of this job placed before it stopped. Removing the download
+// must never remove the only copy, so a link to it doesn't count. A file from
+// before the job belongs to something else. An upgrade keeps no file it finds,
+// since one that is not needed after all is deleted.
+async function findPlacedFile(sourcePath: string, targetPath: string, job: ImportingJob) {
+  const queuedAt = (!job.upgradeForJobId && job.createdAt) || Infinity;
+  for (const candidate of candidateTargetPaths(targetPath)) {
+    const found = await fs.lstat(candidate).catch(() => null);
+    if (!found) break;
+    if (
+      found.isFile() &&
+      found.ctimeMs >= queuedAt &&
+      !(await isSamePath(sourcePath, candidate)) &&
+      (await contentHash(sourcePath)) === (await contentHash(candidate))
+    ) {
+      return candidate;
+    }
+  }
+}
+
+// A shared mount can briefly hide an entry written moments ago. Recheck a few
+// times before treating a missing path as a real failure.
+const SHARE_WAITS_MS = [25, 100, 250, 500, 1000];
+
+function errorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    const code = asAppError(current)?.code;
+    if (typeof code === "string") return code;
+    current = current.cause;
+  }
+  return undefined;
+}
+
+async function retryMissing<T>(
+  operation: () => Promise<T>,
+  isReady: (result: T) => boolean = () => true,
+): Promise<T> {
+  for (const waitMs of SHARE_WAITS_MS) {
+    try {
+      const result = await operation();
+      if (isReady(result)) return result;
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+    await delay(waitMs);
+  }
+  return operation();
+}
+
+async function publishReadyFile(readyPath: string, targetPath: string) {
   for (const candidate of candidateTargetPaths(targetPath)) {
     const placed = await withExclusivePublish(async () => {
       try {
-        await fs.link(readyPath, candidate);
+        await retryMissing(() => fs.link(readyPath, candidate));
       } catch (error) {
         const code = asAppError(error)?.code;
         if (code === "EEXIST") return null;
@@ -454,15 +525,6 @@ async function publishReadyFile(
         if (await fs.lstat(candidate).catch(() => null)) return null;
         await fs.rename(readyPath, candidate);
         return candidate;
-      }
-      if (removeReady) {
-        await fs.rm(readyPath, { force: true }).catch((error: unknown) => {
-          logger.warn(
-            "downloads",
-            "Imported a download but could not remove the original from the download folder. Check that Aurral may delete files there.",
-            { sourcePath: readyPath, reason: safeLogDiagnostic(error) },
-          );
-        });
       }
       return candidate;
     });
@@ -487,7 +549,11 @@ async function copyAndPublish(sourcePath: string, targetPath: string) {
   const tempTarget = buildImportTempPath(targetPath);
   try {
     await copyDownloadedFile(sourcePath, tempTarget);
-    const [sourceStat, tempStat] = await Promise.all([fs.stat(sourcePath), fs.stat(tempTarget)]);
+    const sourceStat = await fs.stat(sourcePath);
+    const tempStat = await retryMissing(
+      () => fs.stat(tempTarget),
+      (copy) => copy.size >= sourceStat.size,
+    );
     if (sourceStat.size !== tempStat.size) {
       throw new Error("Imported file copy did not match source size");
     }
@@ -497,26 +563,34 @@ async function copyAndPublish(sourcePath: string, targetPath: string) {
   }
 }
 
+async function placeDownload(sourcePath: string, targetPath: string, preserveSource: boolean) {
+  if (preserveSource) {
+    return await copyAndPublish(sourcePath, targetPath);
+  }
+  try {
+    return await publishReadyFile(sourcePath, targetPath);
+  } catch (error) {
+    const failure = asAppError(error);
+    if (failure?.code !== "EXDEV") throw error;
+    return await copyAndPublish(sourcePath, targetPath);
+  }
+}
+
 export async function commitDownloadedFile(
   sourcePath: string,
   targetPath: string,
-  { preserveSource = false }: { preserveSource?: boolean } = {},
+  { preserveSource = false, job = {} }: { preserveSource?: boolean; job?: ImportingJob } = {},
 ) {
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
   if (path.resolve(sourcePath) === path.resolve(targetPath)) {
     return targetPath;
   }
   await fs.stat(sourcePath);
-  if (preserveSource) {
-    return await copyAndPublish(sourcePath, targetPath);
-  }
-  try {
-    return await publishReadyFile(sourcePath, targetPath, { removeReady: true });
-  } catch (error) {
-    const failure = asAppError(error);
-    if (failure?.code !== "EXDEV") throw error;
-    const resolvedTarget = await copyAndPublish(sourcePath, targetPath);
-    // The copy is already in place. Failing here would retry the import and
+  const placed =
+    (await findPlacedFile(sourcePath, targetPath, job)) ??
+    (await placeDownload(sourcePath, targetPath, preserveSource));
+  if (!preserveSource) {
+    // The song is already in place. Failing here would retry the import and
     // add the same file again beside it, so a source Aurral may not delete,
     // as in a download client's folder owned by another user, stays behind.
     await fs.rm(sourcePath, { force: true }).catch((error: unknown) => {
@@ -526,8 +600,21 @@ export async function commitDownloadedFile(
         { sourcePath, reason: safeLogDiagnostic(error) },
       );
     });
-    return resolvedTarget;
   }
+  return placed;
+}
+
+function formatTagWriteReason(error: unknown) {
+  const reason = safeLogDiagnostic(error);
+  const cause = error instanceof Error ? error.cause : null;
+  if (cause == null) return reason;
+  const causeText = safeLogDiagnostic(cause);
+  const code =
+    typeof cause === "object" && "code" in cause && typeof cause.code === "string"
+      ? cause.code
+      : null;
+  const detail = code && !causeText.includes(code) ? `${code}: ${causeText}` : causeText;
+  return detail && !reason.includes(detail) ? `${reason}: ${detail}` : reason;
 }
 
 // Tags a file that is already at its final location. Tagging writes a copy of
@@ -538,15 +625,19 @@ export async function commitDownloadedFile(
 export async function writeImportedFileMetadata(
   filePath: string,
   metadata: DownloadTrackFields = {},
-  { source = "download", jobId = null }: { source?: string; jobId?: string | number | null } = {},
+  {
+    source = "download",
+    jobId = null,
+    keepSourceAlbum = false,
+  }: { source?: string; jobId?: string | number | null; keepSourceAlbum?: boolean } = {},
 ) {
   try {
-    await writeAudioMetadata(filePath, metadata);
+    await retryMissing(() => writeAudioMetadata(filePath, metadata, { keepSourceAlbum }));
   } catch (error) {
     logger.warn(source, "Failed to write audio metadata after import", {
       jobId,
       filePath,
-      reason: safeLogDiagnostic(error),
+      reason: formatTagWriteReason(error),
     });
   }
 }
@@ -737,14 +828,43 @@ function resolveDownloadEditionFields(
   };
 }
 
+// A track filled from another album keeps the tags its source wrote for that
+// album. The requested recording identity is still written on top.
+async function writeDeliveredAlbumMetadata(
+  filePath: string,
+  metadata: DownloadTrackFields,
+  cover: { data: Uint8Array; format: string } | null,
+) {
+  const performer = isVariousArtistsCredit(metadata.artistName, metadata.artistMbid)
+    ? metadata.artistAliases?.[0]
+    : null;
+  const writtenArtist = resolveWrittenArtistFields(null, performer, metadata);
+  return writeAudioTags(
+    filePath,
+    {
+      title: metadata.trackName,
+      ...writtenArtist,
+      recordingMbid: metadata.trackMbid,
+    },
+    { identity: buildAurralIdentity(metadata), cover },
+  );
+}
+
 // A compilation's tracks keep their own performer as the artist. The download
 // job knows which track it fetched, so its identity replaces the uploader's.
 export async function writeAudioMetadata(
   filePath: string,
   fields: DownloadTrackFields = {},
-  { cover = null }: { cover?: { data: Uint8Array; format: string } | null } = {},
+  {
+    cover = null,
+    keepSourceAlbum = false,
+  }: {
+    cover?: { data: Uint8Array; format: string } | null;
+    keepSourceAlbum?: boolean;
+  } = {},
 ) {
   const metadata = withJobRelease(fields);
+  if (keepSourceAlbum) return writeDeliveredAlbumMetadata(filePath, metadata, cover);
   const albumLookup = await lookupAlbumInfo(metadata.albumMbid, {
     withFallbackReleases: Boolean(metadata.releaseMbid && metadata.trackMbid),
   });

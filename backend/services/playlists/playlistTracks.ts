@@ -26,7 +26,6 @@ export interface PlaylistTrackInput {
   trackNumber?: unknown;
   discNumber?: unknown;
   artistAliases?: unknown;
-  youtubeId?: unknown;
   reason?: unknown;
   canonicalJobId?: unknown;
   libraryJobId?: unknown;
@@ -36,15 +35,13 @@ export interface PlaylistTrackInput {
   addedByUserId?: unknown;
   addedAt?: unknown;
   sourceAddedAt?: unknown;
+  sourceVideoId?: unknown;
 }
 
 /** Date an import source reports for a track, or "unknown" when the source knows none. */
 export type SourceAddedAt = number | "unknown";
 
 type PlaylistJob = PlaylistTrackInput & { id: string; createdAt?: unknown };
-
-// The id of the YouTube video an imported track came from.
-const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 const positiveInteger = (value: unknown) =>
   Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
@@ -76,14 +73,13 @@ const normalizeOptionalTrackExtras = (track: PlaylistTrackInput) => {
   const releaseMbid = firstText(track.releaseMbid);
   const trackNumber = positiveInteger(track.trackNumber);
   const discNumber = positiveInteger(track.discNumber);
-  const youtubeId = firstText(track.youtubeId);
   const canonicalJobId = firstText(track.canonicalJobId, track.libraryJobId);
   const libraryTrackId = positiveInteger(track.libraryTrackId);
   const libraryAlbumId = positiveInteger(track.libraryAlbumId);
   const membershipId = String(track.membershipId || "").trim();
   const addedByUserId = positiveInteger(track.addedByUserId);
+  const sourceVideoId = normalizedSourceVideoId(track.sourceVideoId);
   return {
-    ...(YOUTUBE_ID.test(youtubeId) && { youtubeId }),
     ...(UUID_REGEX.test(releaseMbid) && { releaseMbid }),
     ...(trackNumber && { trackNumber }),
     ...(discNumber && { discNumber }),
@@ -92,12 +88,20 @@ const normalizeOptionalTrackExtras = (track: PlaylistTrackInput) => {
     ...(libraryAlbumId && { libraryAlbumId }),
     ...(membershipId && { membershipId }),
     ...(addedByUserId && { addedByUserId }),
+    ...(sourceVideoId && { sourceVideoId }),
     ...normalizeAddedDates(track),
   };
 };
 
 const normalizeArtistAliases = (value: unknown) =>
   Array.isArray(value) ? value.map((entry) => String(entry || "").trim()).filter(Boolean) : [];
+
+const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+export const normalizedSourceVideoId = (value: unknown) => {
+  const text = firstText(value);
+  return YOUTUBE_VIDEO_ID.test(text) ? text : null;
+};
 
 export const normalizePlaylistTrack = (track: PlaylistTrackInput | null | undefined) => {
   if (!track || typeof track !== "object" || Array.isArray(track)) return null;
@@ -126,7 +130,8 @@ const normalizedField = (value: unknown, lowercase = false) => {
 };
 
 export const buildPlaylistTrackIdentity = (track: PlaylistTrackInput | null | undefined) => {
-  if (!track) return "\u0001\u0001\u0001\u0001\u0001\u0001";
+  if (!track) return "\u0001\u0001\u0001\u0001\u0001";
+  const sourceVideoId = normalizedSourceVideoId(track.sourceVideoId);
   return [
     normalizedField(track.artistName, true),
     normalizedField(track.trackName, true),
@@ -134,7 +139,7 @@ export const buildPlaylistTrackIdentity = (track: PlaylistTrackInput | null | un
     normalizedField(track.artistMbid),
     normalizedField(track.albumMbid),
     normalizedField(track.trackMbid),
-    normalizedField(track.releaseYear),
+    ...(sourceVideoId ? [sourceVideoId] : []),
   ].join("\u0001");
 };
 
@@ -165,7 +170,10 @@ export function recordingsConflict(
   const leftMbid = typeof left?.trackMbid === "string" ? left.trackMbid.trim().toLowerCase() : "";
   const rightMbid =
     typeof right?.trackMbid === "string" ? right.trackMbid.trim().toLowerCase() : "";
-  return Boolean(leftMbid && rightMbid && leftMbid !== rightMbid);
+  if (leftMbid && rightMbid && leftMbid !== rightMbid) return true;
+  const leftVideo = normalizedSourceVideoId(left?.sourceVideoId);
+  const rightVideo = normalizedSourceVideoId(right?.sourceVideoId);
+  return Boolean(leftVideo && rightVideo && leftVideo !== rightVideo);
 }
 
 export const tracksShareMembership = (
@@ -173,6 +181,8 @@ export const tracksShareMembership = (
   right: PlaylistTrackInput | null | undefined,
 ) => {
   if (recordingsConflict(left, right)) return false;
+  const videoId = normalizedSourceVideoId(left?.sourceVideoId);
+  if (videoId && videoId === normalizedSourceVideoId(right?.sourceVideoId)) return true;
   if (buildPlaylistTrackIdentity(left) === buildPlaylistTrackIdentity(right)) {
     return true;
   }
@@ -278,3 +288,16 @@ export const filterMissingPlaylistTracks = (
 };
 
 export type PlaylistTrack = NonNullable<ReturnType<typeof normalizePlaylistTrack>>;
+
+export const excludedPlaylistEntry = (
+  position: number,
+  stat: "unavailable" | "podcast" | "incomplete",
+  trackName?: string | null,
+) => ({
+  kind: "excluded" as const,
+  stat,
+  entry:
+    trackName !== undefined
+      ? { position, reason: stat, trackName: trackName || null }
+      : { position, reason: stat },
+});

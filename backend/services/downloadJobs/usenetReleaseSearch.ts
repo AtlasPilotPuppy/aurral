@@ -7,7 +7,6 @@
 // with native one-to-one assignment and validated per file.
 
 import { withoutHonorifics } from "../trackMatching/artistHonorifics.ts";
-import path from "path";
 import {
   foldDiacritics,
   normalizeReleaseText as normalizeText,
@@ -28,6 +27,7 @@ import {
 } from "../trackMatching/semanticPolicy.ts";
 import { splitGluedSourceCodec } from "../qualityProfileModel.ts";
 import { stripSearchApostrophes } from "../usenetClientCommon.ts";
+import { isSoulseekAudioFile, pickDiverse, stripReleaseTypeSuffix } from "./trackSearchQueries.ts";
 
 const AUDIO_CATEGORY_MIN = 3000;
 const AUDIO_CATEGORY_MAX = 3999;
@@ -42,14 +42,12 @@ export interface UsenetRelease {
   guid?: string | null;
   title?: string;
   size?: number;
+  files?: number | null;
   downloadUrl?: string;
   indexerId?: number | null;
   indexer?: string | null;
   protocol?: string;
   categories?: number[];
-  tracks?: number | null;
-  artist?: string | null;
-  album?: string | null;
 }
 
 export interface UsenetSearchContext {
@@ -98,9 +96,13 @@ function hasVideoOnlyTitle(title: string) {
 }
 
 // Raw posts list every file of a release on its own. A checksum, repair,
-// picture, or single archive part never completes as music.
+// picture, or single archive part never completes as music. An indexer that
+// groups the files can name the whole release after one of them.
 const LONE_HELPER_FILE =
   /(?:\.(?:sfv|nfo|par2|jpe?g|png|m3u8?|part\d+\.rar)|\.vol\d+\+\d+)(?:["'_\s]|yenc|[([]\d+[/_]\d+[)\]])*$/iu;
+
+const isLoneHelperFile = (release: UsenetRelease, title: string) =>
+  (release.files ?? 1) <= 1 && LONE_HELPER_FILE.test(title);
 
 function hasConflictingYear(title: string, expectedYear: string | null) {
   const expected = getYear(expectedYear);
@@ -158,14 +160,6 @@ function scoreReleaseSize(
     return sizeMb >= 40 ? 8 : -8;
   }
   return scoreSingleTrackReleaseSize(sizeMb);
-}
-
-function readComparableAlbumName(context: UsenetSearchContext) {
-  return String(context.albumName || "")
-    .replace(/\s+(?:-|–|—)\s+(?:single|ep|album)\s*$/i, "")
-    .replace(/\s+[[(](?:single|ep|album)[)\]]\s*$/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function releaseKey(release: UsenetRelease) {
@@ -320,7 +314,7 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
       name.replace(/^the\s+/iu, ""),
       withoutHonorifics(titleWords(name).join(" ")),
     ]);
-  const albumName = normalize(readComparableAlbumName(context));
+  const albumName = normalize(stripReleaseTypeSuffix(context.albumName));
   const trackName = normalize(String(context.trackName || "").trim());
   const versionRequest = { albumName, artists, secondaryTypes: context.secondaryTypes };
   return {
@@ -336,16 +330,6 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
     trackName,
     tracks: [trackName, withoutCredits(trackName)].filter(Boolean),
   };
-}
-
-// Whether a release's own artist field names the requested artist, for a source
-// that lists it. A title that merely mentions the artist, like a tribute or a
-// cover album, does not.
-export function releaseNamesArtist(context: UsenetSearchContext, artist: string) {
-  const request = readReleaseRequest(context);
-  if (request.compilation) return true;
-  const words = titleWords(artist);
-  return request.artists.some((name) => namesIn(words, name));
 }
 
 function matchReleaseTitle(title: string, request: ReturnType<typeof readReleaseRequest>) {
@@ -376,136 +360,83 @@ function matchReleaseTitle(title: string, request: ReturnType<typeof readRelease
   return { hasAlbum, hasArtist, hasTrack, admissible };
 }
 
-type ReleaseRequestShape = ReturnType<typeof readReleaseRequest>;
+type TitleMatch = ReturnType<typeof matchReleaseTitle>;
 
-function matchReleaseWithContractions(params: {
-  unspelled: string;
-  context: UsenetSearchContext;
-  requestContractions: string[];
-  unspell: ReturnType<typeof matchSpelledOutUmlauts>;
-  comparisons: Map<string, (title: string) => ReturnType<typeof matchReleaseTitle>>;
-}) {
-  const { unspelled, context, requestContractions, unspell, comparisons } = params;
-  const contractions =
-    unspelled.match(CONTRACTION)?.map((word) => foldDiacritics(word).toLowerCase()) ?? [];
-  if (!contractions.length && !requestContractions.length) return null;
-  const key = contractions.join(" ");
-  let comparison = comparisons.get(key);
-  if (!comparison) {
-    const normalize = matchContractions([...requestContractions, ...contractions]);
-    const normalizedRequest = readReleaseRequest(
-      context,
-      unspell ? (value) => normalize(unspell(value)) : normalize,
-    );
-    comparison = (value) => matchReleaseTitle(normalize(value), normalizedRequest);
-    comparisons.set(key, comparison);
-  }
-  const alternative = comparison(unspelled);
-  return alternative.admissible ? alternative : null;
+// Matches release titles against one request. A title that does not name the
+// requested album is also read with German umlauts and contractions written
+// the way the request writes them.
+function titleMatcher(context: UsenetSearchContext) {
+  const request = readReleaseRequest(context);
+  const names = [...request.artists, request.albumName, request.trackName].join(" ");
+  const unspell = matchSpelledOutUmlauts(names);
+  const unspelledRequest = unspell ? readReleaseRequest(context, unspell) : request;
+  const contractionsIn = (text: string) => foldDiacritics(text).toLowerCase().match(CONTRACTION);
+  const requested = contractionsIn(names) ?? [];
+  const comparisons = new Map<string, (title: string) => TitleMatch>();
+
+  const matchWithContractions = (title: string) => {
+    const contractions =
+      title.match(CONTRACTION)?.map((word) => foldDiacritics(word).toLowerCase()) ?? [];
+    if (contractions.length + requested.length === 0) return null;
+    const key = contractions.join(" ");
+    let compare = comparisons.get(key);
+    if (!compare) {
+      const normalize = matchContractions([...requested, ...contractions]);
+      const normalized = readReleaseRequest(context, (value) =>
+        normalize(unspell?.(value) ?? value),
+      );
+      compare = (value) => matchReleaseTitle(normalize(value), normalized);
+      comparisons.set(key, compare);
+    }
+    return compare(title);
+  };
+
+  const match = (title: string) => {
+    const unspelled = unspell?.(title) ?? title;
+    const readings = [
+      () => (unspelled === title ? null : matchReleaseTitle(unspelled, unspelledRequest)),
+      () => matchWithContractions(unspelled),
+    ];
+    let matched = matchReleaseTitle(title, request);
+    for (const read of readings) {
+      if (matched.admissible && matched.hasAlbum) break;
+      const alternative = read();
+      if (alternative?.admissible) matched = alternative;
+    }
+    return matched;
+  };
+  return { request, match };
 }
 
-function matchUsenetTitleAgainstRequest(params: {
-  title: string;
-  context: UsenetSearchContext;
-  request: ReleaseRequestShape;
-  unspelledRequest: ReleaseRequestShape;
-  unspell: ReturnType<typeof matchSpelledOutUmlauts>;
-  requestContractions: string[];
-  comparisons: Map<string, (title: string) => ReturnType<typeof matchReleaseTitle>>;
-}) {
-  const { title, context, request, unspelledRequest, unspell, requestContractions, comparisons } =
-    params;
-  const unspelled = unspell?.(title) ?? title;
-  let matched = matchReleaseTitle(title, request);
-  if (unspelled !== title && (!matched.admissible || !matched.hasAlbum)) {
-    const alternative = matchReleaseTitle(unspelled, unspelledRequest);
-    if (alternative.admissible) matched = alternative;
-  }
-  if (!matched.admissible || !matched.hasAlbum) {
-    const alternative = matchReleaseWithContractions({
-      unspelled,
-      context,
-      requestContractions,
-      unspell,
-      comparisons,
-    });
-    if (alternative) matched = alternative;
-  }
-  return matched;
-}
-
-function buildInadmissibleUsenetCandidate<Release extends UsenetRelease>(
-  raw: {
-    release: Release;
-    file: string;
-    size: number;
-    downloadUrl: string | undefined;
-    indexerId: number | string | null | undefined;
-    indexer: string | null | undefined;
-    guid: string | null | undefined;
-  },
-  matched: ReturnType<typeof matchReleaseTitle>,
+function scoreRelease<Release extends UsenetRelease>(
+  release: Release,
+  title: string,
+  matched: TitleMatch,
+  context: UsenetSearchContext,
+  options: UsenetRankOptions,
 ) {
-  return {
-    raw,
-    score: 0,
-    resolvedAlbumName: null as string | null,
-    releaseAdmissible: false,
-    scores: {
-      artist: matched.hasArtist ? 100 : 0,
-      track: matched.hasTrack ? 100 : 0,
-      album: matched.hasAlbum ? 100 : 0,
-      year: 0,
-      format: 0,
-      size: 0,
-    },
-  };
-}
-
-function scoreUsenetCandidate<Release extends UsenetRelease>(params: {
-  release: Release;
-  title: string;
-  matched: ReturnType<typeof matchReleaseTitle>;
-  request: ReleaseRequestShape;
-  context: UsenetSearchContext;
-  options: UsenetRankOptions;
-  expectedYear: string | null;
-}) {
-  const { release, title, matched, request, context, options, expectedYear } = params;
-  const raw = {
-    release,
-    file: title,
-    size: Number(release.size || 0),
-    downloadUrl: release.downloadUrl,
-    indexerId: release.indexerId,
-    indexer: release.indexer,
-    guid: release.guid,
-  };
+  const expectedYear = getYear(context.releaseYear);
   const admissible =
     hasAudioCategory(release) &&
     !hasVideoOnlyTitle(title) &&
-    !LONE_HELPER_FILE.test(title) &&
+    !isLoneHelperFile(release, title) &&
     matched.admissible;
-  if (!admissible) return buildInadmissibleUsenetCandidate(raw, matched);
-  const yearScore = expectedYear && normalizeText(title).includes(expectedYear) ? 5 : 0;
-  const formatScore = scoreFormat(title);
-  const sizeScore = scoreReleaseSize(release, context, options);
-  const noiseScore = scoreNoise(title);
-  const yearPenalty = hasConflictingYear(title, expectedYear) ? -50 : 0;
-  return {
-    raw,
-    score: yearScore + formatScore + sizeScore + noiseScore + yearPenalty,
-    resolvedAlbumName: matched.hasAlbum ? request.albumName : null,
-    releaseAdmissible: true,
-    scores: {
-      artist: 100,
-      track: matched.hasTrack ? 100 : 0,
-      album: matched.hasAlbum ? 100 : 0,
-      year: yearScore,
-      format: formatScore,
-      size: sizeScore,
-    },
+  const scores = {
+    artist: matched.hasArtist ? 100 : 0,
+    track: matched.hasTrack ? 100 : 0,
+    album: matched.hasAlbum ? 100 : 0,
+    year: 0,
+    format: 0,
+    size: 0,
   };
+  if (admissible) {
+    scores.year = expectedYear && normalizeText(title).includes(expectedYear) ? 5 : 0;
+    scores.format = scoreFormat(title);
+    scores.size = scoreReleaseSize(release, context, options);
+  }
+  const penalty = scoreNoise(title) - (hasConflictingYear(title, expectedYear) ? 50 : 0);
+  const score = admissible ? scores.year + scores.format + scores.size + penalty : 0;
+  return { admissible, score, scores };
 }
 
 export function rankUsenetReleases<Release extends UsenetRelease>(
@@ -513,86 +444,47 @@ export function rankUsenetReleases<Release extends UsenetRelease>(
   context: UsenetSearchContext,
   options: UsenetRankOptions = {},
 ) {
-  const request = readReleaseRequest(context);
-  const names = [...request.artists, request.albumName, request.trackName].join(" ");
-  const requestContractions = foldDiacritics(names).toLowerCase().match(CONTRACTION) ?? [];
-  const comparisons = new Map<string, (title: string) => ReturnType<typeof matchReleaseTitle>>();
-  const unspell = matchSpelledOutUmlauts(names);
-  const unspelledRequest = unspell ? readReleaseRequest(context, unspell) : request;
-  const expectedYear = getYear(context.releaseYear);
+  const { request, match } = titleMatcher(context);
   const protocol = options.protocol ?? "usenet";
   const seen = new Set<string>();
   const ranked = [];
-  for (const release of Array.isArray(releases) ? releases : []) {
-    if (!release.downloadUrl || !release.title) continue;
+  for (const release of releases) {
+    const { title, downloadUrl, indexerId, indexer, guid } = release;
+    if (!downloadUrl || !title) continue;
     if (String(release.protocol || "").toLowerCase() !== protocol) continue;
     const key = releaseKey(release);
     if (seen.has(key)) continue;
     seen.add(key);
-    const title = release.title;
-    const matched = matchUsenetTitleAgainstRequest({
-      title,
-      context,
-      request,
-      unspelledRequest,
-      unspell,
-      requestContractions,
-      comparisons,
+    const matched = match(title);
+    const { admissible, score, scores } = scoreRelease(release, title, matched, context, options);
+    const size = Number(release.size || 0);
+    ranked.push({
+      raw: { release, file: title, size, downloadUrl, indexerId, indexer, guid },
+      score,
+      resolvedAlbumName: admissible && matched.hasAlbum ? request.albumName : null,
+      releaseAdmissible: admissible,
+      scores,
     });
-    ranked.push(
-      scoreUsenetCandidate({ release, title, matched, request, context, options, expectedYear }),
-    );
   }
-  return ranked.sort((left, right) => {
-    if (left.releaseAdmissible !== right.releaseAdmissible) {
-      return left.releaseAdmissible ? -1 : 1;
-    }
-    // The requested album holds the track at its place on the release, so
-    // it comes before a single or another release with the track.
-    if (Boolean(left.resolvedAlbumName) !== Boolean(right.resolvedAlbumName)) {
-      return left.resolvedAlbumName ? -1 : 1;
-    }
-    if (right.score !== left.score) return right.score - left.score;
-    return String(left.raw.file).localeCompare(String(right.raw.file));
-  });
-}
-
-function appendUniqueIndexerUsenetCandidates(
-  list: ReturnType<typeof rankUsenetReleases>,
-  max: number,
-  selected: ReturnType<typeof rankUsenetReleases>,
-  seenKeys: Set<string>,
-) {
-  const seenIndexers = new Set<string>();
-  for (const candidate of list) {
-    if (selected.length >= max) break;
-    if (!candidate.releaseAdmissible) continue;
-    const key = releaseKey(candidate.raw.release);
-    const indexerId = String(candidate.raw.indexerId || "");
-    if (seenKeys.has(key) || (indexerId && seenIndexers.has(indexerId))) continue;
-    seenKeys.add(key);
-    if (indexerId) seenIndexers.add(indexerId);
-    selected.push(candidate);
-  }
+  // The requested album holds the track at its place on the release, so it
+  // comes before a single or another release with the track.
+  return ranked.sort(
+    (left, right) =>
+      Number(right.releaseAdmissible) - Number(left.releaseAdmissible) ||
+      Number(Boolean(right.resolvedAlbumName)) - Number(Boolean(left.resolvedAlbumName)) ||
+      right.score - left.score ||
+      left.raw.file.localeCompare(right.raw.file),
+  );
 }
 
 export function selectRankedUsenetCandidates(
   ranked: ReturnType<typeof rankUsenetReleases>,
   limit = 5,
 ) {
-  const list = Array.isArray(ranked) ? ranked : [];
-  const max = Math.max(1, Math.floor(Number(limit) || 5));
-  const selected: ReturnType<typeof rankUsenetReleases> = [];
-  const seenKeys = new Set<string>();
-  appendUniqueIndexerUsenetCandidates(list, max, selected, seenKeys);
-  for (const candidate of list) {
-    if (selected.length >= max) break;
-    const key = releaseKey(candidate.raw.release);
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    selected.push(candidate);
-  }
-  return selected;
+  const keyOf = ({ raw }: (typeof ranked)[number]) => releaseKey(raw.release);
+  return pickDiverse(ranked, limit, keyOf, (candidate) =>
+    candidate.releaseAdmissible ? String(candidate.raw.indexerId || keyOf(candidate)) : null,
+  );
 }
 
 const PROWLARR_MUSIC_QUERY = /^\{artist:/iu;
@@ -624,6 +516,9 @@ function creditedArtists(context: UsenetSearchContext) {
 
 type UsenetQueryOptions = { musicSearch?: boolean; albumGrab?: boolean };
 
+const NUMBERED_VOLUME =
+  /\bvolume(?= (?:\d|[ivx]+\b|(?:one|two|three|four|five|six|seven|eight|nine|ten)\b))/giu;
+
 export function buildUsenetSearchQueries(
   context: UsenetSearchContext,
   options: UsenetQueryOptions = {},
@@ -637,7 +532,7 @@ export function buildUsenetSearchQueries(
   };
   const queries = [...searchQueries(context, options), ...searchQueries(spelledOut, options)];
   // Tidal's search finds nothing for "Volume 2" when an album is listed as "Vol. 2".
-  return [...new Set(queries.flatMap((query) => [query, query.replace(/\bvolume\b/giu, "Vol")]))];
+  return [...new Set(queries.flatMap((query) => [query, query.replace(NUMBERED_VOLUME, "Vol")]))];
 }
 
 function resolveUsenetQueryTerms(context: UsenetSearchContext, albumGrab: boolean) {
@@ -678,18 +573,4 @@ export function isProwlarrMusicQuery(query: string) {
   return PROWLARR_MUSIC_QUERY.test(String(query || ""));
 }
 
-export function isAudioFile(filePath: string) {
-  const ext = path.extname(String(filePath || "")).toLowerCase();
-  return [
-    ".flac",
-    ".mp3",
-    ".m4a",
-    ".ogg",
-    ".wav",
-    ".aac",
-    ".opus",
-    ".alac",
-    ".ape",
-    ".wma",
-  ].includes(ext);
-}
+export const isAudioFile = isSoulseekAudioFile;

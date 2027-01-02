@@ -59,6 +59,13 @@ export const favoriteId = (
   return kind + ":" + encodeURIComponent(text(entity?.identityKey)).replaceAll("%3A", ":");
 };
 
+export function canRemoveLibraryTrack(track: LibraryTrack) {
+  const hasReadOnlyCopy = track.files.some((file) => file.available && file.source === "readonly");
+  return track.files.some(
+    (file) => file.source === "aurral" && (file.available || !hasReadOnlyCopy),
+  );
+}
+
 export const firstAvailableFile = (
   track: LibraryTrack | null | undefined,
   albumId: string | number | null = null,
@@ -153,6 +160,10 @@ export const mergeAlbumTrackPageIntoLibrary = (
   };
 };
 
+export function canRemoveLibraryAlbum(album: LibraryAlbum) {
+  return album.managed && (!album.sources.includes("readonly") || album.sources.includes("aurral"));
+}
+
 export const getCachedAlbumTracks = (
   album: LibraryAlbum | null | undefined,
   tracksById: Map<string, LibraryTrack>,
@@ -183,6 +194,13 @@ const RELEASE_TYPES: Partial<Record<string, string>> = {
   single: "Single",
   ep: "EP",
   broadcast: "Broadcast",
+};
+
+export const nativeTitleOf = (
+  entity: { metadata?: { nativeTitle?: unknown } | null } | null | undefined,
+) => {
+  const title = entity?.metadata?.nativeTitle;
+  return typeof title === "string" ? title : undefined;
 };
 
 const readTagReleaseType = (tags: unknown) => {

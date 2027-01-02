@@ -13,10 +13,10 @@ export const ALBUM_SORT_OPTIONS = [
   { value: "titleAsc", label: "Title (A-Z)" },
 ];
 export const ALBUM_RELEASE_TABS = [
-  { value: "all", label: "All" },
-  { value: "albums", label: "Albums" },
-  { value: "singles", label: "EPs & singles" },
-  { value: "compilations", label: "Compilations" },
+  { id: "all", label: "All" },
+  { id: "albums", label: "Albums" },
+  { id: "singles", label: "EPs & singles" },
+  { id: "compilations", label: "Compilations" },
 ];
 export const UNIFIED_FILTER_OPTIONS = [
   { value: "all", label: "All" },
@@ -39,7 +39,7 @@ const ACTIVE_ALBUM_LABELS: Partial<Record<string, string>> = {
   processing: "Queued",
 };
 
-export type SearchAlbumState =
+type SearchAlbumState =
   | { kind: "complete" }
   | { kind: "active"; label: string }
   | { kind: "waiting" }
@@ -130,7 +130,7 @@ export const searchTrackPayload = (track: SearchItem) =>
     artistMbid: track.artistMbid || "",
     albumMbid: track.albumMbid || "",
     trackMbid: track.trackMbid || "",
-    ...(track.youtubeId && { youtubeId: track.youtubeId }),
+    ...(track.sourceVideoId && { sourceVideoId: track.sourceVideoId }),
     releaseYear: track.releaseYear ? String(track.releaseYear) : null,
     durationMs: track.durationMs ?? null,
   });

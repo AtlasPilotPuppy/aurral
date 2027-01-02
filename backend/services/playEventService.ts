@@ -83,6 +83,19 @@ const getArtistsStmt = db.prepare<
   LIMIT @limit
 `);
 
+const getRecentArtistsStmt = db.prepare<
+  [number, number],
+  { artistName: string; mbid: string | null }
+>(`
+  SELECT artist AS artistName,
+         MAX(CASE WHEN LOWER(COALESCE(artist_mbid, '')) != '${VARIOUS_ARTISTS_MBID}' THEN artist_mbid END) AS mbid
+  FROM taste_plays
+  WHERE user_id = ?
+  GROUP BY artist COLLATE NOCASE
+  ORDER BY MAX(played_at) DESC
+  LIMIT ?
+`);
+
 const text = (value: unknown, max = 500) =>
   String(value || "")
     .trim()
@@ -200,7 +213,7 @@ export const getTopPlayedArtists = (
     since = 0,
   }: { limit?: number; halfLifeMs?: number; since?: number } = {},
 ) => {
-  const safeLimit = Math.min(100, Math.max(1, positiveInt(limit, 20)));
+  const safeLimit = Math.min(10_000, Math.max(1, positiveInt(limit, 20)));
   return getArtistsStmt
     .all({ userId, limit: safeLimit + 10, now: Date.now(), halfLifeMs: halfLifeMs ?? null, since })
     .filter((row) => !isVariousArtistsCredit(row.artist))
@@ -212,6 +225,12 @@ export const getTopPlayedArtists = (
       lastPlayedAt: Number(row.last_played_at) || null,
     }));
 };
+
+/** The artists someone played last, latest first. */
+export const getRecentlyPlayedArtists = (userId: number, limit: number) =>
+  getRecentArtistsStmt
+    .all(userId, limit)
+    .filter(({ artistName }) => !isVariousArtistsCredit(artistName));
 
 const insertEventStmt = db.prepare<
   [

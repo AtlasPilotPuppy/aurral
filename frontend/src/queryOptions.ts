@@ -2,7 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { parseResponse } from "hono/client";
 import { queryKeys } from "./queryClient.ts";
 import { artistsClient } from "./utils/api/clients/artists.ts";
-import { connectClient } from "./utils/api/clients/connect.ts";
+import { backupClient } from "./utils/api/clients/backup.ts";
 import { discoveryClient } from "./utils/api/clients/discovery.ts";
 import type { BrowseProvider } from "../../lib/browsePlaylists.ts";
 import { normalizeDiscoveryData } from "./utils/discoverUtils.ts";
@@ -12,16 +12,20 @@ import { usersClient } from "./utils/api/clients/users.ts";
 import { lookupAlbumsInLibraryBatch } from "./utils/api/endpoints/library.ts";
 export {
   playlistJobsQueryOptions,
-  playlistsContainingQueryOptions,
   pluginImportListsQueryOptions,
 } from "./utils/playlistQueryOptions.ts";
 
 type MaybeId = string | number | null | undefined;
 type MaybeText = string | null | undefined;
 
-export const connectStatusQueryOptions = queryOptions({
-  queryKey: queryKeys.connectStatus,
-  queryFn: ({ signal }) => parseResponse(connectClient.$get({}, { init: { signal } })),
+export {
+  connectAccountQueryOptions,
+  connectStatusQueryOptions,
+} from "./utils/connectQueryOptions.ts";
+
+export const connectBackupQueryOptions = queryOptions({
+  queryKey: queryKeys.connectBackup,
+  queryFn: ({ signal }) => parseResponse(backupClient.connect.$get({}, { init: { signal } })),
 });
 
 export const speakersQueryOptions = queryOptions({
@@ -52,10 +56,7 @@ export const listeningHistoryQueryOptions = (userId: MaybeId) =>
     staleTime: 30_000,
   });
 
-export {
-  playlistOrderQueryOptions,
-  playlistStatusQueryOptions,
-} from "./utils/playlistOrderQuery.ts";
+export { playlistStatusQueryOptions } from "./utils/playlistOrderQuery.ts";
 
 export const spotifyHistoryQueryOptions = (userId: MaybeId) =>
   queryOptions({
@@ -74,6 +75,16 @@ export const appSettingsQueryOptions = () =>
     staleTime: 30_000,
   });
 
+const CLIENT_TIME_ZONE_KEY = "aurral:tz";
+
+function getClientTimeZone(): string {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    if (timeZone) window.localStorage.setItem(CLIENT_TIME_ZONE_KEY, timeZone);
+  } catch {}
+  return timeZone;
+}
+
 export const exploreQueryOptions = (userId: MaybeId, category = "home", section?: string) =>
   queryOptions({
     queryKey: [...queryKeys.playlistShelf(userId), "explore", category, section],
@@ -85,7 +96,7 @@ export const exploreQueryOptions = (userId: MaybeId, category = "home", section?
             query: {
               category,
               section,
-              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              timeZone: getClientTimeZone(),
             },
           },
           { init: { signal } },
@@ -110,7 +121,7 @@ export const madeForYouQueryOptions = (userId: MaybeId) =>
     queryFn: ({ signal }) =>
       parseResponse(
         discoveryClient.playlists["made-for-you"].$get(
-          { query: { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } },
+          { query: { timeZone: getClientTimeZone() } },
           { init: { signal } },
         ),
       ),

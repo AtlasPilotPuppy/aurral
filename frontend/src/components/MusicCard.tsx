@@ -7,6 +7,7 @@ import { CatalogPlaybackButton } from "./CatalogPlaybackButton";
 import { playbackAction, type PlaybackControl } from "./playbackAction";
 import { OptionalLink } from "./RouteLink";
 import Tooltip from "./Tooltip";
+import { playlistDragProps } from "../utils/playlistDrag.ts";
 
 export type MusicLink = ComponentProps<typeof OptionalLink>["link"];
 
@@ -84,15 +85,28 @@ function useCardPlayback({ kind, playback, row, featured }: MusicCardProps) {
   return { button: playback, showLabel: !row && playback?.previewOnly };
 }
 
+function cardClass({ kind, row, featured, playback }: MusicCardProps) {
+  return [
+    `music-card music-card--${kind}`,
+    row ? "music-card--row" : "",
+    featured ? "music-card--featured" : "",
+    row && kind === "track" && playback?.previewOnly ? "is-preview" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function MusicCard(props: MusicCardProps) {
   const { kind, name, link, artwork, favorite, menu, detail, status, badge, row, featured } = props;
   const play = useCardPlayback(props);
+  const touch = useTouchControls();
   return (
     <article
-      className={`music-card music-card--${kind}${row ? " music-card--row" : ""}${featured ? " music-card--featured" : ""}`}
+      className={cardClass(props)}
       data-artwork-scope
       data-library-menu-target
       {...artworkHoverTint}
+      {...playlistDragProps((kind === "album" || kind === "track") && !touch, menu)}
     >
       <div className="music-card__cover" data-artwork>
         {artwork}

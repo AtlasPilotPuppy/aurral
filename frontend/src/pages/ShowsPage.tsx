@@ -1,6 +1,8 @@
+import { imageSizes } from "../../../lib/imageSizes.ts";
+import { GUEST } from "../utils/server.ts";
 import { Navigate, useParams } from "react-router";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { Music, AlertCircle } from "../components/icons";
+import { Music, AlertCircle, Ticket } from "../components/icons";
 import { SkeletonFeedPage } from "../components/Skeletons";
 import NearbyLocationControl from "../components/NearbyLocationControl";
 import RouteLink from "../components/RouteLink";
@@ -30,13 +32,16 @@ const SHOW_FILTER_MATCHERS: Partial<
   discover: (show) => show.sourceTypes?.some((sourceType) => sourceType !== "library"),
 };
 
+const showTintSource = (image?: string | null) => image && (imageSizes(image)[0]?.url ?? image);
+
 const showMonth = (show: NearbyShow) =>
   getShowDay(show)?.toLocaleDateString(undefined, { month: "long" }) ?? "Date to be announced";
 
 function resolveEmptyShowsMessage(showFilter: ShowsFilterId, locationLabel: string) {
-  if (showFilter === "library") return `No shows for Library artists near ${locationLabel}.`;
+  const collection = GUEST ? "saved" : "Library";
+  if (showFilter === "library") return `No shows for ${collection} artists near ${locationLabel}.`;
   if (showFilter === "discover") return `No shows for recommended artists near ${locationLabel}.`;
-  return `No shows for Library or recommended artists near ${locationLabel}.`;
+  return `No shows for ${collection} or recommended artists near ${locationLabel}.`;
 }
 
 type ListedShow = NonNullable<ReturnType<typeof useNearbyShows>["data"]>["shows"][number];
@@ -50,15 +55,17 @@ function resolveShowsTitle(showFilter: ShowsFilterId) {
 function ShowsPageHeader({
   showFilter,
   control,
+  failed,
 }: {
   showFilter: ShowsFilterId;
   control: ReturnType<typeof useNearbyShows>["control"];
+  failed: boolean;
 }) {
   return (
     <header className="feed-page__header">
       <div className="feed-page__title-row">
         <h1 className="page-title">Shows</h1>
-        <NearbyLocationControl {...control} />
+        {control.location || failed ? <NearbyLocationControl {...control} /> : null}
       </div>
       {control.location ? (
         <nav className="artist-tabs shows-page__filters" aria-label="Show filters">
@@ -160,16 +167,22 @@ function ShowsPage() {
     SHOWS_PAGE_LIMIT,
   );
   const { lead, shelf, groups } = splitFeed(shows, showMonth);
-  const tint = useCollectionTint(lead?.image);
+  const tint = useCollectionTint(showTintSource(lead?.image));
 
   if (!filterParam) return <Navigate to={`/shows/${DEFAULT_SHOWS_FILTER}`} replace />;
   if (showFilter !== filterParam) return <Navigate to={`/shows/${showFilter}`} replace />;
 
   return (
     <div className="feed-page shows-page" style={tint ? { "--collection-tint": tint } : undefined}>
-      <ShowsPageHeader showFilter={showFilter} control={control} />
+      <ShowsPageHeader showFilter={showFilter} control={control} failed={Boolean(showsError)} />
       {!showsLoading && !showsError && !control.location ? (
-        <p className="shows-location-description">Find concerts by artists you listen to.</p>
+        <StatePanel
+          icon={<Ticket />}
+          title="Find shows near you"
+          message="See concerts by artists you listen to."
+        >
+          <NearbyLocationControl {...control} />
+        </StatePanel>
       ) : (
         <ShowsPageBody
           showsLoading={showsLoading}

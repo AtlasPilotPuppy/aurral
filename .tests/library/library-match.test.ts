@@ -49,6 +49,8 @@ const LINKED_MBID = "55555555-5555-4555-8555-555555555555";
 const PICKED_GROUP = "66666666-6666-4666-8666-666666666661";
 const OTHER_GROUP = "66666666-6666-4666-8666-666666666662";
 const TAGGED_RELEASE = "66666666-6666-4666-8666-666666666670";
+const JAPANESE_MBID = "55555555-5555-4555-8555-55555555555a";
+const JAPANESE_GROUP = "66666666-6666-4666-8666-66666666666c";
 const MISSING_GROUP = "66666666-6666-4666-8666-666666666663";
 const ALBUM_ARTIST_MBID = "55555555-5555-4555-8555-555555555557";
 const TRACK_GROUP = "66666666-6666-4666-8666-666666666664";
@@ -63,12 +65,14 @@ const REMATCHED_GROUP = "66666666-6666-4666-8666-666666666666";
 const EDITION_GROUP = "66666666-6666-4666-8666-666666666668";
 const REPEAT_GROUP = "66666666-6666-4666-8666-666666666669";
 const RACE_GROUP = "66666666-6666-4666-8666-66666666666a";
+const UNTAGGED_GROUP = "66666666-6666-4666-8666-66666666666b";
 const OLD_EDITION = "77777777-7777-4777-8777-777777777772";
 const NEW_EDITION = "77777777-7777-4777-8777-777777777773";
 const REPEAT_OLD_EDITION = "77777777-7777-4777-8777-777777777774";
 const REPEAT_EDITION = "77777777-7777-4777-8777-777777777775";
 const RACE_OLD_EDITION = "77777777-7777-4777-8777-777777777776";
 const RACE_NEW_EDITION = "77777777-7777-4777-8777-777777777777";
+const UNTAGGED_EDITION = "77777777-7777-4777-8777-777777777778";
 const KEPT_RECORDING = "88888888-8888-4888-8888-888888888883";
 const DROPPED_RECORDING = "88888888-8888-4888-8888-888888888884";
 const ADDED_RECORDING = "88888888-8888-4888-8888-888888888885";
@@ -93,6 +97,7 @@ const editionRelease = (id: string, tracks: (string | number)[][], extra: object
 let providerAvailable = true;
 let server: { url: string; close: () => Promise<void> };
 let musicRoot: string;
+const artistSearches: (string | null)[] = [];
 
 beforeAll(async () => {
   resetDatabase(db);
@@ -113,11 +118,18 @@ beforeAll(async () => {
         ],
       },
       [OTHER_MBID]: { id: OTHER_MBID, name: "Other Artist" },
+      [JAPANESE_MBID]: { id: JAPANESE_MBID, name: "Hikaru Utada", nativeName: "宇多田ヒカル" },
       [REMATCHED_MBID]: { id: REMATCHED_MBID, name: "Rematched Artist" },
     };
     const groups: Record<string, object> = {
       [PICKED_GROUP]: { id: PICKED_GROUP, title: "Picked Album", releases: [] },
       [OTHER_GROUP]: { id: OTHER_GROUP, title: "Picked Album Live", releases: [] },
+      [JAPANESE_GROUP]: {
+        id: JAPANESE_GROUP,
+        title: "First Love",
+        nativeTitle: "初恋",
+        releases: [],
+      },
       [REMATCHED_GROUP]: { id: REMATCHED_GROUP, title: "Rematched Album", releases: [] },
       [TRACK_GROUP]: {
         id: TRACK_GROUP,
@@ -191,6 +203,19 @@ beforeAll(async () => {
           ),
         ],
       },
+      [UNTAGGED_GROUP]: {
+        id: UNTAGGED_GROUP,
+        title: "Untagged Album",
+        artistId: KNOWN_MBID,
+        artists: [{ id: KNOWN_MBID, name: "Known Artist" }],
+        releases: [
+          editionRelease(UNTAGGED_EDITION, [
+            [KEPT_RECORDING, "Kept Song"],
+            [ADDED_RECORDING, "Added Song"],
+            [DROPPED_RECORDING, "Dropped Song"],
+          ]),
+        ],
+      },
       [RACE_GROUP]: {
         id: RACE_GROUP,
         title: "Race Album",
@@ -214,6 +239,7 @@ beforeAll(async () => {
     if (url.pathname.startsWith("/v1/album/"))
       body = groups[url.pathname.split("/")[3] ?? ""] || null;
     if (url.pathname === "/v1/search/artist") {
+      artistSearches.push(url.searchParams.get("q"));
       body = {
         artists:
           url.searchParams.get("q") === "Wrongly Matched"
@@ -297,6 +323,8 @@ const app = signedInAs(testUser(1, { role: "admin" })).route("/", api);
 const matchResult = v.looseObject({
   id: v.optional(v.number()),
   merged: v.optional(v.boolean()),
+  name: v.optional(v.string()),
+  title: v.optional(v.string()),
   musicbrainzName: v.optional(v.nullable(v.string())),
 });
 
@@ -365,6 +393,13 @@ test("a user can link an unmatched artist to a MusicBrainz ID", async () => {
   const marks = (table: string) =>
     db.prepare(`SELECT COUNT(*) FROM ${table} WHERE entity_key = ?`).pluck().get(key);
   assert.deepEqual([marks("subsonic_stars"), marks("subsonic_ratings")], [1, 1]);
+});
+
+test("matching music under its original name answers with the English one", async () => {
+  const { artist, album } = createArtist("宇多田ヒカル");
+  db.prepare("UPDATE library_albums SET title = '初恋' WHERE id = ?").run(album.id);
+  assert.equal((await updateMbid(artist.id, JAPANESE_MBID)).body.name, "Hikaru Utada");
+  assert.equal((await updateReleaseGroup(album.id, JAPANESE_GROUP)).body.title, "First Love");
 });
 
 test("linking to an MBID already in the library merges the albums into that artist", async () => {
@@ -437,6 +472,45 @@ test("clearing a wrong automatic match keeps the artist unmatched on later scans
   assert.equal(later.metadataResolved, false);
   assert.equal(response.status, 200);
   assert.equal(artistRow(artist.id).mbid, null);
+});
+
+test("an artist with no match is searched again only when its albums change or on a full scan", async () => {
+  const name = "Nobody Knows This Artist";
+  const { artist } = createArtist(name);
+  const searchesDuringScan = async (options: { force?: boolean } = {}) => {
+    // The hourly cache cleanup can drop a search answer long before it expires.
+    db.prepare("DELETE FROM metadata_response_cache").run();
+    provider.clearMetadataProviderCaches();
+    artistSearches.length = 0;
+    await indexService.scanConfiguredLibrary({ musicRoot, includeReadOnly: false, ...options });
+    return artistSearches.filter((query) => query === name).length;
+  };
+
+  assert.equal(await searchesDuringScan(), 1);
+  assert.equal(await searchesDuringScan(), 0);
+  assert.equal(await searchesDuringScan({ force: true }), 1);
+
+  const album = libraryStore.upsertLibraryAlbum({
+    identityKey: "album-added-later",
+    artistId: artist.id,
+    title: "Added Later",
+  });
+  const track = libraryStore.upsertLibraryTrack({
+    identityKey: "track-added-later",
+    title: "Added Later",
+    artistName: name,
+  });
+  libraryStore.linkLibraryAlbumTrack({ albumId: album.id, trackId: track.id, trackNumber: 1 });
+  libraryStore.upsertLibraryMediaFile({
+    trackId: track.id,
+    albumId: album.id,
+    source: "readonly",
+    path: "/library/added-later.flac",
+    available: true,
+  });
+
+  assert.equal(await searchesDuringScan(), 1);
+  assert.equal(await searchesDuringScan(), 0);
 });
 
 test("MBID edits are rejected without changing the artist when they cannot be verified", async () => {
@@ -1041,4 +1115,48 @@ test("concurrent edition switches serialize so files match the saved edition", a
   assert.equal(keptTags.mbReleaseId, RACE_NEW_EDITION);
   const droppedTags = (await parseFile(dropped)).common;
   assert.equal(droppedTags.mbReleaseId, RACE_OLD_EDITION);
+});
+
+test("refreshing tags after Match album writes the album's tags the first time", async () => {
+  const root = resolveDownloadRoot();
+  const folder = path.join(root, "Known Artist", "Source Name");
+  const tags = (title: string, track: string) => ({
+    artist: "Known Artist",
+    album: "Source Name",
+    title,
+    track,
+  });
+  const kept = await writeFlacFixture(path.join(folder, "01.flac"), tags("Kept Song", "1"));
+  const added = await writeFlacFixture(
+    path.join(folder, "02.flac"),
+    tags('Added Song - From "Film"/Soundtrack Version', "2"),
+  );
+  const other = await writeFlacFixture(path.join(folder, "03.flac"), tags("Another Song", "3"));
+  const before = await readFile(other);
+  await indexService.scanConfiguredLibrary({ musicRoot: root, includeReadOnly: false });
+  const albumId = db
+    .prepare<[string], number>("SELECT album_id FROM library_media_files WHERE path = ?")
+    .pluck();
+  await updateReleaseGroup(albumId.get(kept)!, UNTAGGED_GROUP);
+
+  const response = await app.request(`/library/albums/${albumId.get(kept)}/refresh-tags`, {
+    method: "POST",
+  });
+
+  assert.deepEqual(await response.json(), {
+    success: true,
+    releaseMbid: UNTAGGED_EDITION,
+    retag: { updated: 2, unchanged: ["Another Song"], failed: [] },
+  });
+  const written = await Promise.all(
+    [kept, added].map(async (file) => (await parseFile(file)).common),
+  );
+  assert.deepEqual(
+    written.map(({ title, mbRecordingId, mbReleaseId }) => [title, mbRecordingId, mbReleaseId]),
+    [
+      ["Kept Song", KEPT_RECORDING, UNTAGGED_EDITION],
+      ["Added Song", ADDED_RECORDING, UNTAGGED_EDITION],
+    ],
+  );
+  assert.deepEqual(await readFile(other), before);
 });

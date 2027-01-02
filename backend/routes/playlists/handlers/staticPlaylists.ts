@@ -67,7 +67,6 @@ const playlistTrack = v.object({
   trackMbid: text,
   recordingMbid: text,
   recordingId: text,
-  youtubeId: text,
   mbid: text,
   releaseMbid: text,
   releaseYear: text,
@@ -83,6 +82,7 @@ const playlistTrack = v.object({
   path: text,
   libraryTrackId: text,
   libraryAlbumId: text,
+  sourceVideoId: text,
 });
 const playlistTracks = v.nullish(v.array(playlistTrack));
 

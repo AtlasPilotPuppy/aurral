@@ -49,20 +49,20 @@ const requestTrack = async (body: Record<string, unknown>) => {
 
 const storedVideo = (jobId: string) =>
   db
-    .prepare<unknown[], { youtube_id: string | null }>(
-      "SELECT youtube_id FROM download_jobs WHERE id = ?",
+    .prepare<unknown[], { source_video_id: string | null }>(
+      "SELECT source_video_id FROM download_jobs WHERE id = ?",
     )
-    .get(jobId)?.youtube_id;
+    .get(jobId)?.source_video_id;
 
 test("a track requested with a YouTube video id keeps that video on its job", async () => {
-  const { status, jobId } = await requestTrack({ youtubeId: "dWRCooFKk3c" });
+  const { status, jobId } = await requestTrack({ sourceVideoId: "dWRCooFKk3c" });
 
   assert.equal(status, 202);
   assert.equal(storedVideo(jobId), "dWRCooFKk3c");
 });
 
 test("something that is not a video id is ignored, and a plain request has none", async () => {
-  const bad = await requestTrack({ youtubeId: "https://youtu.be/dWRCooFKk3c" });
+  const bad = await requestTrack({ sourceVideoId: "https://youtu.be/dWRCooFKk3c" });
   const plain = await requestTrack({ trackName: "Another Song" });
 
   assert.equal(bad.status, 202);

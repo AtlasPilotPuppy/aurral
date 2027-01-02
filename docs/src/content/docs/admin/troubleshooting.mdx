@@ -5,9 +5,13 @@ description: Fixes for common setup and runtime problems.
 
 Start with **Settings > System > Storage > Run checks**. Most file problems show up there with the exact path and a suggested fix.
 
+If search, artist info, artwork, or Connect stops working, check [status.aurral.org](https://status.aurral.org/) first. It shows whether Aurral's online services are working.
+
 ## Read the log
 
-Open **Settings > System > Logs**. **Problems** groups the warnings and errors from the last day, with how often each happened. Select one to see its lines. **Download** saves the last day of the log, and **Copy problems** copies its warnings and errors. Passwords, tokens, and API keys are masked before they are saved, so the log is safe to attach to an issue.
+Open **Settings > System > Logs**. **Problems** groups the warnings and errors from the last day, with how often each happened. Select one to see its lines. **Download** saves the last day of the log, and **Copy problems** copies its warnings and errors. Passwords, tokens, and API keys are masked before they are saved, so the log is safe to attach to an issue. It does include the IP addresses of [failed sign-ins](/admin/users/#block-repeated-failed-sign-ins). Remove them first if you want to keep them private.
+
+If Aurral stops answering for two seconds or more, the log says how long it froze, how much memory it used, and what it was working on. Include those lines when you report that Aurral is slow.
 
 Once you've dealt with the problems listed, **Start fresh** hides them so only new ones show, in the Problems view and the agent links. Nothing is deleted, and **Show earlier** brings them back.
 
@@ -65,6 +69,13 @@ If a track is still missing, find it under **Open Activity > Missing**. Select *
 ## Browse folders does not show my media folder
 
 Navigate up to `/` to see your container mounts. If you set `FILE_BROWSE_ROOTS`, add your media mount to it (for example `FILE_BROWSE_ROOTS=/music`) or remove the variable and recreate the container. See [Environment variables](/admin/environment/#mounts-and-permissions).
+
+## Settings say the storage is disconnected
+
+The drive or network share behind the Library folder went away while Aurral was running. Saving settings and downloading need it.
+
+1. Reconnect or remount it on the host, and check that the folder opens there.
+2. Restart Aurral's container. A running container keeps the old connection.
 
 ## Files or playlists do not appear in a media server
 
@@ -179,13 +190,24 @@ docker stats --no-stream <container>
 2. Restart Aurral.
 3. Read the container logs.
 
-## Aurral 3 says it can't open the database
+## Aurral says the database is from before Aurral 3.0
 
-These steps apply only to an unfinished upgrade from Aurral 2. Aurral 3 stops before changing a database that still needs Aurral 2 to finish upgrading it.
+Aurral 3.5 is the last version that upgrades a database from Aurral 2 or an early 3.0 nightly. Newer versions stop before changing it. A backup from one of those versions needs the same steps before you can restore it.
 
-1. Change the image to `ghcr.io/lklynet/aurral:2` and start it with the same `./config`.
-2. Wait a few minutes after it starts.
-3. Change the image back and start Aurral 3.
+1. Change the image to `ghcr.io/lklynet/aurral:3.5` and start it with the same `./config`.
+2. Wait until you can sign in.
+3. Change the image back and start Aurral.
+
+If 3.5 can't open the database either, start `ghcr.io/lklynet/aurral:2` for a few minutes first, then 3.5.
+
+## Go back to an older version
+
+The older version may still open your current data, so try that first. If it doesn't work, use the copy Aurral saved before the upgrade. You lose changes made since then, but not your music files.
+
+1. Stop Aurral.
+2. Move `aurral.db`, `aurral.db-wal`, and `aurral.db-shm` out of your config folder and keep them somewhere safe. If you set `AURRAL_DB_PATH`, they are in that folder instead.
+3. Copy the newest `backups/before-upgrade-<number>.db` to where `aurral.db` was, and name it `aurral.db`.
+4. Start the older image. On a [server without Docker](/getting-started/server/#update), run `aurral update` with the older version number, then `aurral up`.
 
 ## Roll back to Aurral 2
 

@@ -1,41 +1,14 @@
-import { catalogIdentity } from "../../lib/catalogFavorite.ts";
+import type { BrowseProvider } from "../../lib/browsePlaylists.ts";
+import {
+  catalogFavorite,
+  catalogIdentity,
+  type CatalogFavorite,
+} from "../../lib/catalogFavorite.ts";
 import * as v from "valibot";
-import { BROWSE_PROVIDERS } from "../../lib/browsePlaylists.ts";
-import { UUID_REGEX } from "../../lib/uuid.ts";
+export { catalogFavorite, type CatalogFavorite } from "../../lib/catalogFavorite.ts";
 import { db, dbHelpers } from "../config/db-sqlite.ts";
 import type { SubsonicStarsRow } from "../db/rows.ts";
 import { touchStars } from "./starChanges.ts";
-
-const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500));
-const mbid = v.pipe(v.string(), v.regex(UUID_REGEX), v.toLowerCase());
-export const catalogFavorite = v.variant("kind", [
-  v.object({ kind: v.literal("artist"), id: mbid, name }),
-  v.object({
-    kind: v.literal("album"),
-    id: mbid,
-    name,
-    artistName: name,
-    artistId: v.nullish(mbid),
-  }),
-  v.object({
-    kind: v.literal("playlist"),
-    id: name,
-    provider: v.picklist(BROWSE_PROVIDERS),
-    name,
-    curator: v.nullish(name),
-    trackCount: v.nullish(v.pipe(v.number(), v.integer(), v.minValue(0))),
-    artworkUrl: v.nullish(
-      v.pipe(
-        v.string(),
-        v.maxLength(2048),
-        v.transform((url) =>
-          /^https:\/\/(?:[\w-]+\.)?dzcdn\.net\/images\//i.test(url) ? url : null,
-        ),
-      ),
-    ),
-  }),
-]);
-export type CatalogFavorite = v.InferOutput<typeof catalogFavorite>;
 
 const save = db.prepare(`
  INSERT INTO subsonic_stars(user_id,entity_kind,entity_key,created_at,catalog_json)
@@ -104,7 +77,10 @@ const list = db.prepare<
  FROM subsonic_stars s
  LEFT JOIN library_artists ar ON s.entity_kind='artist' AND ar.identity_key=s.entity_key
  LEFT JOIN library_albums al ON s.entity_kind='album' AND al.identity_key=s.entity_key
- WHERE s.user_id=? AND s.entity_kind IN ('artist','album','playlist')
+ WHERE s.user_id=? AND (
+   s.entity_kind IN ('artist','album','playlist')
+   OR (s.entity_kind='song' AND s.catalog_json IS NOT NULL)
+ )
  ORDER BY s.created_at DESC
 `);
 export function getCatalogFavorites(userId: number) {
@@ -112,7 +88,7 @@ export function getCatalogFavorites(userId: number) {
   const favorites: CatalogFavorite[] = [];
   for (const row of list.all(userId)) {
     keys.push(row.entity_kind + ":" + row.entity_key);
-    if (row.owned || !row.catalog_json) continue;
+    if (row.owned || !row.catalog_json || row.entity_kind === "song") continue;
     const item = readFavorite(row.catalog_json);
     if (item) favorites.push(item);
   }
@@ -122,7 +98,7 @@ export function getCatalogFavorites(userId: number) {
 const playlistKeys = db.prepare<[number], Pick<SubsonicStarsRow, "entity_key">>(
   "SELECT entity_key FROM subsonic_stars WHERE user_id=? AND entity_kind='playlist'",
 );
-export function favoritePlaylistIds(userId: number, provider: (typeof BROWSE_PROVIDERS)[number]) {
+export function favoritePlaylistIds(userId: number, provider: BrowseProvider) {
   const prefix = provider + ":";
   return new Set(
     playlistKeys

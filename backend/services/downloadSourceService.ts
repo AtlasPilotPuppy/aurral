@@ -1,7 +1,7 @@
 import { isOwnKey } from "../../lib/ownKey.ts";
 import { dbOps } from "../db/helpers/index.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
-import { getDownloadClient, getUsenetClient } from "./download/downloadClientSettings.ts";
+import { getDownloadClients, usenetClientOf } from "./download/downloadClientSettings.ts";
 import { activePluginSources, pluginSourceLabel } from "./plugins/pluginStore.ts";
 import type { DownloadJob } from "./downloadJobs/downloadTracker.ts";
 
@@ -27,111 +27,54 @@ function normalizeAlbumPriority(value: unknown) {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
 }
 
-function getIntegrations() {
-  return dbOps.getSettings().integrations;
-}
+const ranks = (
+  settings: { priority?: unknown; albumPriority?: unknown } | undefined,
+  fallback: number,
+) => ({
+  priority: normalizePriority(settings?.priority, fallback),
+  albumPriority: normalizeAlbumPriority(settings?.albumPriority),
+});
 
-function isSlskdEnabled() {
-  const slskd = getIntegrations().slskd || {};
-  return slskd.enabled === true;
-}
-
-function getSlskdPriority() {
-  const slskd = getIntegrations().slskd || {};
-  return normalizePriority(slskd.priority, 10);
-}
-
-function getUsenetPriority() {
-  const { key } = getUsenetClient();
-  return normalizePriority(dbOps.getSettings().integrations[key]?.priority, 20);
-}
-
-function getTidarrPriority() {
-  return normalizePriority(getIntegrations().tidarr?.priority, 20);
-}
-
-function getUsenetAlbumPriority() {
-  const { key } = getUsenetClient();
-  return normalizeAlbumPriority(dbOps.getSettings().integrations[key]?.albumPriority);
-}
-
-function getDeemixPriority() {
-  const deemix = getIntegrations().deemix || {};
-  return normalizePriority(deemix.priority, 15);
-}
-
-function getYtdlpPriority() {
-  const ytdlp = getIntegrations().ytdlp || {};
-  return normalizePriority(ytdlp.priority, 50);
-}
-
-export function getDownloadSourceStatus() {
-  const slskdClient = getDownloadClient("slskd");
-  const nzbgetClient = getDownloadClient("nzbget");
-  const sabnzbdClient = getDownloadClient("sabnzbd");
-  const tidarrClient = getDownloadClient("tidarr");
-  const ytdlpClient = getDownloadClient("ytdlp");
-  const deemixClient = getDownloadClient("deemix");
-  const qbittorrentClient = getDownloadClient("qbittorrent");
-  const slskdConfigured = isSlskdEnabled() && slskdClient.isConfigured();
+function getDownloadSourceStatus() {
+  const { integrations } = dbOps.getSettings();
+  const clients = getDownloadClients();
+  const slskdEnabled = integrations.slskd?.enabled === true;
+  const usenetSettings = integrations[usenetClientOf(clients).key];
   const prowlarrConfigured = prowlarrClient.isConfigured();
-  const nzbgetConfigured = nzbgetClient.isConfigured();
-  const sabnzbdConfigured = sabnzbdClient.isConfigured();
-  const tidarrConfigured = tidarrClient.isConfigured();
+  const nzbgetConfigured = clients.nzbget.isConfigured();
+  const sabnzbdConfigured = clients.sabnzbd.isConfigured();
   const usenetConfigured = prowlarrConfigured && (nzbgetConfigured || sabnzbdConfigured);
-  const ytdlpConfigured = ytdlpClient.isConfigured();
-  const deemixConfigured = deemixClient.isConfigured();
-  const qbittorrentConfigured = prowlarrConfigured && qbittorrentClient.isConfigured();
   return {
     slskd: {
       id: "slskd" as const,
       label: SOURCE_LABELS.slskd,
-      enabled: isSlskdEnabled(),
-      configured: slskdConfigured,
-      priority: getSlskdPriority(),
-      albumPriority: normalizeAlbumPriority(getIntegrations().slskd?.albumPriority),
+      enabled: slskdEnabled,
+      configured: slskdEnabled && clients.slskd.isConfigured(),
+      ...ranks(integrations.slskd, 10),
     },
     usenet: {
       id: "usenet" as const,
       label: SOURCE_LABELS.usenet,
       enabled: usenetConfigured,
       configured: usenetConfigured,
-      priority: getUsenetPriority(),
-      albumPriority: getUsenetAlbumPriority(),
+      ...ranks(usenetSettings, 20),
       prowlarrConfigured,
       nzbgetConfigured,
       sabnzbdConfigured,
     },
-    tidarr: {
-      id: "tidarr" as const,
-      label: SOURCE_LABELS.tidarr,
-      enabled: getIntegrations().tidarr?.enabled === true,
-      configured: tidarrConfigured,
-      priority: getTidarrPriority(),
-      albumPriority: normalizeAlbumPriority(getIntegrations().tidarr?.albumPriority),
-    },
-    deemix: {
-      id: "deemix" as const,
-      label: SOURCE_LABELS.deemix,
-      enabled: deemixClient.isEnabled(),
-      configured: deemixConfigured,
-      priority: getDeemixPriority(),
-      albumPriority: normalizeAlbumPriority(getIntegrations().deemix?.albumPriority),
-    },
     ytdlp: {
       id: "ytdlp" as const,
       label: SOURCE_LABELS.ytdlp,
-      enabled: ytdlpClient.isEnabled(),
-      configured: ytdlpConfigured,
-      priority: getYtdlpPriority(),
+      enabled: clients.ytdlp.isEnabled(),
+      configured: clients.ytdlp.isConfigured(),
+      priority: normalizePriority(integrations.ytdlp?.priority, 50),
     },
     qbittorrent: {
       id: "qbittorrent" as const,
       label: SOURCE_LABELS.qbittorrent,
-      enabled: qbittorrentClient.getStatus().enabled,
-      configured: qbittorrentConfigured,
-      priority: normalizePriority(getIntegrations().qbittorrent?.priority, 30),
-      albumPriority: normalizeAlbumPriority(getIntegrations().qbittorrent?.albumPriority),
+      enabled: clients.qbittorrent.getStatus().enabled,
+      configured: prowlarrConfigured && clients.qbittorrent.isConfigured(),
+      ...ranks(integrations.qbittorrent, 30),
     },
   };
 }
@@ -151,8 +94,6 @@ export function getEnabledDownloadSources(order: SourceOrder = "track") {
   const sources = [];
   if (status.slskd.configured) sources.push(status.slskd);
   if (status.usenet.configured) sources.push(status.usenet);
-  if (status.tidarr.configured) sources.push(status.tidarr);
-  if (status.deemix.configured) sources.push(status.deemix);
   if (status.ytdlp.configured) sources.push(status.ytdlp);
   if (status.qbittorrent.configured) sources.push(status.qbittorrent);
   sources.push(...activePluginSources());
@@ -170,22 +111,20 @@ export function getSourceSearchLimit(sourceId: string | null) {
   return (sourceId && worker.searchLimits?.[sourceId]) || declared || worker.concurrency;
 }
 
-const ALBUM_GRAB_SOURCE_IDS = ["slskd", "usenet", "tidarr", "deemix", "qbittorrent"];
+const ALBUM_GRAB_SOURCE_IDS = ["slskd", "usenet", "qbittorrent"];
 
 // Sources whose search knows the quality a track already has, so an upgrade
 // asks them only for better copies.
 export const upgradeSourceIds = () => [
   "slskd",
   "usenet",
-  "tidarr",
-  "deemix",
   "qbittorrent",
   ...activePluginSources()
     .filter((source) => source.upgrades)
     .map((source) => source.id),
 ];
 
-type SourceRequest = Partial<Pick<DownloadJob, "requestKind">> | null | undefined;
+type SourceRequest = Partial<Pick<DownloadJob, "requestKind" | "sourceVideoId">> | null | undefined;
 type EnabledSource = ReturnType<typeof getEnabledDownloadSources>[number];
 
 const servesTracks = (source: EnabledSource) => !("keeps" in source && source.keeps);
@@ -196,7 +135,12 @@ export function exclusiveAlbumSource(sources = getEnabledDownloadSources("album"
 
 export function sourcesFor(job: SourceRequest, order: SourceOrder = "track") {
   const sources = getEnabledDownloadSources(order);
-  if (job?.requestKind !== "album") return sources.filter(servesTracks);
+  if (job?.requestKind !== "album") {
+    const trackSources = sources.filter(servesTracks);
+    if (!job?.sourceVideoId) return trackSources;
+    // The video an import named comes before any search.
+    return trackSources.toSorted((a, b) => Number(b.id === "ytdlp") - Number(a.id === "ytdlp"));
+  }
   const exclusive = exclusiveAlbumSource(sources);
   return exclusive ? [exclusive] : sources;
 }
@@ -230,8 +174,6 @@ export function getDownloadSourceNotConfiguredMessage() {
   const pieces = [];
   if (!status.slskd.configured) pieces.push("slskd");
   if (!status.usenet.configured) pieces.push("Prowlarr + SABnzbd/NZBGet");
-  if (!status.tidarr.configured) pieces.push("Tidarr");
-  if (!status.deemix.configured) pieces.push("deemix");
   if (!status.ytdlp.configured) pieces.push("yt-dlp");
   if (!status.qbittorrent.configured) pieces.push("Prowlarr + qBittorrent");
   return `No download source is configured. Configure ${pieces.join(" or ")} in Settings → Downloads, or turn on a download source plugin, to enable downloads for flows and playlists.`;

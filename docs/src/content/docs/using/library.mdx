@@ -15,6 +15,7 @@ On **Albums** or **Tracks**, choose **Shuffle all** or open the three-dot menu b
 
 - **Right-click** (or press and hold on mobile) any artist, album, or track to open its menu — add to playlists, start radio, view file info, change artwork, or remove it.
 - Open an artist from **Library** to start with your tracks and albums. **All tracks** opens the artist’s full track list in Library. Choose **Popular** or **Albums** to explore their catalog on the [same artist page](/using/discover/#artist-pages-and-videos).
+- **Names in other languages:** Artists, albums and songs use their English name when they have one, with the original underneath. Search for either. Downloaded files are tagged with the English name.
 - **Custom artwork:** Aurral uses embedded art or `cover.jpg` beside your tracks first, falling back to metadata art (and saving `cover.jpg` for new downloads so other apps see it too). Want a different cover? Choose **Change artwork** in the album menu.
 
 ## Add music
@@ -48,7 +49,7 @@ In **Settings > Library > Default rules**, admins can choose **New releases only
 When you download an album, Aurral watches the album and all its tracks. Download a single track and Aurral watches just that track. Neither action follows the artist.
 
 - **Missing tracks on an album?** Use the album's download button to get the rest, or choose **Add to Library** for a single missing song.
-- **Keep a copy as-is:** Choose **More > Manage > Stop watching album** or **Stop watching track**. Aurral keeps your files and cancels unfinished downloads. A crossed-out eye marks music you stopped watching. Those tracks stay out of **Missing tracks** and automatic upgrades.
+- **Keep a copy as-is:** Choose **More > Manage > Stop watching album** or **Stop watching track**. Aurral keeps your files and cancels unfinished downloads. A crossed-out eye marks music in your Library that Aurral is not watching. Missing music has no eye. On an album you watch, the eye marks the tracks you left out. Those tracks stay out of **Missing tracks** and automatic upgrades.
 
 Aurral retries missing tracks on watched albums and failed individual track requests once a day. If you cancel a download, choose **Retry** to start searching again.
 
@@ -93,7 +94,7 @@ If an import or cleanup reports **No MusicBrainz match**, you can correct the fi
 
 Want Aurral to play a collection you organize yourself (like a Lidarr folder or hand-curated archive) without touching it? Add it under **Settings > Library > Add read-only**.
 
-Aurral leaves these files in place for playback, playlists and Flows. Following an artist or requesting missing tracks puts new downloads in the Library folder. To keep the source untouched, leave it read-only and skip **Move into Library**. In Docker, [mount the folder read-only](/getting-started/storage/#mount-a-read-only-folder) too.
+Downloads wait until the first scan of a new folder ends, so Aurral uses what the folder holds instead of downloading it. Aurral leaves these files in place for playback, playlists and Flows. Following an artist or requesting missing tracks puts new downloads in the Library folder. To keep the source untouched, leave it read-only and skip **Move into Library**. In Docker, [mount the folder read-only](/getting-started/storage/#mount-a-read-only-folder) too.
 
 Open a read-only folder under **Folders** to see its full path. **Remove folder** takes the music out of Aurral and leaves files on disk. Tracks needed by playlists and flows may download again. If the folder is inside the Library folder, **Manage folder** hands those files over to Aurral instead.
 
@@ -109,6 +110,8 @@ To hand an existing folder over to Aurral so it can organize, tag, and upgrade t
 Choose **Review import** to check the source, destination, file handling and what to watch. **Edit choices** takes you back. **Start import** keeps your originals. **Move and import** moves the files, including any in a read-only folder you selected.
 
 Check the import summary for skipped files and duplicates. If you see **Remove source files**, review the list before confirming. This deletes the listed source files after checking them against the Library copies.
+
+When one of your files is better than the Library's copy, choose **Replace** next to **Skipped**. Aurral deletes the Library's copy and files yours under the same name. Favorites, play counts and playlists stay with the track. If either file changed since the import, nothing happens to it. If a skipped file's name is taken by a file Aurral can't match to the track, rename or remove one of them yourself.
 
 ## Clean up the Library
 

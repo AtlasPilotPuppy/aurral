@@ -16,7 +16,14 @@ import {
 } from "../../backend/services/libraryMediaStore.ts";
 import { dbOps, userOps } from "../../backend/db/helpers/index.ts";
 import tracks from "../../backend/routes/library/handlers/tracks.ts";
-import { clearTrackMonitoringExclusion } from "../../backend/services/monitoringStore.ts";
+import {
+  clearTrackMonitoringExclusion,
+  isAlbumMonitoringExcluded,
+} from "../../backend/services/monitoringStore.ts";
+import {
+  getLibraryManagementEntry,
+  setLibraryManagement,
+} from "../../backend/services/libraryManagementStore.ts";
 import { flowPlaylistConfig } from "../../backend/services/playlists/flowPlaylistConfig.ts";
 import { playlistManager } from "../../backend/services/playlists/playlistManager.ts";
 import {
@@ -33,6 +40,37 @@ import {
 import { createMockHttpServer } from "../helpers/backendTestHarness.ts";
 import { signedInAs } from "../helpers/honoApp.ts";
 import { resolveDownloadRoot } from "../../backend/services/downloadPaths.ts";
+import { processPipelineJob } from "../../backend/services/downloadPipelineWorker.ts";
+import { downloadPipelineQueue } from "../../backend/services/jobs/queues.ts";
+import type { PipelinePayload } from "../../backend/services/downloadPipeline.ts";
+
+const deferred = () => Promise.withResolvers<void>();
+
+// Runs one pipeline step the way the worker claims it, so its queue row is
+// running while the step is gated.
+async function runningStep(jobId: string, playlistGeneration: number) {
+  const started = deferred();
+  const release = deferred();
+  const queuedId = downloadPipelineQueue.enqueue({
+    jobId,
+    playlistId: "library",
+    playlistGeneration,
+    phase: "search",
+  });
+  const claimed = downloadPipelineQueue.claim();
+  assert.ok(claimed, "Expected the queued pipeline step to be claimed");
+  assert.equal(claimed.id, queuedId);
+  const processing = processPipelineJob(claimed.payload as PipelinePayload, {
+    async processPipelinePayload() {
+      started.resolve();
+      await release.promise;
+      return null;
+    },
+    async continuePipeline() {},
+  });
+  await started.promise;
+  return { release, processing, claimed };
+}
 
 async function downloadsDir() {
   const root = resolveDownloadRoot();
@@ -388,6 +426,89 @@ test("deletes a library file committed while track removal waits for its lock", 
   }
 });
 
+test(
+  "deleting a track with finished jobs does not wait for another track's running step",
+  { timeout: 5000 },
+  async () => {
+    const { mbid, filePath, track, cleanup } = await createTrackedFileFixture({
+      prefix: "unrelated-step",
+      files: ["01 Track.flac"],
+    });
+    const doneJobId = downloadTracker.addJob(
+      { artistName: "Artist", trackName: "Track", trackMbid: mbid },
+      "library",
+    );
+    assert.ok(doneJobId != null);
+    downloadTracker.setDone(doneJobId, filePath, "Album");
+    const failedJobId = downloadTracker.addJob(
+      { artistName: "Artist", trackName: "Track", trackMbid: mbid },
+      "library",
+    );
+    assert.ok(failedJobId != null);
+    downloadTracker.setFailed(failedJobId, "no source");
+    const otherJobId = downloadTracker.addJob(
+      { artistName: "Artist", trackName: "Other Track", trackMbid: `${mbid}-other` },
+      "library",
+    );
+    assert.ok(otherJobId != null);
+    const otherJob = downloadTracker.getJob(otherJobId);
+    assert.ok(otherJob != null);
+
+    const step = await runningStep(otherJobId, otherJob.playlistGeneration);
+    let deletion: ReturnType<typeof libraryManager.deleteTrack> | null = null;
+    try {
+      deletion = libraryManager.deleteTrack(String(track.id));
+      assert.deepEqual(await deletion, { success: true });
+      await assert.rejects(() => access(filePath));
+      assert.equal(downloadTracker.getJob(doneJobId), null);
+      assert.equal(downloadTracker.getJob(failedJobId), null);
+      assert.notEqual(downloadTracker.getJob(otherJobId), null);
+    } finally {
+      step.release.resolve();
+      await Promise.allSettled([step.processing, deletion].filter(Boolean));
+      step.claimed.ack();
+      await cleanup([doneJobId, failedJobId, otherJobId]);
+    }
+  },
+);
+
+test("deleting a track waits for its own job's running step", { timeout: 5000 }, async () => {
+  const { mbid, filePath, track, cleanup } = await createTrackedFileFixture({
+    prefix: "own-step",
+    files: ["01 Track.flac"],
+  });
+  const jobId = downloadTracker.addJob(
+    { artistName: "Artist", trackName: "Track", trackMbid: mbid },
+    "library",
+  );
+  assert.ok(jobId != null);
+  const job = downloadTracker.getJob(jobId);
+  assert.ok(job != null);
+
+  const step = await runningStep(jobId, job.playlistGeneration);
+  let deletion: ReturnType<typeof libraryManager.deleteTrack> | null = null;
+  let completed = false;
+  try {
+    deletion = libraryManager.deleteTrack(String(track.id));
+    void deletion.then(() => {
+      completed = true;
+    });
+    await new Promise(setImmediate);
+    assert.equal(isDownloadJobCancelled(jobId), true);
+    assert.equal(completed, false);
+    step.release.resolve();
+    await step.processing;
+    assert.deepEqual(await deletion, { success: true });
+    await assert.rejects(() => access(filePath));
+    assert.equal(downloadTracker.getJob(jobId), null);
+  } finally {
+    step.release.resolve();
+    await Promise.allSettled([step.processing, deletion].filter(Boolean));
+    step.claimed.ack();
+    await cleanup([jobId]);
+  }
+});
+
 test("records successful Aurral deletions when another file fails", async () => {
   const { filePaths, artist, album, track, cleanup } = await createTrackedFileFixture({
     prefix: "partial",
@@ -495,5 +616,67 @@ test("deletes a library track and its job when provider cancellation fails", asy
     clearDownloadProviderWork({ provider: "slskd-search", workId: searchId });
     await mock.close();
     await cleanup([jobId]);
+  }
+});
+
+test("a missing managed path cannot shadow a read-only track or authorize deletion", async () => {
+  const { album, track, filePath, cleanup } = await createTrackedFileFixture({
+    prefix: "moved",
+    files: ["01 Track.flac"],
+  });
+  const moved = filePath + ".moved.flac";
+  try {
+    await fsp.rename(filePath, moved);
+    upsertLibraryMediaFile({
+      trackId: track.id,
+      albumId: album.id,
+      source: "aurral",
+      path: filePath,
+      available: false,
+    });
+    upsertLibraryMediaFile({
+      trackId: track.id,
+      albumId: album.id,
+      source: "readonly",
+      path: moved,
+    });
+    const admin = userOps.createUser("moved-admin", "hash", "admin");
+    assert.ok(admin);
+    const app = signedInAs(admin).route("/", tracks);
+    const url = `/library/tracks/${track.id}`;
+    assert.deepEqual(await (await app.request(url + "/files")).json(), { paths: [moved] });
+    assert.equal((await app.request(url, { method: "DELETE" })).status, 409);
+    await access(moved);
+  } finally {
+    db.prepare("DELETE FROM library_media_files WHERE path = ?").run(moved);
+    await cleanup();
+  }
+});
+
+test("an album with only read-only files is neither removed nor excluded", async () => {
+  const { album, filePath, filePaths, cleanup } = await createTrackedFileFixture({
+    prefix: "read-only-album",
+    files: ["01 Track.flac"],
+  });
+  const setSource = db.prepare("UPDATE library_media_files SET source = ? WHERE path = ?");
+  try {
+    setLibraryManagement({ entityKind: "album", entityId: album.id });
+    const mbid = crypto.randomUUID();
+    db.prepare("UPDATE library_albums SET release_group_mbid = ? WHERE id = ?").run(mbid, album.id);
+    setSource.run("readonly", filePath);
+    const refused = await libraryManager.deleteAlbum(album.id, true);
+    assert.deepEqual("code" in refused && [refused.statusCode, refused.code], [409, "read_only"]);
+    await access(filePath);
+    assert.ok(getLibraryManagementEntry("album", album.id));
+    assert.equal(Boolean(isAlbumMonitoringExcluded(mbid)), false);
+
+    setSource.run("aurral", filePath);
+    const removed = await libraryManager.deleteAlbum(album.id, true);
+    assert.ok("success" in removed);
+    assert.ok(isAlbumMonitoringExcluded(mbid));
+    await assert.rejects(access(filePath));
+  } finally {
+    setSource.run("aurral", filePaths[0]);
+    await cleanup();
   }
 });

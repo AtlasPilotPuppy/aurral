@@ -7,7 +7,7 @@
     <title>Aurral Connect · Aurral</title>
     <meta
       name="description"
-      content="Give your Aurral server its own address away from home, like home.aurral.dev, with no port forwarding and no reverse proxy. 14 days free, then $5/month or $50/year."
+      content="Play your own music on your phone, anywhere, with no router setup. Nightly backups of your Aurral server included. 14 days free, then $5/month or $50/year."
     />
     <link rel="canonical" href="https://aurral.org/connect" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -21,7 +21,7 @@
     <meta property="og:title" content="Aurral Connect" />
     <meta
       property="og:description"
-      content="Your Aurral server at its own address, like home.aurral.dev. Listen from anywhere with no router setup. 14 days free, then $5/month or $50/year."
+      content="Play your own music on your phone, anywhere, with no router setup. 14 days free, then $5/month or $50/year."
     />
     <meta property="og:image" content="https://aurral.org/screenshots/discover.webp" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -41,6 +41,7 @@
     />
     <link rel="stylesheet" href="/product.css" />
     <script type="module" src="/product.js"></script>
+    <script type="module" src="/connect.js"></script>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
@@ -70,10 +71,12 @@
       <section class="world">
         <h1>Your music.<br /><em>Anywhere.</em></h1>
         <p>
-          Aurral Connect gives your server its own address. <br />Listen away from home without
-          touching your router.
+          Aurral Connect plays the music on your server on your phone, wherever you are. No router
+          setup.
         </p>
-        <a class="go" href="#how-it-works">How it works <span aria-hidden="true">↓</span></a>
+        <a class="go" href="https://docs.aurral.org/using/connect/#set-it-up" data-trial
+          >Start free trial</a
+        >
         <small>14 days free, no card needed. Then $5/month or $50/year.</small>
         <div class="sound"><img src="/art/address.webp" alt="" /></div>
       </section>
@@ -101,8 +104,8 @@
         <div>
           <h2>One server.<br />Everyone on it.</h2>
           <p>
-            Aurral is free at home. Add Connect for remote access and everyone on your server can
-            use it at no extra cost.
+            Aurral is free at home. Connect adds remote access and nightly backups, and covers
+            everyone on your server at no extra cost.
           </p>
         </div>
         <div class="prices">
@@ -116,8 +119,8 @@
               <b>$50</b> / year<small>Save $10 a year. First 14 days free.</small>
             </div>
           </div>
-          <a class="go link" href="https://docs.aurral.org/using/connect/#set-it-up"
-            >Setup instructions</a
+          <a class="go" href="https://docs.aurral.org/using/connect/#set-it-up" data-trial
+            >Start free trial</a
           >
         </div>
       </section>
@@ -135,6 +138,15 @@
           <p>
             Your files stay on your server, which needs to be online while you listen. Connect
             relays the stream without storing your music.
+          </p>
+        </details>
+        <details>
+          <summary>What do nightly backups save?</summary>
+          <p>
+            Your settings, users, playlists, listening history and custom artwork, but not your
+            music files. If your server dies, sign in on a new one to bring it all back. Turn them
+            on in Settings → System → Backup.
+            <a href="https://docs.aurral.org/using/connect/#nightly-backups">How backups work</a>
           </p>
         </details>
         <details>
@@ -162,11 +174,41 @@
           <summary>What if I cancel?</summary>
           <p>
             Manage your plan in <a href="/account">your Aurral account</a>. When it ends, your
-            Connect address goes offline. Your music keeps playing at home.
+            Connect address goes offline and new backups stop. You have 30 days to restore the ones
+            you have. Your music keeps playing at home.
           </p>
         </details>
       </section>
     </main>
+    <dialog class="trial" aria-labelledby="trial-title">
+      <form method="dialog">
+        <h2 id="trial-title">Start your free trial</h2>
+        <label for="trial-address">What address do you open Aurral at?</label>
+        <input
+          id="trial-address"
+          type="text"
+          inputmode="url"
+          autocapitalize="none"
+          autocomplete="url"
+          spellcheck="false"
+          placeholder="http://192.168.1.10:3001"
+          aria-describedby="trial-help"
+          required
+        />
+        <p id="trial-help">
+          Your server opens at Settings → Connect, where the trial starts. The address stays in your
+          browser.
+        </p>
+        <div>
+          <button class="go">Open my server</button>
+          <button type="button" data-close>Cancel</button>
+        </div>
+        <small
+          >Running Aurral in the desktop app? Open Settings → Connect there.
+          <a href="https://docs.aurral.org/using/connect/#set-it-up">Setup instructions</a></small
+        >
+      </form>
+    </dialog>
     <footer>
       <div>
         <a class="brand" href="/" aria-label="Aurral home"
@@ -181,7 +223,8 @@
         <b>Get help</b><a href="https://docs.aurral.org/">Guides</a
         ><a href="https://docs.aurral.org/faq/">FAQ</a
         ><a href="https://discord.gg/cpPYfgVURJ">Discord</a
-        ><a href="https://github.com/lklynet/aurral/issues">Issues</a>
+        ><a href="https://github.com/lklynet/aurral/issues">Issues</a
+        ><a href="https://status.aurral.org/">Status</a>
       </div>
       <div>
         <b>Project</b><a href="https://github.com/lklynet/aurral">GitHub</a

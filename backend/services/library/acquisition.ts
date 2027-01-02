@@ -16,6 +16,7 @@ import {
   jobMatchesTrack,
   summarizeAlbum,
 } from "../albumJobs.ts";
+import { isAlbumMonitored } from "../albumOwnership.ts";
 import { hasPermission } from "../auth.ts";
 import { recordTrackJobQueued } from "../aurralHistoryService.ts";
 import { restoreDownloadJobCancellations } from "../downloadJobs/downloadCancellation.ts";
@@ -43,6 +44,7 @@ import {
 } from "../libraryMediaStore.ts";
 import { getLibraryForTrackIds, invalidateLibraryQueryCache } from "../libraryQueryService.ts";
 import { recordCatalogGenres } from "../libraryCatalogGenres.ts";
+import { recordAlbumNames } from "../libraryCatalogNames.ts";
 import { scheduleLibraryScan } from "../libraryScanWorker.ts";
 import { logger } from "../logger.ts";
 import { clearAlbumMonitoringExclusion } from "../monitoringStore.ts";
@@ -53,7 +55,11 @@ import {
 } from "../providers/metadataProvider.ts";
 import { listsEveryTrack } from "../providers/metadataRanking.ts";
 import { scheduleReleaseMetadataRefresh } from "../releaseMetadataSync.ts";
-import { chooseLibraryRelease, chooseRequestedRelease } from "../releaseResolver.ts";
+import {
+  albumTrackArtistNameFor,
+  chooseLibraryRelease,
+  chooseRequestedRelease,
+} from "../releaseResolver.ts";
 import { isSilenceTrack, isUnknownTitle } from "../trackMatching/titleText.ts";
 import {
   albumEditionForArtist,
@@ -113,8 +119,8 @@ type FinishedAlbum = MappedLibraryAlbum & {
   albumStatus: AlbumSummary;
   status: "available" | "queued" | "blocked" | "inLibrary";
 };
-export type AlbumAddResult = FinishedAlbum | LibraryFailure;
-export type MonitoredAlbumAddResult = FinishedAlbum | SkippedAlbumAdd | LibraryFailure;
+type AlbumAddResult = FinishedAlbum | LibraryFailure;
+type MonitoredAlbumAddResult = FinishedAlbum | SkippedAlbumAdd | LibraryFailure;
 
 const albumAddInflight = new Map<string, Promise<AlbumAddResult>>();
 
@@ -686,24 +692,9 @@ function setAlbumMonitored(album: LibraryAlbumRecord, monitored: boolean) {
       entityId: album.id,
       monitorMode: monitored ? "monitored" : "unmonitored",
     });
-    upsertLibraryAlbum({
-      identityKey: album.identityKey,
-      artistId: album.artistId,
-      title: album.title,
-      metadata: { ...album.metadata, monitored },
-    });
     setAlbumTracksMonitoredStmt.run(monitored ? 1 : 0, album.id);
   }).immediate();
   invalidateLibraryQueryCache({ persistedGenres: false });
-}
-
-function albumTrackArtistNameFor(group: NormalizedAlbum) {
-  const artists = new Map<string | null | undefined, string>(
-    group.artists.map((artist) => [artist.id, artist.name]),
-  );
-  const compilation = isVariousArtistsCredit(artists.get(group.artistId), group.artistId);
-  return (track: { artistId?: string | null }) =>
-    (compilation && artists.get(track.artistId)) || null;
 }
 
 function listAlbumRelease(
@@ -972,7 +963,6 @@ function persistAlbumTrack(
   prepared: ReturnType<typeof prepareTrackForSave>,
   artist: LibraryArtistProjection,
   payload: ValidatedAlbumPayload,
-  monitored: boolean,
 ) {
   const { track, identityKey, durationMs, credits } = prepared;
   const credit = resolveTrackCredits(track, artist, payload);
@@ -1000,7 +990,7 @@ function persistAlbumTrack(
     trackId: trackRecord.id,
     discNumber: track.mediumNumber || 1,
     trackNumber,
-    monitored,
+    monitored: true,
   });
   return trackRecord.id;
 }
@@ -1032,14 +1022,15 @@ function resolveTrackListRule(
   return LIBRARY_TRACK_LIST_RULE;
 }
 
-const resolveAlbumMonitorMode = (
+function resolveAlbumMonitorMode(
   options: AlbumAddOptions,
   userRequest: boolean,
   existingId: string | undefined,
-) =>
-  options.monitorMode ||
-  (userRequest ? "monitored" : getLibraryManagementEntry("album", existingId)?.monitorMode) ||
-  null;
+) {
+  if (options.monitorMode) return options.monitorMode;
+  const entry = userRequest ? null : getLibraryManagementEntry("album", existingId);
+  return (isAlbumMonitored(entry) && entry?.monitorMode) || "monitored";
+}
 
 const textOrNull = (value: string | null | undefined) => value || null;
 
@@ -1070,9 +1061,7 @@ function saveValidatedAlbum(
     metadata: {
       id: normalizedAlbumMbid,
       foreignAlbumId: normalizedAlbumMbid,
-      librarySource: "aurral",
       added: existing?.addedAt || new Date().toISOString(),
-      monitored: options.monitored !== false,
       trackListComplete: true,
       edition,
       requestedRelease: releaseId,
@@ -1090,10 +1079,10 @@ function saveValidatedAlbum(
   });
 
   const trackIds = preparedTracks.map((prepared) =>
-    persistAlbumTrack(albumRecord.id, prepared, artist, payload, options.monitored !== false),
+    persistAlbumTrack(albumRecord.id, prepared, artist, payload),
   );
   if (userRequest && !wasMonitored) setAlbumTracksMonitoredStmt.run(1, albumRecord.id);
-  else if (!wasMonitored && options.monitored !== false) {
+  else if (!wasMonitored) {
     for (const trackId of trackIds) setMissingAlbumTrackMonitoredStmt.run(albumRecord.id, trackId);
   }
   setLibraryManagement({
@@ -1102,6 +1091,7 @@ function saveValidatedAlbum(
     monitorMode: resolveAlbumMonitorMode(options, userRequest, existing?.id),
   });
   recordCatalogGenres("album", normalizedAlbumMbid, metadata.genres);
+  recordAlbumNames(normalizedAlbumMbid, metadata);
   return albumRecord;
 }
 
@@ -1179,7 +1169,7 @@ function isTrackedComplete(
     setLibraryManagement({
       entityKind: "album",
       entityId: tracked.existing.id,
-      monitorMode: monitorMode || null,
+      monitorMode: monitorMode || "none",
     });
   }
   return (
@@ -1802,6 +1792,7 @@ export async function setAlbumEdition(albumId: string, releaseMbid: string) {
     }
     const artist = current.artists.find((entry) => entry.id === currentAlbum.artistId) ?? null;
     listAlbumRelease(currentAlbum, group, release, albumEditionForArtist(artist));
+    recordAlbumNames(currentAlbum.releaseGroupMbid, group);
     const retag = await retagLibraryAlbum(currentAlbum.id, group, release);
     return { success: true as const, releaseMbid: release.id, retag };
   });
@@ -1871,6 +1862,7 @@ export async function refreshAlbumTags(albumId: string) {
         adopt: true,
       });
     }
+    recordAlbumNames(currentAlbum.releaseGroupMbid, group);
     const retag = await retagLibraryAlbum(currentAlbum.id, group, release);
     if (retag.updated > 0) {
       syncRefreshedArtistName(artist, group);

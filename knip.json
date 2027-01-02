@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreBinaries": ["ffmpeg", "cloudflared", "wrangler", "hyprctl"],
+  "ignoreBinaries": ["ldd", "ffmpeg", "cloudflared", "wrangler", "hyprctl", "caffeinate"],
   "ignoreDependencies": ["electron-builder", "wrangler"],
   "workspaces": {
     ".": {
@@ -10,9 +10,12 @@
         ".tests/**/*.oracle.ts",
         "eden/catalogue/record.ts",
         "eden/core.ts",
+        "eden/bench/probe.ts",
+        "eden/crash/kill.ts",
         "eden/standins/*.ts",
         "eden/plugins/**/*.js",
         "web/*.js",
+        "packaging/npm/aurral.js",
         "web/functions/l/[[path]].js",
         ".tests/track-matching/native-evaluation.mts"
       ]
@@ -29,7 +32,7 @@
       "entry": ["src/hosted/entry.ts", "public/*.js"]
     },
     "docs": {
-      "entry": ["functions/_middleware.js", "src/scripts/*.js"]
+      "entry": ["functions/_middleware.js"]
     },
     "hosted": {
       "entry": ["asset-worker.ts"]

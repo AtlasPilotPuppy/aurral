@@ -319,6 +319,8 @@ export const queryKeys = {
   apiKey: ["auth", "api-key"],
   myApiKey: (userId: MaybeId): QueryKey => ["users", "me", "api-key", userId || null],
   myBlend: (userId: MaybeId): QueryKey => ["users", "me", "blend", userId || null],
+  phoneSignInCode: ["auth", "phone-sign-in-code"],
+  desktopNetworkAddress: ["desktop", "network-address"],
   mySessions: (userId: MaybeId): QueryKey => ["auth", "sessions", userId || null],
   playlistPeople: (playlistId: string, memberIds: number[]): QueryKey => [
     "playlists",
@@ -331,6 +333,8 @@ export const queryKeys = {
   hubLink: (userId: MaybeId): QueryKey => ["hub-link", userId || null],
   connectStatus: ["settings", "connect"],
   speakers: ["settings", "speakers"],
+  ownShareOrigin: ["settings", "own-share-origin"],
+  connectBackup: ["settings", "connect", "backup"],
   connectAccount: (userId: MaybeId): QueryKey => ["settings", "connect", "account", userId || null],
   publicPlaylists: (userId: MaybeId): QueryKey => ["hub-link", "public", userId || null],
   tasteExclusions: (userId: MaybeId): QueryKey => ["taste-exclusions", userId || null],

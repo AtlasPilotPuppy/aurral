@@ -27,7 +27,7 @@ beforeEach(async () => {
   const { downloadTracker } =
     await import("../../backend/services/downloadJobs/downloadTracker.ts");
   downloadTracker.clearAll();
-  const downloadFolder = process.env.DOWNLOAD_FOLDER;
+  const downloadFolder = process.env.LIBRARY_FOLDER;
   await fs.mkdir(downloadFolder!, { recursive: true });
   process.env.FILE_BROWSE_ROOTS = downloadFolder;
   delete process.env.PATH_MAPPINGS;
@@ -121,12 +121,12 @@ test("native playback passes when any available file is readable", async () => {
     artistName: artist.name,
   });
   linkLibraryAlbumTrack({ albumId: album.id, trackId: track.id, trackNumber: 1 });
-  const readablePath = path.join(requireFixture(process.env.DOWNLOAD_FOLDER), "1-readable.flac");
+  const readablePath = path.join(requireFixture(process.env.LIBRARY_FOLDER), "1-readable.flac");
   await fs.writeFile(readablePath, "audio");
   upsertLibraryMediaFile({
     trackId: track.id,
     source: "readonly",
-    path: path.join(requireFixture(process.env.DOWNLOAD_FOLDER), "0-stale.flac"),
+    path: path.join(requireFixture(process.env.LIBRARY_FOLDER), "0-stale.flac"),
     available: true,
   });
   upsertLibraryMediaFile({
@@ -215,6 +215,26 @@ test("NZBGet health verifies the real Aurral transfer instead of filesystem iden
     false,
   );
   assert.deepEqual(await fs.readdir(completedPath), []);
+});
+
+test("SABnzbd health checks the configured category folder", async (t: import("vite-plus/test").TestContext) => {
+  const categoryDir = path.join(isolatedState.baseDir, "sab-music");
+  await fs.mkdir(categoryDir, { recursive: true });
+  const config = {
+    categories: [{ name: "music", dir: categoryDir }],
+    misc: { complete_dir: path.join(isolatedState.baseDir, "unmounted-sab") },
+  };
+  const server = await createMockHttpServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ version: "5.2.0", config }));
+  });
+  t.onTestFinished(server.close);
+  const sabnzbd = { enabled: true, url: server.url, apiKey: "test", category: "music" };
+  dbOps.updateSettings({ integrations: { sabnzbd } });
+  const { sections } = await runStorageHealthCheck({ force: true });
+  const section = sections.find((item) => item.id === "sabnzbd");
+  const readable = section?.steps.find((step) => step.id === "path-readable");
+  assert.deepEqual([readable?.status, readable?.detail], ["pass", categoryDir]);
 });
 
 test("download-client health fails when the reported path cannot perform a transfer", async (t: import("vite-plus/test").TestContext) => {

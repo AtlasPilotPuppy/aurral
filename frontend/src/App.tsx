@@ -9,15 +9,7 @@ import {
   useOutletContext,
 } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import {
-  useState,
-  useEffect,
-  Suspense,
-  lazy,
-  useRef,
-  type ComponentType,
-  type ReactNode,
-} from "react";
+import { useState, useEffect, Suspense, lazy, useRef, type ReactNode } from "react";
 import Layout from "./components/Layout";
 import { parseResponse } from "hono/client";
 import { healthClient } from "./utils/api/clients/health.ts";
@@ -35,6 +27,7 @@ import { LoungeProvider } from "./contexts/LoungeContext";
 import { DownloadPlaybackProvider } from "./contexts/DownloadPlayback";
 import { ShareProvider } from "./contexts/ShareContext";
 import { XCircle } from "./components/icons";
+import CrashScreen from "./components/CrashScreen";
 import StatusWarning from "./components/StatusWarning";
 import { DotLoader } from "./components/DotLoader";
 import { useDiscoveryStatus } from "./hooks/useDiscoveryStatus";
@@ -48,31 +41,22 @@ import {
   usePluginActionResults,
   usePluginPlaylistPreview,
 } from "./hooks/usePluginActions.ts";
-import { routeModules, type TrackedModule } from "./navigation/routeModules.ts";
+import { routeModules } from "./navigation/routeModules.ts";
+import { eagerLazy } from "./navigation/eagerLazy.tsx";
 import { LegacyRecommendationsRedirect } from "./navigation/discoverRoute";
 import { LegacyAlbumRedirect } from "./navigation/albumRoute.tsx";
 import { getBootstrapPollIntervalMs } from "./utils/requestScheduling.ts";
 import { useLanternPreview, useWrappedSeason } from "./hooks/useWrapped.ts";
 import { useAfterPaint } from "./hooks/useAfterPaint.ts";
-import { HOSTED } from "./utils/server.ts";
-
-function eagerLazy<Props extends object>(
-  loader: TrackedModule<{ default: ComponentType<Props> }>,
-): ComponentType<Props> {
-  const LazyComponent = lazy(loader);
-  const EagerRoute: ComponentType<Props> = (props) => {
-    const Resolved = loader.getResolved()?.default;
-    return Resolved ? <Resolved {...props} /> : <LazyComponent {...props} />;
-  };
-  EagerRoute.displayName = "EagerRoute";
-  return EagerRoute;
-}
+import { GUEST, HOSTED } from "./utils/server.ts";
 
 const ActivityPage = eagerLazy(routeModules.activity);
 const StationsPage = lazy(() => import("./media/StationsPage"));
 const Login = lazy(() => import("./pages/Login"));
+const PairPage = lazy(() => import("./pages/PairPage"));
 const SsoComplete = lazy(() => import("./pages/SsoComplete"));
 const Onboarding = lazy(() => import("./pages/Onboarding"));
+const SetupLocked = lazy(() => import("./pages/SetupLocked"));
 const Welcome = lazy(() => import("./pages/Welcome"));
 const SearchResultsPage = eagerLazy(routeModules.search);
 const DiscoverPage = eagerLazy(routeModules.discover);
@@ -97,12 +81,12 @@ const FriendPage = eagerLazy(routeModules.friend);
 const PersonPage = eagerLazy(routeModules.person);
 const WrappedAnnouncement = lazy(() => import("./components/WrappedAnnouncement.tsx"));
 const PluginActionPrompt = lazy(() => import("./components/PluginActionPrompt.tsx"));
-const LidarrConversionReport = lazy(() => import("./components/LidarrConversionReport.tsx"));
 const ReloadPrompt = lazy(() => import("./components/ReloadPrompt"));
 const ThemeSync = lazy(() => import("./components/ThemeSync"));
 const UpdateIndicator = lazy(() => import("./components/UpdateIndicator"));
 const SpotifyReconnectNotice = lazy(() => import("./components/SpotifyReconnectNotice"));
 const ServerVersionNotice = lazy(() => import("./components/ServerVersionNotice"));
+const ConnectBackupAnnouncement = lazy(() => import("./components/ConnectBackupAnnouncement"));
 const StarPrompt = lazy(() => import("./components/StarPrompt"));
 const ArtistDetailsPage = eagerLazy(routeModules.artist);
 const ArtistReleaseListPage = eagerLazy(routeModules.artistReleases);
@@ -139,7 +123,7 @@ const ScreenLoader = () => (
 );
 
 const ProtectedRoute = ({ children }: { children: ReactNode }) => {
-  const { isAuthenticated, isLoading, authRequired, onboardingRequired } = useAuth();
+  const { isAuthenticated, isLoading, authRequired, onboardingRequired, bootstrap } = useAuth();
 
   if (isLoading) {
     return <ScreenLoader />;
@@ -148,7 +132,7 @@ const ProtectedRoute = ({ children }: { children: ReactNode }) => {
   if (onboardingRequired) {
     return (
       <Suspense fallback={<ScreenLoader />}>
-        <Onboarding />
+        {bootstrap?.setupLocked ? <SetupLocked /> : <Onboarding />}
       </Suspense>
     );
   }
@@ -186,10 +170,10 @@ type AppOutletContext = {
 };
 
 function AppContent() {
-  const [healthIssue, setHealthIssue] = useState<HealthIssue | null>(null);
-  const [health, setHealth] = useState<BootstrapPayload | null>(null);
-  const healthCheckInFlightRef = useRef(false);
   const { isAuthenticated, bootstrap, refreshAuth, user } = useAuth();
+  const [healthIssue, setHealthIssue] = useState<HealthIssue | null>(null);
+  const [health, setHealth] = useState<BootstrapPayload | null>(() => bootstrap);
+  const healthCheckInFlightRef = useRef(false);
   const { showSuccess, showError } = useToast();
 
   const afterPaint = useAfterPaint();
@@ -205,7 +189,7 @@ function AppContent() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.labelPrefix });
       }
     },
-    { enabled: isAuthenticated },
+    { enabled: isAuthenticated && afterPaint },
   );
   const wasLibrarySocketConnectedRef = useRef(librarySocketConnected);
   useEffect(() => {
@@ -230,7 +214,7 @@ function AppContent() {
         }
       }
     },
-    { enabled: isAuthenticated },
+    { enabled: isAuthenticated && afterPaint },
   );
 
   useEffect(() => {
@@ -249,13 +233,14 @@ function AppContent() {
     setHealthIssue(null);
   };
 
-  const [prevBootstrap, setPrevBootstrap] = useState<BootstrapPayload | null>(null);
+  const [prevBootstrap, setPrevBootstrap] = useState<BootstrapPayload | null>(() => bootstrap);
   if (bootstrap && prevBootstrap !== bootstrap) {
     setPrevBootstrap(bootstrap);
     applyBootstrapHealth(bootstrap);
   }
 
   useEffect(() => {
+    if (GUEST || !afterPaint) return;
     const checkApiHealth = async () => {
       if (document.visibilityState === "hidden") {
         return;
@@ -299,7 +284,7 @@ function AppContent() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [appSocketConnected, isAuthenticated, refreshAuth]);
+  }, [afterPaint, appSocketConnected, isAuthenticated, refreshAuth]);
 
   return (
     <AurralAccountProvider>
@@ -308,31 +293,31 @@ function AppContent() {
   );
 }
 
+const GuestImport =
+  import.meta.env.VITE_HOSTED && !GUEST
+    ? lazy(() => import("./hosted/guest/GuestImport.tsx"))
+    : () => null;
+
 function ProtectedLayoutNotices({
   afterPaint,
   wrappedSeason,
-  lidarrConversion,
 }: {
   afterPaint: boolean;
   wrappedSeason: boolean;
-  lidarrConversion: boolean;
 }) {
   const { healthIssue, health } = useOutletContext<AppOutletContext>();
   return (
     <>
       {afterPaint ? (
         <Suspense fallback={null}>
+          <GuestImport />
           {HOSTED && health ? <ServerVersionNotice bootstrap={health} /> : null}
           <SpotifyReconnectNotice />
           <StarPrompt />
+          <ConnectBackupAnnouncement />
           {wrappedSeason ? <WrappedAnnouncement /> : null}
         </Suspense>
       ) : null}
-      {lidarrConversion && (
-        <Suspense fallback={null}>
-          <LidarrConversionReport />
-        </Suspense>
-      )}
       {healthIssue === "degraded" && (
         <StatusWarning title="Aurral is responding slowly" message="Try again in a minute." />
       )}
@@ -367,7 +352,7 @@ function ProtectedLayout() {
   const pluginPlaylistPreview = usePluginPlaylistPreview();
   const afterPaint = useAfterPaint();
   const wrappedSeason = useWrappedSeason();
-  const { user, bootstrap } = useAuth();
+  const { user } = useAuth();
 
   return (
     <PluginLinksContext value={setLinks}>
@@ -375,18 +360,19 @@ function ProtectedLayout() {
         <PlaylistBulkActionsProvider>
           <Layout
             headerActions={
-              afterPaint ? (
+              !GUEST && afterPaint ? (
                 <Suspense fallback={null}>
                   <UpdateIndicator visible={!user || user.role === "admin"} />
                 </Suspense>
               ) : null
             }
           >
-            <ProtectedLayoutNotices
-              afterPaint={afterPaint}
-              wrappedSeason={Boolean(wrappedSeason)}
-              lidarrConversion={Boolean(bootstrap?.lidarrConversion)}
-            />
+            {!GUEST && (
+              <ProtectedLayoutNotices
+                afterPaint={afterPaint}
+                wrappedSeason={Boolean(wrappedSeason)}
+              />
+            )}
             <Suspense fallback={<PageLoader />}>
               <Outlet />
             </Suspense>
@@ -415,6 +401,13 @@ function ProtectedLayout() {
   );
 }
 
+function WelcomeGate() {
+  const { bootstrap } = useAuth();
+  const location = useLocation();
+  if (bootstrap?.welcome) return <Navigate to="/welcome" replace state={{ from: location }} />;
+  return <ProtectedLayout />;
+}
+
 function AuthGate() {
   const context = useOutletContext<AppOutletContext>();
   return (
@@ -424,113 +417,162 @@ function AuthGate() {
   );
 }
 
+const Connect =
+  import.meta.env.VITE_HOSTED && GUEST
+    ? lazy(() => import("./hosted/screens.tsx").then(({ Connect }) => ({ default: Connect })))
+    : () => null;
+
 const appRoutes = createRoutesFromElements(
-  <Route element={<AppContent />}>
-    <Route
-      path="/sso/complete"
-      element={
-        <Suspense fallback={<ScreenLoader />}>
-          <SsoComplete />
-        </Suspense>
-      }
-    />
-    <Route element={<AuthGate />}>
+  <Route
+    element={<AppContent />}
+    errorElement={
+      <div className="app-loading app-loading--screen">
+        <CrashScreen />
+      </div>
+    }
+  >
+    {!GUEST && (
       <Route
-        path="/welcome"
+        path="/sso/complete"
         element={
           <Suspense fallback={<ScreenLoader />}>
-            <Welcome />
+            <SsoComplete />
           </Suspense>
         }
       />
-      <Route element={<ProtectedLayout />}>
-        <Route path="/" element={<DiscoverPage />} />
-        <Route path="/discover/bridge" element={<SongBridgePage />} />
-        <Route path="/shows" element={<Navigate to="/shows/all" replace />} />
-        <Route path="/shows/:filter" element={<ShowsPage />} />
-        <Route path="/search" element={<SearchResultsPage />} />
+    )}
+    {!HOSTED && (
+      <Route
+        path="/pair"
+        element={
+          <Suspense fallback={<ScreenLoader />}>
+            <PairPage />
+          </Suspense>
+        }
+      />
+    )}
+    <Route element={<AuthGate />}>
+      {!GUEST && (
         <Route
-          path="/discover/playlists/:provider/:playlistId"
-          element={<BrowsePlaylistDetailPage />}
-        />
-        <Route path="/discover/explore" element={<DiscoverPlaylistsPage explore />} />
-        <Route path="/discover/explore/:categoryId" element={<DiscoverPlaylistCategoryPage />} />
-        <Route path="/discover/playlists" element={<DiscoverPlaylistsPage />} />
-        <Route path="/discover/playlists/:categoryId" element={<DiscoverPlaylistCategoryPage />} />
-        <Route path="/discover/releases" element={<ReleasesPage />} />
-        <Route path="/discover/recommended/:view?" element={<LegacyRecommendationsRedirect />} />
-        <Route path="/discover/trending" element={<TrendingPage />} />
-        <Route path="/discover/trending/genres/:genreId" element={<TrendingGenrePage />} />
-        <Route
-          path="/library/playlists"
+          path="/welcome"
           element={
-            <PermissionRoute permission="accessPlaylists">
-              <PlaylistsPage />
-            </PermissionRoute>
+            <Suspense fallback={<ScreenLoader />}>
+              <Welcome />
+            </Suspense>
           }
         />
-        <Route
-          path="/library/playlists/:playlistId"
-          element={
-            <PermissionRoute permission="accessPlaylists">
-              <PlaylistDetailPage />
-            </PermissionRoute>
-          }
-        />
-        <Route path="/album/:ref" element={<AlbumPage />} />
-        <Route path="/library/album/:ref" element={<LegacyAlbumRedirect />} />
-        <Route path="/library/artist/:artistId" element={<ArtistDetailsPage />} />
-        <Route path="/favorites" element={<FavoritesPage />} />
-        <Route path="/library/favorites" element={<LegacyFavoritesRedirect />} />
-        <Route path="/library/album-artists" element={<LegacyAlbumArtistsRedirect />} />
-        <Route path="/library/stations" element={<StationsPage />} />
-        <Route path="/library/:section?" element={<LibraryPage />} />
-        <Route
-          path="/flows"
-          element={
-            <PermissionRoute permission="accessFlows">
-              <FlowsPage />
-            </PermissionRoute>
-          }
-        />
-        <Route
-          path="/flows/:flowId"
-          element={
-            <PermissionRoute permission="accessFlows">
-              <FlowDetailPage />
-            </PermissionRoute>
-          }
-        />
-        <Route
-          path="/playlists"
-          element={
-            <PermissionRoute permission="accessPlaylists">
-              <PlaylistRedirect />
-            </PermissionRoute>
-          }
-        />
-        <Route path="/activity/:view?" element={<ActivityPage />} />
-        <Route path="/artist/:mbid/albums" element={<ArtistReleaseListPage mode="releases" />} />
-        <Route path="/artist/:mbid/release/:ref" element={<LegacyAlbumRedirect />} />
-        <Route
-          path="/artist/:mbid/appears-on"
-          element={<ArtistReleaseListPage mode="appearsOn" />}
-        />
-        <Route path="/artist/:mbid" element={<ArtistDetailsPage />} />
-        <Route path="/label/:mbid" element={<LabelPage />} />
-        <Route path="/wrapped" element={<WrappedPage />} />
-        <Route path="/friends/:handle" element={<FriendPage />} />
-        <Route path="/people/:username" element={<PersonPage />} />
-        <Route
-          path="/blocklist"
-          element={<Navigate to="/?settings=listening/blocklist" replace />}
-        />
-        <Route path="/go/:kind" element={<ResolveLinkPage />} />
-        <Route path="/share/import" element={<ShareImportPage />} />
-        <Route path="/plugins/:pluginId/*" element={<PluginPage />} />
-        <Route path="/plugins/:pluginId" element={<PluginPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+      )}
+      <Route element={<WelcomeGate />}>
+        <Route errorElement={<CrashScreen />}>
+          <Route path="/" element={<DiscoverPage />} />
+          <Route path="/search" element={<SearchResultsPage />} />
+          <Route
+            path="/discover/playlists/:provider/:playlistId"
+            element={<BrowsePlaylistDetailPage />}
+          />
+          <Route path="/discover/explore" element={<DiscoverPlaylistsPage explore />} />
+          <Route path="/discover/explore/:categoryId" element={<DiscoverPlaylistCategoryPage />} />
+          <Route path="/discover/playlists" element={<DiscoverPlaylistsPage />} />
+          <Route
+            path="/discover/playlists/:categoryId"
+            element={<DiscoverPlaylistCategoryPage />}
+          />
+          <Route path="/discover/releases" element={<ReleasesPage />} />
+          <Route path="/discover/trending" element={<TrendingPage />} />
+          <Route path="/discover/trending/genres/:genreId" element={<TrendingGenrePage />} />
+          <Route path="/shows" element={<Navigate to="/shows/all" replace />} />
+          <Route path="/shows/:filter" element={<ShowsPage />} />
+          <Route path="/discover/recommended/:view?" element={<LegacyRecommendationsRedirect />} />
+          <Route
+            path="/library/playlists"
+            element={
+              <PermissionRoute permission="accessPlaylists">
+                <PlaylistsPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/library/playlists/:playlistId"
+            element={
+              <PermissionRoute permission="accessPlaylists">
+                <PlaylistDetailPage />
+              </PermissionRoute>
+            }
+          />
+          <Route path="/album/:ref" element={<AlbumPage />} />
+          <Route path="/favorites" element={<FavoritesPage />} />
+          <Route path="/library/favorites" element={<LegacyFavoritesRedirect />} />
+          <Route
+            path="/playlists"
+            element={
+              <PermissionRoute permission="accessPlaylists">
+                <PlaylistRedirect />
+              </PermissionRoute>
+            }
+          />
+          <Route path="/artist/:mbid/albums" element={<ArtistReleaseListPage mode="releases" />} />
+          <Route path="/artist/:mbid/release/:ref" element={<LegacyAlbumRedirect />} />
+          <Route
+            path="/artist/:mbid/appears-on"
+            element={<ArtistReleaseListPage mode="appearsOn" />}
+          />
+          <Route path="/artist/:mbid" element={<ArtistDetailsPage />} />
+          <Route path="/label/:mbid" element={<LabelPage />} />
+          <Route path="/go/:kind" element={<ResolveLinkPage />} />
+          {!GUEST && (
+            <>
+              <Route path="/discover/bridge" element={<SongBridgePage />} />
+              <Route path="/library/album/:ref" element={<LegacyAlbumRedirect />} />
+              <Route path="/library/artist/:artistId" element={<ArtistDetailsPage />} />
+
+              <Route path="/library/album-artists" element={<LegacyAlbumArtistsRedirect />} />
+              <Route path="/library/stations" element={<StationsPage />} />
+              <Route path="/library/:section?" element={<LibraryPage />} />
+              <Route
+                path="/flows"
+                element={
+                  <PermissionRoute permission="accessFlows">
+                    <FlowsPage />
+                  </PermissionRoute>
+                }
+              />
+              <Route
+                path="/flows/:flowId"
+                element={
+                  <PermissionRoute permission="accessFlows">
+                    <FlowDetailPage />
+                  </PermissionRoute>
+                }
+              />
+
+              <Route path="/wrapped" element={<WrappedPage />} />
+              <Route path="/friends/:handle" element={<FriendPage />} />
+              <Route path="/people/:username" element={<PersonPage />} />
+              <Route
+                path="/blocklist"
+                element={<Navigate to="/?settings=listening/blocklist" replace />}
+              />
+              <Route path="/share/import" element={<ShareImportPage />} />
+              <Route path="/plugins/:pluginId/*" element={<PluginPage />} />
+              <Route path="/plugins/:pluginId" element={<PluginPage />} />
+
+              <Route path="/activity/:view?" element={<ActivityPage />} />
+            </>
+          )}
+        </Route>
       </Route>
+      <Route
+        path="*"
+        element={
+          GUEST ? (
+            <Suspense fallback={<ScreenLoader />}>
+              <Connect />
+            </Suspense>
+          ) : (
+            <Navigate to="/" replace />
+          )
+        }
+      />
     </Route>
   </Route>,
 );
@@ -558,7 +600,7 @@ function App() {
               <DownloadPlaybackProvider>
                 <ShareProvider>
                   <RouterProvider router={appRouter} />
-                  <DeferredAppChrome />
+                  {!GUEST && <DeferredAppChrome />}
                 </ShareProvider>
               </DownloadPlaybackProvider>
             </LoungeProvider>

@@ -46,11 +46,7 @@ function cleanPositiveInt(value: unknown) {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : null;
 }
 
-function cleanYear(value: unknown) {
-  return getYear(value);
-}
-
-export type TrackRequest = ReturnType<typeof buildTrackRequest>;
+type TrackRequest = ReturnType<typeof buildTrackRequest>;
 
 export type SearchTrackRequest = Partial<
   Omit<TrackRequest, "releaseYear"> & { releaseYear: string | number | null }
@@ -66,7 +62,7 @@ export function buildTrackRequest(context: TrackContext = {}) {
     featuredArtists: cleanTextList(context.featuredArtists),
     albumName: cleanText(context.albumName),
     albumAliases: cleanTextList(context.albumAliases),
-    releaseYear: cleanYear(context.releaseYear),
+    releaseYear: getYear(context.releaseYear),
     trackNumber: cleanPositiveInt(context.trackNumber),
     discNumber: cleanPositiveInt(context.discNumber),
     durationMs:
@@ -117,6 +113,7 @@ export function recordingRequest(
   return {
     title: request.trackName,
     titleAliases: request.titleAliases || [],
+    releaseYear: request.releaseYear,
     artists: request.artistName ? [request.artistName] : [],
     artistAliases: request.artistAliases || [],
     durationMs: request.durationMs,

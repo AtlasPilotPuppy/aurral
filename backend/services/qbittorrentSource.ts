@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import * as v from "valibot";
 import { db, dbHelpers } from "../config/db-sqlite.ts";
 import type { SettingsRow } from "../db/rows.ts";
@@ -8,6 +9,7 @@ import { http } from "../../lib/http.ts";
 import { asAppError } from "../../lib/errors.ts";
 import {
   DownloadFailedError,
+  DownloadUnlistedError,
   DownloadSourceError,
   type AlbumQuery,
   type DownloadSource,
@@ -20,16 +22,34 @@ import {
   isProwlarrMusicQuery,
   rankUsenetReleases,
 } from "./downloadJobs/usenetReleaseSearch.ts";
+import { createSearchResultCache } from "./downloadJobs/searchResultCache.ts";
+import { trackSearchArtist } from "./downloadJobs/trackSearchQueries.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
-import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
+import {
+  classifyAdvertisedQuality,
+  orderAdvertisedQualityCandidates,
+} from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { logger } from "./logger.ts";
-import { IMPORTED_TAG, qbittorrentClient } from "./qbittorrentClient.ts";
+import { IMPORTED_TAG, qbittorrentClient, REJECTED_TAG, tagList } from "./qbittorrentClient.ts";
+
+type ProwlarrSearchRelease = Awaited<ReturnType<typeof prowlarrClient.search>>[number];
+
+export const torrentSearches = createSearchResultCache<ProwlarrSearchRelease>();
 
 const releaseData = v.object({
   downloadUrl: v.nullish(v.string()),
   magnetUrl: v.nullish(v.string()),
+  seedRatio: v.optional(v.number()),
+  seedMinutes: v.optional(v.number()),
+});
+
+const toReleaseData = (release: ProwlarrSearchRelease): v.InferInput<typeof releaseData> => ({
+  downloadUrl: release.downloadUrl || null,
+  magnetUrl: release.magnetUrl || null,
+  seedRatio: release.seedRatio,
+  seedMinutes: release.seedMinutes,
 });
 
 const BUSY_STATES = new Set(["checkingUP", "checkingDL", "checkingResumeData", "moving", "metaDL"]);
@@ -38,30 +58,35 @@ const STOPPED_STATES = new Set(["stoppedUP", "pausedUP"]);
 const METADATA_STOPPED_STATES = new Set(["stoppedDL", "pausedDL"]);
 const downloading = (torrent: { progress: number; state: string }) =>
   torrent.progress < 1 || BUSY_STATES.has(torrent.state);
-const REJECTED_TAG = "aurral-rejected";
+// A finished torrent Aurral can't see. While it stays that way the next one
+// would end the same, so Aurral adds no more.
+const UNREADABLE_TAG = "aurral-unreadable";
 const STALL_SECONDS = 60 * 60;
+const MANUAL_RESULTS = 100;
+const REOPEN_WAIT_MS = 5000;
 
 // `time_active` doesn't count time in qBittorrent's queue, so a queued torrent waits for a slot.
-const stalled = (torrent: { progress: number; time_active: number; last_activity: number }) =>
+// A torrent that seeded before a job asked for more of its files counts from `since`.
+const stalled = (
+  torrent: { progress: number; time_active: number; last_activity: number },
+  since = 0,
+) =>
   torrent.progress < 1 &&
   torrent.time_active >= STALL_SECONDS &&
-  Date.now() / 1000 - torrent.last_activity >= STALL_SECONDS;
+  Date.now() / 1000 - Math.max(torrent.last_activity, since / 1000) >= STALL_SECONDS;
 const keepOnDiscard = (torrent: {
   progress: number;
   downloaded: number;
   private?: boolean | null;
+  tags: string;
 }) =>
   torrent.progress >= 1 ||
+  tagList(torrent.tags).includes(IMPORTED_TAG) ||
   (torrent.private === true && (torrent.downloaded > 0 || torrent.progress > 0));
 
 const failure = (error: unknown) => asAppError(error)?.message || String(error);
-const tagList = (tags: string) =>
-  tags
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter(Boolean);
 const isDownloadTag = (tag: string) =>
-  tag.startsWith("aurral-") && tag !== IMPORTED_TAG && tag !== REJECTED_TAG;
+  tag.startsWith("aurral-") && ![IMPORTED_TAG, REJECTED_TAG, UNREADABLE_TAG].includes(tag);
 const downloadTags = (tags: string) => tagList(tags).filter(isDownloadTag);
 
 // qBittorrent keeps tags after their last torrent goes away. Losing one must
@@ -110,12 +135,14 @@ async function searchReleases(
   });
   const errors: unknown[] = [];
   for (const query of queries) {
-    const releases = await prowlarrClient
-      .search(
-        query,
-        isProwlarrMusicQuery(query)
-          ? { protocol: "torrent", type: "music", indexers: musicIndexers }
-          : { protocol: "torrent", indexers },
+    const releases = await torrentSearches
+      .load(query, () =>
+        prowlarrClient.search(
+          query,
+          isProwlarrMusicQuery(query)
+            ? { protocol: "torrent", type: "music", indexers: musicIndexers }
+            : { protocol: "torrent", indexers },
+        ),
       )
       .catch((error: unknown) => {
         errors.push(error);
@@ -168,7 +195,7 @@ async function fetchTorrent(data: v.InferOutput<typeof releaseData>) {
 
 async function taggedTorrent(tag: string) {
   const [torrent] = await qbittorrentClient.torrentsTagged(tag);
-  if (!torrent) throw new DownloadSourceError("qBittorrent no longer has the torrent");
+  if (!torrent) throw new DownloadUnlistedError("qBittorrent no longer has the torrent");
   return torrent;
 }
 
@@ -211,10 +238,38 @@ const dropKeptFilesIfUnchanged = db.transaction((tag: string, linked: ReadonlySe
   return false;
 });
 
+// What keeps Aurral from reading a torrent where qBittorrent saved it, or
+// null. It looks at the torrent's top folder, or its only file, so one odd file
+// name in it doesn't count.
+async function unreadableReason(torrent: { save_path: string }, fileName: string) {
+  const [top] = fileName.split("/");
+  const local = resolveLocalPath(`${torrent.save_path}/${top}`, getPathMappings("qbittorrent"));
+  try {
+    await fs.access(local, fs.constants.R_OK);
+    return null;
+  } catch (error) {
+    return asAppError(error)?.code === "ENOENT"
+      ? `Aurral can't find ${local}. Add a remote path mapping for qBittorrent.`
+      : `Aurral can't read ${local}: ${failure(error)}`;
+  }
+}
+
+async function assertTorrentsReadable() {
+  let problem: string | null = null;
+  for (const torrent of await qbittorrentClient.torrentsTagged(UNREADABLE_TAG)) {
+    const files = await qbittorrentClient.torrentFiles(torrent.hash);
+    const downloaded = files.find((file) => file.priority > 0);
+    problem = downloaded ? await unreadableReason(torrent, downloaded.name) : null;
+    if (!problem) return deleteDownloadTags([UNREADABLE_TAG]);
+  }
+  if (problem) throw new DownloadSourceError(problem);
+}
+
 // The finished download stays in qBittorrent to seed. Aurral links the audio
 // files it kept into the folder it gave the download, or copies them across
 // disks. A private torrent downloaded in full still only links the files
-// Aurral picked.
+// Aurral picked. Another job on the torrent may be reading a file that is
+// already there, so it's left as it is.
 async function linkAudioFiles(
   torrent: { hash: string; save_path: string },
   directory: string,
@@ -227,22 +282,45 @@ async function linkAudioFiles(
       isAudioFile(file.name) &&
       !path.relative(directory, path.join(directory, file.name)).startsWith(".."),
   );
-  if (files.length === 0) throw new DownloadSourceError("The torrent has no audio files");
+  const [first] = files;
+  if (!first) throw new DownloadSourceError("The torrent has no audio files");
+  const unreadable = await unreadableReason(torrent, first.name);
+  if (unreadable) {
+    await qbittorrentClient.addTag(torrent.hash, UNREADABLE_TAG);
+    throw new DownloadSourceError(unreadable);
+  }
   const mappings = getPathMappings("qbittorrent");
   for (const file of files) {
     const from = resolveLocalPath(`${torrent.save_path}/${file.name}`, mappings);
     const target = path.join(directory, file.name);
+    const linked = await fs.stat(target).catch(() => null);
+    if (linked && linked.size === file.size) continue;
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs
       .link(from, target)
       .catch(() => fs.copyFile(from, target))
       .catch((error: unknown) => {
-        throw new DownloadFailedError(
-          asAppError(error)?.code === "ENOENT"
-            ? `Aurral can't find ${from}. Add a remote path mapping for qBittorrent.`
-            : `Aurral couldn't copy ${from}: ${failure(error)}`,
-        );
+        throw new DownloadFailedError(`Aurral couldn't copy ${from}: ${failure(error)}`);
       });
+  }
+}
+
+// qBittorrent still reports a finished torrent as complete for a moment after
+// one of its skipped files is turned back on.
+async function hasUnfinishedFiles(hash: string) {
+  const files = await qbittorrentClient.torrentFiles(hash);
+  return files.some((file) => file.priority > 0 && file.progress < 1);
+}
+
+// qBittorrent's seeding limit can stop a finished torrent again right after a
+// start, which leaves a file that was just turned back on unfinished for good.
+// Waiting until qBittorrent counts the torrent as unfinished prevents that.
+async function waitUntilReopened(id: string) {
+  const deadline = Date.now() + REOPEN_WAIT_MS;
+  while (Date.now() < deadline) {
+    const torrent = await taggedTorrent(id);
+    if (torrent.progress < 1 || !(await hasUnfinishedFiles(torrent.hash))) return;
+    await delay(250);
   }
 }
 
@@ -271,9 +349,32 @@ async function linkCompletedTorrentFiles(
   }
 }
 
+function tierFormatPrefix(tier: string | null) {
+  return tier ? (tier.split("-")[0]?.toUpperCase() ?? null) : null;
+}
+
+function toManualTorrentResult(release: ProwlarrSearchRelease, fallbackArtist: string) {
+  const title = String(release.title || "").trim() || "Untitled release";
+  const tier = classifyAdvertisedQuality(title);
+  const downloadUrl = release.downloadUrl || null;
+  const magnetUrl = release.magnetUrl || null;
+  return {
+    id: releaseId(release.guid) || downloadUrl || magnetUrl || title,
+    title,
+    artist: fallbackArtist || title,
+    size: release.size > 0 ? release.size : null,
+    seeders: release.seeders ?? null,
+    indexer: release.indexer,
+    format: tierFormatPrefix(tier),
+    qualityTier: tier,
+    data: toReleaseData(release),
+  };
+}
+
 export const qbittorrentSource = {
   id: "qbittorrent",
   staging: "qbittorrent",
+  manualInput: { label: "Search text", placeholder: "Artist and album" },
   albums: {
     async search(album, { upgrade, denied, release }) {
       const ranked = await searchReleases(album, upgrade, denied, release?.secondaryTypes).catch(
@@ -286,24 +387,46 @@ export const qbittorrentSource = {
         id: releaseId(raw.release.guid) || String(raw.downloadUrl),
         title: String(resolvedAlbumName),
         artist: album.artist || raw.release.title,
-        data: { downloadUrl: raw.release.downloadUrl, magnetUrl: raw.release.magnetUrl },
+        data: toReleaseData(raw.release),
       }));
     },
+    async manualSearch(album, track, input?: string) {
+      const indexers = await prowlarrClient.getEnabledTorrentIndexers().catch((error: unknown) => {
+        throw new DownloadSourceError(`Prowlarr search failed: ${failure(error)}`);
+      });
+      if (indexers.length === 0)
+        throw new DownloadSourceError("Prowlarr has no torrent indexers turned on");
+      const query =
+        String(input ?? "").trim() ||
+        buildUsenetSearchQueries(track, { albumGrab: true })[0] ||
+        [trackSearchArtist(track), track.albumName || track.trackName].filter(Boolean).join(" ");
+      if (!query) throw new DownloadSourceError("Type a search text for this track");
+      const releases = await prowlarrClient
+        .search(query, { protocol: "torrent", indexers, limit: MANUAL_RESULTS })
+        .catch((error: unknown) => {
+          throw new DownloadSourceError(`Prowlarr search failed: ${failure(error)}`);
+        });
+      const fallbackArtist = String(album.artist || track.artistName || "").trim();
+      return releases
+        .slice()
+        .sort((left, right) => (right.seeders ?? -1) - (left.seeders ?? -1))
+        .map((release) => toManualTorrentResult(release, fallbackArtist));
+    },
     async download({ result }) {
+      await assertTorrentsReadable();
       const tag = `aurral-${randomUUID()}`;
-      const torrent = await fetchTorrent(v.parse(releaseData, result.data));
-      let added = false;
+      const data = v.parse(releaseData, result.data);
+      const torrent = await fetchTorrent(data);
+      let pending: string | null = null;
       try {
-        added = await qbittorrentClient.addTorrent(torrent, tag);
+        pending = await qbittorrentClient.addTorrent(torrent, tag, data);
       } catch (error) {
         await deleteDownloadTags([tag]);
         throw error;
       }
-      if (!added) {
-        await deleteDownloadTags([tag]);
-        throw new DownloadSourceError("qBittorrent didn't add the torrent");
-      }
-      return { pending: tag };
+      if (pending !== tag) await deleteDownloadTags([tag]);
+      if (!pending) throw new DownloadSourceError("qBittorrent didn't add the torrent");
+      return { pending };
     },
     files: {
       async list(id) {
@@ -314,18 +437,29 @@ export const qbittorrentSource = {
       // A private torrent downloads everything so the tracker sees a complete
       // download; the files Aurral doesn't pick are only skipped for public
       // torrents. qBittorrent 4.6 leaves `private` out, so it behaves like a
-      // public torrent.
-      async keep({ id, paths }) {
+      // public torrent. A job that joins a torrent turns on its own files and
+      // leaves the rest, which another job may want or already imported.
+      async keep({ id, paths, shared = false }) {
         const torrent = await taggedTorrent(id);
-        if (torrent.private !== true) {
-          const files = await qbittorrentClient.torrentFiles(torrent.hash);
+        const imported = tagList(torrent.tags).includes(IMPORTED_TAG);
+        if (torrent.private === true || imported) saveKeptFiles(id, paths);
+        const files = await qbittorrentClient.torrentFiles(torrent.hash);
+        const maySkipFiles = torrent.private !== true && !shared && !imported;
+        if (maySkipFiles && !files.some((file) => file.size > 0 && paths.includes(file.name))) {
+          throw new DownloadFailedError("The torrent has no selected files");
+        }
+        const reopened = files.filter((file) => file.priority === 0 && paths.includes(file.name));
+        await qbittorrentClient.wantFiles(
+          torrent.hash,
+          reopened.map((file) => file.index),
+        );
+        if (maySkipFiles) {
           await qbittorrentClient.skipFiles(
             torrent.hash,
             files.filter((file) => !paths.includes(file.name)).map((file) => file.index),
           );
-        } else {
-          saveKeptFiles(id, paths);
         }
+        if (reopened.length > 0) await waitUntilReopened(id);
         await qbittorrentClient.startTorrent(torrent.hash);
       },
     },
@@ -337,6 +471,7 @@ export const qbittorrentSource = {
           (torrent) =>
             !FAILED_STATES.has(torrent.state) &&
             !METADATA_STOPPED_STATES.has(torrent.state) &&
+            !STOPPED_STATES.has(torrent.state) &&
             !stalled(torrent) &&
             downloading(torrent),
         )
@@ -346,12 +481,20 @@ export const qbittorrentSource = {
     );
     return new Map(ids.flatMap((id) => (listed.has(id) ? [[id, listed.get(id) ?? null]] : [])));
   },
-  async status({ id, directory }) {
+  async status({ id, directory, since }) {
     const torrent = await taggedTorrent(id);
     if (FAILED_STATES.has(torrent.state))
       throw new DownloadSourceError(`qBittorrent stopped the torrent: ${torrent.state}`);
-    if (stalled(torrent)) throw new DownloadFailedError("qBittorrent received no data for an hour");
-    if (downloading(torrent)) return { done: false };
+    // With no wanted bytes qBittorrent can report stoppedUP at 0% and stop its active clock.
+    if (STOPPED_STATES.has(torrent.state) && torrent.progress < 1) {
+      const files = await qbittorrentClient.torrentFiles(torrent.hash);
+      if (files.length > 0 && !files.some((file) => file.priority > 0 && file.size > 0)) {
+        throw new DownloadFailedError("The torrent has no selected files");
+      }
+    }
+    if (stalled(torrent, since))
+      throw new DownloadFailedError("qBittorrent received no data for an hour");
+    if (downloading(torrent) || (await hasUnfinishedFiles(torrent.hash))) return { done: false };
     await linkCompletedTorrentFiles(id, torrent, directory);
     return { done: true };
   },
@@ -364,7 +507,14 @@ export const qbittorrentSource = {
       const torrents = await qbittorrentClient.torrentsTagged(id);
       for (const torrent of torrents.filter(keepOnDiscard)) {
         await qbittorrentClient.addTag(torrent.hash, REJECTED_TAG);
-        if (torrent.progress < 1) {
+        if (torrent.progress < 1 && torrent.private !== true) {
+          // Aurral imported other files from it, which keep seeding.
+          const files = await qbittorrentClient.torrentFiles(torrent.hash);
+          await qbittorrentClient.skipFiles(
+            torrent.hash,
+            files.filter((file) => file.progress < 1).map((file) => file.index),
+          );
+        } else if (torrent.progress < 1) {
           logger.info("qbittorrent", "Left unfinished private torrent in qBittorrent to seed", {
             hash: torrent.hash,
             name: torrent.name,

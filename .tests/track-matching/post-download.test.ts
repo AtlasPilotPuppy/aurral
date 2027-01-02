@@ -70,6 +70,7 @@ function stubParsed(
       trackNumber: tags.track ?? undefined,
       discNumber: tags.disc ?? undefined,
       mbRecordingId: tags.mbid,
+      mbReleaseTrackId: tags.mbReleaseTrackId,
       mbReleaseGroupId: tags.mbReleaseGroupId,
       isrcs: tags.isrc,
     },
@@ -136,6 +137,45 @@ test("an explicitly requested album version and a manual selection keep their id
   }
 });
 
+test("an exact playlist source ignores title and artist wording", async () => {
+  const parsed = stubParsed({ title: "Official Video", artist: "Official Channel" }, 248, {
+    lossless: false,
+    bitrate: 128000,
+    container: "MPEG",
+    codec: "MPEG 1 Layer 3",
+  });
+  const result = await validateDownloadedTrackFile({
+    request: GET_LUCKY,
+    filePath: "/staging/aaaaaaaaaaa.mp3",
+    source: "ytdlp",
+    options: { parseFile: stubParseFile(parsed), exactSource: true },
+  });
+  assert.equal(result.valid, true, JSON.stringify(result));
+  assert.equal(result.blocked, false);
+  assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+  assert.equal(result.reason, null);
+});
+
+test("an exact playlist source still conflicts on a length gap", async () => {
+  const parsed = stubParsed({ title: "Official Video", artist: "Official Channel" }, 60, {
+    lossless: false,
+    bitrate: 128000,
+    container: "MPEG",
+    codec: "MPEG 1 Layer 3",
+  });
+  const result = await validateDownloadedTrackFile({
+    request: GET_LUCKY,
+    filePath: "/staging/aaaaaaaaaaa.mp3",
+    source: "ytdlp",
+    options: { parseFile: stubParseFile(parsed), exactSource: true },
+  });
+  assert.equal(result.valid, false, JSON.stringify(result));
+  assert.equal(result.blocked, false);
+  assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+  assert.ok(result.contradictions?.includes("duration"));
+  assert.match(result.reason ?? "", /shorter than the requested track/);
+});
+
 test("release verification keeps the pinned duration even when the original tags match", async () => {
   const result = await validateDownloadedTrackFile({
     request: GET_LUCKY,
@@ -174,7 +214,7 @@ test("original non-Latin tag contradictions block import even with matching file
     const outcome = await validateDownloadedTrackFile({
       request: { artistName: "X", trackName, durationMs: 200000 },
       filePath: `/staging/${trackName}.flac`,
-      source: "deemix",
+      source: "plugin:tapes",
       options: { parseFile: stubParseFile(stubParsed({ title, artist: "X" }, 200)) },
     });
     assert.equal(outcome.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED, `${trackName}/${title}`);
@@ -194,7 +234,9 @@ test("only slskd's duplicate suffix is ignored when checking the downloaded titl
     });
   assert.equal((await validate("Get Lucky")).valid, true);
   assert.ok((await validate("Lose Yourself to Dance")).contradictions?.includes("filename-title"));
-  assert.ok((await validate("Get Lucky", "deemix")).contradictions?.includes("filename-title"));
+  assert.ok(
+    (await validate("Get Lucky", "plugin:tapes")).contradictions?.includes("filename-title"),
+  );
 });
 
 test("a non-Latin filename contradiction blocks matching original tags", async () => {
@@ -288,7 +330,7 @@ test("strong original tags and matching duration verify", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: GET_LUCKY,
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -312,7 +354,7 @@ test("recording IDs differing only in case verify", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, recordingMbid: "A1234567-0000-4000-8000-000000000000" },
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -330,7 +372,7 @@ test("a downloaded file tagged as a different album sibling is conflicted", asyn
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, trackNumber: 2, albumTrackTitles: ["Other Song", "Get Lucky"] },
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -449,7 +491,7 @@ test("conflicting embedded recording MBID is a hard conflict", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, recordingMbid: "861f126e-c469-4513-8f7e-9f2d74e7cf36" },
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -468,7 +510,7 @@ test("trackMbid from a resolved download request is checked as recording identit
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, trackMbid: "861f126e-c469-4513-8f7e-9f2d74e7cf36" },
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -510,7 +552,7 @@ test("strong tags with a near duration go to review, a far one is another record
     validateDownloadedTrackFile({
       request: GET_LUCKY,
       filePath: "/staging/Get Lucky.flac",
-      source: "deemix",
+      source: "plugin:tapes",
       options: {
         parseFile: stubParseFile(
           stubParsed(
@@ -565,7 +607,7 @@ test("an exact title and artist allow another edition's length, a partial title 
     validateDownloadedTrackFile({
       request: GET_LUCKY,
       filePath: "/staging/Get Lucky.flac",
-      source: "deemix",
+      source: "plugin:tapes",
       options: { parseFile: stubParseFile(stubParsed(tags, durationSec)), strict },
     });
   const strongTags = { title: "Get Lucky", artist: "Daft Punk", album: "Random Access Memories" };
@@ -703,6 +745,51 @@ test("a YouTube title with extra uploader words goes to review instead of import
   assert.equal(
     outcome.reason,
     "downloaded file has a title that only partly matches the requested track",
+  );
+});
+
+test("a version name may repeat the requested release year", async () => {
+  const validate = (fileTitle: string) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Culture Club",
+        trackName: "Do You Really Want to Hurt Me (dub version)",
+        albumName: "Kissing to Be Clever",
+        releaseYear: 1982,
+        durationMs: 218000,
+      },
+      candidate: {
+        provider: { id: "b7Rv5ZlvkCU", uploader: "Culture Club - Topic" },
+        raw: { title: fileTitle, channel: "Culture Club - Topic" },
+      },
+      filePath: `/staging/${fileTitle.replaceAll(" ", "_")}.m4a`,
+      source: "ytdlp",
+      options: {
+        parseFile: stubParseFile(
+          stubParsed({}, 219.823, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+  const requestedYear = await validate(
+    "Culture Club - Do you really want to hurt me (1982 Dub version)",
+  );
+  assert.equal(
+    requestedYear.decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+    JSON.stringify(requestedYear),
+  );
+  const anotherYear = await validate(
+    "Culture Club - Do you really want to hurt me (1983 Dub version)",
+  );
+  assert.notEqual(
+    anotherYear.decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+    JSON.stringify(anotherYear),
   );
 });
 
@@ -922,7 +1009,7 @@ test("unreadable files fail", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: GET_LUCKY,
     filePath: "/staging/corrupt.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: async () => {
         throw new Error("EACCES");
@@ -937,7 +1024,7 @@ test("native validation verifies original tags without a Python runtime", async 
   const outcome = await validateDownloadedTrackFile({
     request: GET_LUCKY,
     filePath: "/staging/Get Lucky.flac",
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(stubParsed({ title: "Get Lucky", artist: "Daft Punk" })),
     },
@@ -1026,7 +1113,7 @@ test("real tagged audio: correct recording verifies end to end", { skip: !hasFfm
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, durationMs: 4000 },
     filePath,
-    source: "deemix",
+    source: "plugin:tapes",
   });
   assert.equal(outcome.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
   assert.equal((outcome.actualDurationMs ?? 0) > 3000, true);
@@ -1244,7 +1331,7 @@ test("release selection preserves identity diagnostics when no file is usable", 
   const selection = await selectVerifiedDownloadedFile({
     request: { ...GET_LUCKY, recordingMbid: "aa8bf4d6-ee95-4407-8f7b-2efb65240a23" },
     filePaths: ["/staging/Get Lucky.flac"],
-    source: "deemix",
+    source: "plugin:tapes",
     options: {
       parseFile: stubParseFile(
         stubParsed({
@@ -1461,7 +1548,7 @@ test("an ISRC settles a non-Latin title contradiction on the requested recording
   const imported = await validateDownloadedTrackFile({
     request,
     filePath,
-    source: "tidarr",
+    source: "plugin:tidarr",
     options: {
       isrcRecordingMbid: recording,
       parseFile: stubParseFile(
@@ -1494,7 +1581,7 @@ test("an unambiguous ISRC uses the full duration window, and an unresolved ISRC 
         recordingMbid: recording,
       },
       filePath: "/staging/01 First Song.flac",
-      source: "tidarr",
+      source: "plugin:tidarr",
       options: {
         release,
         isrcRecordingMbid,
@@ -1675,7 +1762,7 @@ test("one track of an album verifies from its ISRC without a whole-album import"
       albumTrackCount: 2,
     },
     filePaths: [filePath],
-    source: "tidarr",
+    source: "plugin:tidarr",
     options: {
       release: twoTrackRelease,
       parseFile: stubParseFile(
@@ -1709,7 +1796,7 @@ test("one track of an album verifies from its ISRC without a whole-album import"
       recordingMbid: ISRC_SECOND,
     },
     filePath,
-    source: "tidarr",
+    source: "plugin:tidarr",
     options: {
       isrcRecordingMbid: selection.isrcRecordingMbid,
       parseFile: stubParseFile(
@@ -1759,4 +1846,93 @@ test("a romanized artist's reversed credit needs a native alias and cannot overr
     POST_DOWNLOAD_DECISIONS.CONFLICTED,
   );
   assert.equal((await validate(["湊結衣"])).decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+});
+
+test("two tracks with the same title on one album each take the file at their own place (#2635)", async () => {
+  const filePaths = ["/staging/02 Interlude.flac", "/staging/04 Interlude.flac"];
+  for (const [trackNumber, filePath] of [
+    [2, filePaths[0]],
+    [4, filePaths[1]],
+  ] as const) {
+    const selection = await selectVerifiedDownloadedFile({
+      request: {
+        artistName: "The Band",
+        trackName: "Interlude",
+        albumName: "Album",
+        durationMs: 200000,
+        trackNumber,
+        albumTrackTitles: ["Opener", "Interlude", "Middle", "Interlude"],
+      },
+      filePaths,
+      source: "soulseek",
+      options: {
+        parseFile: async (path: string) =>
+          stubParsed(
+            {
+              title: "Interlude",
+              artist: "The Band",
+              album: "Album",
+              track: path.includes("/02 ") ? 2 : 4,
+            },
+            200,
+          ),
+      },
+    });
+    assert.equal(selection.filePath, filePath);
+  }
+});
+
+test("titles made only of punctuation each take their own tagged file (#2635)", async () => {
+  const titles = ["/", "\\", "…", "Song"];
+  const filePaths = titles.map((_, index) => `/staging/0${index + 1} - _.flac`).toReversed();
+  const parseFile = async (path: string) => {
+    const track = Number(path.slice(9, 11));
+    return stubParsed(
+      { title: titles[track - 1], artist: "YAYAYI", album: "YAYAYI", track },
+      200 + track,
+    );
+  };
+  const requestFor = (index: number) => ({
+    artistName: "YAYAYI",
+    trackName: titles[index],
+    albumName: "YAYAYI",
+    durationMs: 201000 + index * 1000,
+    trackNumber: index + 1,
+    albumTrackTitles: titles,
+  });
+  for (const index of titles.keys()) {
+    const selection = await selectVerifiedDownloadedFile({
+      request: requestFor(index),
+      filePaths,
+      source: "soulseek",
+      options: { parseFile },
+    });
+    assert.equal(selection.filePath, `/staging/0${index + 1} - _.flac`, titles[index]);
+  }
+  const other = await validateDownloadedTrackFile({
+    request: { ...requestFor(0), albumName: null, trackNumber: null },
+    filePath: "/staging/02 - _.flac",
+    source: "soulseek",
+    options: { parseFile },
+  });
+  assert.equal(other.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+});
+
+test("a MusicBrainz release track ID is not read as a conflicting recording ID (#2635)", async () => {
+  const validated = await validateDownloadedTrackFile({
+    request: {
+      artistName: "The Band",
+      trackName: "Song",
+      durationMs: 200000,
+      recordingMbid: ISRC_FIRST,
+    },
+    filePath: "/staging/01 Song.flac",
+    source: "soulseek",
+    options: {
+      parseFile: stubParseFile(
+        stubParsed({ title: "Song", artist: "The Band", mbReleaseTrackId: ISRC_SECOND }, 200),
+      ),
+    },
+  });
+  assert.equal(validated.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
 });

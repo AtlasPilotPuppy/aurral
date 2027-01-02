@@ -12,6 +12,7 @@ import type { QueueEntry, QueueTrackInput } from "../utils/audioQueue";
 import { getTrackAlbumLink, getTrackArtistLink } from "../utils/searchNavigation";
 import { downloadMenuItem } from "./TrackDownloadStatus";
 import { ListMusic, Music, Plus, User } from "./icons";
+import { catalogSong } from "../utils/catalogSong";
 import { groupMenuItems, type LibraryMenuItem } from "./LibraryItemMenu";
 import type { MusicMenu } from "./MusicItemMenu";
 import type { TrackListRow } from "./TrackList";
@@ -47,6 +48,7 @@ function playlistItem(picker: Picker, move: boolean): LibraryMenuItem | null {
     id: move ? "move-to-playlist" : "add-to-playlist",
     label: move ? "Move to playlist" : "Add to playlist",
     icon: move ? ListMusic : Plus,
+    ...(!move && { addToPlaylist: select, excludedPlaylistIds: picker.excludedPlaylistIds }),
     submenuContent: ({ closeMenu }) => (
       <TrackPlaylistPickerContent
         {...props}
@@ -171,12 +173,17 @@ type Song = PlaylistTrackIdentity & {
   id: string;
   trackName: string;
   artistName: string;
+  artworkUrl?: string | null;
   libraryTrackId?: number | string | null;
   libraryAlbumId?: number | string | null;
   libraryArtistId?: number | string | null;
   deezerAlbumId?: number | string | null;
   libraryOwned?: boolean;
 };
+
+function playlistSong(song: Song, track?: QueueTrackInput | null) {
+  return { ...song, artworkUrl: song.artworkUrl || track?.artwork || track?.artworkUrl };
+}
 
 export function songLinks(track: Song) {
   const item = {
@@ -194,13 +201,16 @@ export function songLinks(track: Song) {
   return { artistLink: getTrackArtistLink(item), albumLink: getTrackAlbumLink(item) };
 }
 
-export function useSongMenu(excludedPlaylistIds?: string[]) {
+export function useSongMenu(
+  excludedPlaylistIds?: string[],
+  downloadScopeKey?: string | number | null,
+) {
   const save = useTrackSaveActions();
   const share = useShareMenuItem();
   const tasteItem = useTasteMenuItem();
   const { trackDownloadMenuItem } = useDeviceDownload();
   const queueItems = useQueueTrackActions();
-  const getDownload = useTrackDownload();
+  const getDownload = useTrackDownload(downloadScopeKey);
   const pluginItems = usePluginActions();
   return function songMenu(
     track: Song,
@@ -225,12 +235,13 @@ export function useSongMenu(excludedPlaylistIds?: string[]) {
         saving: save.playlistSavingKey === track.id,
         error: save.playlistMenuError,
         defaultNewPlaylistName: save.getDefaultPlaylistName(track),
-        onAddTrackToPlaylist: (target) => addToPlaylist(track, target),
+        onAddTrackToPlaylist: (target) => addToPlaylist(playlistSong(track, queueTrack), target),
       },
       download,
     });
     return {
       downloadStatus: download?.status,
+      favoriteSong: catalogSong(track),
       menu: {
         items: groupMenuItems(
           queueItems(queueTrack, { source }),
@@ -257,7 +268,7 @@ export function useSongSelectionMenu(excludedPlaylistIds?: string[]) {
     (keys: TrackListRow["key"][]): MusicMenu | null => {
       const wanted = new Set(keys.map(String));
       const picked = picks.filter((pick) => wanted.has(String(pick.key)));
-      const songs = picked.map((pick) => pick.song);
+      const songs = picked.map((pick) => playlistSong(pick.song, pick.queueTrack));
       const [first] = songs;
       if (!first) return null;
       const add = save.onBulkAddToPlaylist;

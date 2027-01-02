@@ -69,7 +69,7 @@ function storedMetadata(jobId: string | null) {
 }
 
 function useOnlySources(t: import("vite-plus/test").TestContext, ...sources: string[]) {
-  for (const id of ["slskd", "deemix", "ytdlp", "nzbget", "sabnzbd"] as const) {
+  for (const id of ["slskd", "ytdlp", "nzbget", "sabnzbd"] as const) {
     vi.spyOn(getDownloadClient(id), "isConfigured").mockImplementation(() => sources.includes(id));
   }
 }
@@ -86,7 +86,7 @@ test("a job that moves from yt-dlp to slskd names only slskd's download", async 
     async (_url, { directory }) => {
       const filePath = path.join(directory, "video-1.m4a");
       await writeFile(filePath, "not audio");
-      return filePath;
+      return { path: filePath };
     },
   );
   const slskd = getDownloadClient("slskd");

@@ -1,3 +1,4 @@
+import { discoveryArtist } from "../../../../lib/recommendationPipeline.ts";
 import { UUID_REGEX } from "../../../../lib/uuid.ts";
 import { Hono } from "hono";
 import * as v from "valibot";
@@ -26,33 +27,8 @@ import {
 
 const RAIL_RELEASE_LIMIT = 24;
 
-const toDiscoveryArtistScores = (artist: DiscoveryRecommendation) => ({
-  discoveryTier: artist.discoveryTier || null,
-  discoveryDepth: artist.discoveryDepth || 1,
-  firstDiscoveredAt: artist.firstDiscoveredAt || null,
-  score: artist.score ?? null,
-  scoreTotal: artist.scoreTotal ?? null,
-  matchPercent: artist.matchPercent ?? null,
-  popularityLabel: artist.popularityLabel || null,
-  popularityRank: artist.popularityRank || null,
-  listeners: artist.listeners || 0,
-  playcount: artist.playcount || 0,
-});
-
-const toDiscoveryArtist = (artist: DiscoveryRecommendation) => ({
-  id: artist.id ?? null,
-  navigateTo: artist.navigateTo ?? null,
-  name: artist.name,
-  type: artist.type || "Artist",
-  image: buildImageProxyUrl(artist.image) || null,
-  tags: artist.tags || [],
-  matchedTags: artist.matchedTags || [],
-  sourceArtist: artist.sourceArtist || null,
-  sourceArtists: artist.sourceArtists || [],
-  sourceType: artist.sourceType || null,
-  supportingSeeds: (artist.supportingSeeds || []).map((seed) => ({ artistName: seed.artistName })),
-  ...toDiscoveryArtistScores(artist),
-});
+const toDiscoveryArtist = (artist: DiscoveryRecommendation) =>
+  discoveryArtist({ ...artist, image: buildImageProxyUrl(artist.image) });
 
 const pageQuery = v.object({ limit: v.optional(v.string()), offset: v.optional(v.string()) });
 
@@ -85,7 +61,7 @@ export default new Hono<AppEnv>()
     },
   )
   .get("/status", requireAuth, (c) => {
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "private, no-cache");
     return c.json(getDiscoveryStatus(c.var.user.id), 200);
   })
   .get("/home", requireAuth, async (c) => {
@@ -127,12 +103,13 @@ export default new Hono<AppEnv>()
       libraryLookup[id] = existingArtistIds.has(id);
     }
 
-    c.header("Cache-Control", "private, no-store");
+    c.header("Cache-Control", "private, no-cache");
     return c.json(
       {
         discover: {
           ...body,
           recommendations,
+          recentPicks: body.recentPicks.map(toDiscoveryArtist),
           globalTop,
         },
         status,
@@ -161,6 +138,7 @@ export default new Hono<AppEnv>()
       {
         ...body,
         recommendations: body.recommendations.map(toDiscoveryArtist),
+        recentPicks: body.recentPicks.map(toDiscoveryArtist),
         globalTop: body.globalTop.map(toDiscoveryArtist),
       },
       200,

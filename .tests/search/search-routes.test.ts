@@ -328,6 +328,36 @@ test("library search finds the user's playlists by name, then by tracklist", asy
   );
 });
 
+test("an admin's library search leaves out playlists nobody shared with them", async () => {
+  const other = requireFixture(userOps.createUser("playlist-owner", "unused", "user"));
+  const listener = user;
+  user = requireFixture(userOps.createUser("playlist-admin", "unused", "admin"));
+  try {
+    const owned = { tracks: [], ownerUserId: other.id };
+    const shared = flowPlaylistConfig.createStaticPlaylist({ ...owned, name: "Zydeco shared" });
+    flowPlaylistConfig.updateStaticPlaylist(shared.id, { memberUserIds: [user.id] });
+    const hidden = flowPlaylistConfig.createStaticPlaylist({ ...owned, name: "Zydeco private" });
+    flowPlaylistConfig.createStaticPlaylist({
+      name: "Zydeco mine",
+      tracks: [],
+      ownerUserId: user.id,
+    });
+
+    const response = await fetch(`${app.url}/api/search/library?q=zydeco&limit=5`);
+    const body: { playlists: { name: string }[] } = await response.json();
+
+    assert.deepEqual(body.playlists.map(({ name }) => name).sort(), [
+      "Zydeco mine",
+      "Zydeco shared",
+    ]);
+    const status = await fetch(`${app.url}/api/playlists/status`);
+    const { staticPlaylists }: { staticPlaylists: { id: string }[] } = await status.json();
+    assert.ok(staticPlaylists.some(({ id }) => id === hidden.id));
+  } finally {
+    user = listener;
+  }
+});
+
 test("native playlist search ranks editions with public matches without opening either source", async () => {
   const realFetch = globalThis.fetch;
   const sources: string[] = [];
@@ -603,8 +633,10 @@ test("unified search adds Tidal songs only when the setting is on, and a Tidal f
     },
     version: "Live",
   };
+  const tidalKeys: unknown[] = [];
   const tidal = await createMockHttpServer((request, response) => {
     tidalRequests.push(request.url ?? "");
+    tidalKeys.push(request.headers["x-api-key"]);
     response.setHeader("content-type", "application/json");
     response.writeHead(tidalStatus);
     response.end(
@@ -665,10 +697,10 @@ test("unified search adds Tidal songs only when the setting is on, and a Tidal f
       "https://resources.tidal.com/images/f6f22d18/8a24/4ef0/ac04/3e7dfd32f83c/320x320.jpg",
     );
     const asked = new URL(tidalRequests[0] ?? "", tidal.url).searchParams;
-    assert.deepEqual(
-      [asked.get("query"), asked.get("types"), asked.get("apikey")],
-      ["chamba kitni", "TRACKS", "tidarr-key"],
-    );
+    assert.deepEqual([asked.get("query"), asked.get("types")], ["chamba kitni", "TRACKS"]);
+    // Tidarr forwards the whole address to Tidal, so the key travels in a header.
+    assert.equal(asked.get("apikey"), null);
+    assert.equal(tidalKeys.at(-1), "tidarr-key");
 
     tidalStatus = 500;
     serveCatalogSearch(catalog);
@@ -762,7 +794,7 @@ test("unified search asks MusicBrainz and YouTube for songs the catalogue lacks,
       track.title,
       track.artistName,
       track.durationMs,
-      track.youtubeId ?? null,
+      track.sourceVideoId ?? null,
     ]);
   try {
     serveCatalogSearch({});
@@ -860,7 +892,12 @@ test("unified search lists a YouTube upload that MusicBrainz cannot pair, and sk
     serveCatalogSearch({});
     const plant = await unifiedSearch("crazy little thing called love live robert plant");
     assert.deepEqual(
-      plant.tracks.map((track) => [track.source, track.title, track.artistName, track.youtubeId]),
+      plant.tracks.map((track) => [
+        track.source,
+        track.title,
+        track.artistName,
+        track.sourceVideoId,
+      ]),
       [
         [
           "youtube",

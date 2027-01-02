@@ -1,12 +1,14 @@
 import { getAppBasePath } from "../basePath.ts";
 import { getBrowserCaches, getBrowserStorage, getServiceWorker } from "../browserCapabilities.ts";
-import { activeServer, HOSTED, updateActiveServer } from "../server.ts";
+import { activeServer, GUEST, HOSTED, updateActiveServer } from "../server.ts";
 import {
   clearBootBootstrap,
   clearBootLibraryHome,
   clearBootResponses,
   consumeBootResponse,
 } from "../bootPrefetch.ts";
+import { clearCachedBootstrap } from "../authBootstrapCache.ts";
+import { clearStaleViews } from "../staleViewCache.ts";
 
 const getDefaultApiBaseUrl = () => {
   if (HOSTED) return `${activeServer?.address ?? ""}/api`;
@@ -141,10 +143,18 @@ const awaitWithSignal = <T>(promise: Promise<T>, signal?: AbortSignal | null): P
   });
 };
 
+const loadGuestApi =
+  import.meta.env.VITE_HOSTED && GUEST ? () => import("../../hosted/guest/api.ts") : null;
+
 export const apiFetchWithin =
   (timeoutMs: number) =>
   async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (loadGuestApi) {
+      const { guestRequest } = await loadGuestApi();
+      init.signal?.throwIfAborted();
+      return ensureOk(await awaitWithSignal(guestRequest(url, init), init.signal), url);
+    }
     const method = (init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
     if (method === "GET") {
       const preloaded = consumeBootResponse(url);
@@ -191,6 +201,8 @@ export const getStoredAuth = () => {
 export const getRequestToken = () => getStoredAuth().token;
 
 export const setStoredAuth = ({ token = "" }: { token?: string } = {}) => {
+  const previous = getStoredAuth().token;
+  if (previous !== token) clearCachedBootstrap();
   if (HOSTED) return updateActiveServer({ token });
   const sessionStorage = getBrowserStorage("session");
   const localStorage = getBrowserStorage("local");
@@ -203,16 +215,36 @@ export const setStoredAuth = ({ token = "" }: { token?: string } = {}) => {
   localStorage?.setItem(AUTH_TOKEN_KEY, token);
 };
 
+export const clearNavShellCaches = () => {
+  const cachesApi = getBrowserCaches();
+  if (cachesApi) {
+    void cachesApi
+      .keys()
+      .then((keys) =>
+        Promise.allSettled(
+          keys
+            .filter((key) => key.startsWith("aurral-nav-") || key === "aurral-artwork")
+            .map((key) => cachesApi.delete(key)),
+        ),
+      )
+      .catch(() => {});
+  }
+  getServiceWorker()?.controller?.postMessage({ type: "CLEAR_NAV_CACHE" });
+};
+
 export const clearAuthStorage = () => {
   clearBootBootstrap();
   clearBootLibraryHome();
   clearBootResponses();
+  clearCachedBootstrap();
+  clearStaleViews();
+  clearNavShellCaches();
   if (HOSTED) return updateActiveServer({ token: "" });
   getBrowserStorage("session")?.removeItem(AUTH_TOKEN_KEY);
   getBrowserStorage("local")?.removeItem(AUTH_TOKEN_KEY);
 };
 
-export interface CoverCacheValue {
+interface CoverCacheValue {
   images?: unknown[];
   image?: unknown;
   imageUrl?: unknown;

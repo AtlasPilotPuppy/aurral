@@ -14,6 +14,7 @@ import {
 import { LOUNGE_CHANNEL, type LoungeChannelPayload } from "../../lib/lounge.ts";
 import { APP_VERSION } from "../config/constants.ts";
 import { logger } from "./logger.ts";
+import { isSetupLocked } from "./setupLink.ts";
 import { bindLoungeTransport, loungeTransport } from "./loungeTransport.ts";
 import { createPlayerConnectRegistry, type PlayerConnectRegistry } from "./playerConnectService.ts";
 import { createSpeakerHost } from "./speakers/index.ts";
@@ -51,6 +52,7 @@ export type WebSocketChannelPayload =
     }
   | { type: "library_downloads_changed" }
   | { type: "library_genres_updated" }
+  | { type: "library_names_updated" }
   | { type: "friend_libraries_updated" }
   | { type: "release_metadata_refreshed" }
   | { type: "playlist_status"; status: ReturnType<typeof getPlaylistStatusSnapshot> }
@@ -207,6 +209,10 @@ class WebSocketService extends EventEmitter {
     req: IncomingMessage,
     options: { strictSessionOnly?: boolean } = {},
   ) {
+    if (isSetupLocked(req.headers.cookie)) {
+      ws.close(4401, "Unauthorized");
+      return;
+    }
     const strict = options.strictSessionOnly === true;
     let sessionUser: WebSocketClient["user"] = null;
     let authSource: WebSocketClient["authSource"] = null;
@@ -240,9 +246,6 @@ class WebSocketService extends EventEmitter {
     this.clientsById.set(clientId, client);
     this.syncHeartbeatTimer();
     logger.info("system", "Client connected", { clientId, totalClients: this.clients.size });
-    void import("./ytdlpPrepare.ts")
-      .then(({ requestFastYtdlpWarmUp }) => requestFastYtdlpWarmUp())
-      .catch(() => undefined);
 
     ws.on("message", (message) => {
       this.handleMessage(client, message);

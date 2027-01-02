@@ -1,3 +1,4 @@
+import { GUEST } from "../../utils/server.ts";
 import { usePlaylistArtwork } from "../../hooks/usePlaylistArtwork.ts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -5,6 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Check,
   Clock,
+  Download,
   LogOut,
   Pencil,
   RefreshCw,
@@ -35,6 +37,7 @@ import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import type { PlaylistEdits } from "./PlaylistEditModal.tsx";
 import { pluginImportListsQueryOptions } from "../../utils/playlistQueryOptions.ts";
 import { parseResponse, type InferRequestType } from "hono/client";
+import { buildM3u } from "../../../../lib/m3u.ts";
 import { staticPlaylistsClient } from "../../utils/api/clients/staticPlaylists.ts";
 import { getApiErrorMessage } from "../../utils/api/errors.ts";
 import { PlaylistArtworkThumb } from "../../components/PlaylistArtworkThumb.tsx";
@@ -73,7 +76,7 @@ import {
 } from "../../utils/api/core.ts";
 import { getApiErrorText } from "../../utils/api/errors.ts";
 import { routeStateOf } from "../../navigation/routeState.ts";
-import { isNativeImportProvider } from "../../../../lib/importProviders.ts";
+import { isNativeImportProvider, minSyncIntervalHours } from "../../../../lib/importProviders.ts";
 
 interface PlaylistDetailProps {
   playlistTracks: ReturnType<typeof usePlaylistTracks>;
@@ -131,20 +134,20 @@ function PlaylistMissingState({
 export default function PlaylistDetailPage() {
   const { playlistId } = useParams();
   const location = useLocation();
-  const { status, loading, error, fetchStatus, getPlaylistStats, staticPlaylists } =
+  const { confirmedStatus, loading, error, fetchStatus, getPlaylistStats, staticPlaylists } =
     usePlaylistStatus();
   const playlist = staticPlaylists.find((entry) => entry.id === playlistId) || null;
   const playlistTracks = usePlaylistTracks(playlistId, { watchDownloads: true });
   useDocumentTitle(playlist?.name || "Playlist");
 
   if (!playlist) {
-    const waiting = (loading && !status) || Boolean(routeStateOf(location.state).created);
+    const waiting = loading || Boolean(routeStateOf(location.state).created);
     return (
       <div className="library-page native-library-page playlist-page">
         <div className="native-library-content">
           <PlaylistMissingState
             waiting={waiting}
-            status={status}
+            status={confirmedStatus}
             error={error}
             fetchStatus={fetchStatus}
           />
@@ -216,6 +219,7 @@ function resolveImportMeta(
   return {
     importSource,
     isSynced,
+    recommendTracks: !GUEST && !isSynced,
     canSync,
     providerLabel,
     sourceSummary: resolveImportSourceSummary(importSource, isSynced, providerLabel),
@@ -241,7 +245,8 @@ function buildManageMenuItems(params: {
   onOpenDetach: () => void;
   onOpenDelete: () => void;
 }) {
-  const scheduleOptions = SYNC_INTERVAL_OPTIONS.filter((option) => option.value > 0);
+  const minSyncInterval = minSyncIntervalHours(params.playlist.importSource?.provider);
+  const scheduleOptions = SYNC_INTERVAL_OPTIONS.filter((option) => option.value >= minSyncInterval);
   const autoSyncItem = params.canSync
     ? {
         id: "auto-sync",
@@ -291,7 +296,7 @@ function buildManageMenuItems(params: {
         onSelect: params.onRestoreHistory,
       },
       { id: "edit", label: "Edit details", icon: Pencil, onSelect: params.onEdit },
-      !params.isSynced
+      !GUEST && !params.isSynced
         ? {
             id: "collaborators",
             label: params.playlist.members?.length
@@ -350,6 +355,13 @@ function PlaylistDetailCover({
     );
   }
   return <span className="playlist-detail__cover">{thumb}</span>;
+}
+
+function deletePlaylistMessage(deleteTracks: boolean) {
+  if (GUEST) return "This removes the playlist from this browser.";
+  return deleteTracks
+    ? "Removes this playlist and deletes tracks downloaded for it. Tracks already in your Library, starred, or in other playlists stay."
+    : "Your music will stay in your Library.";
 }
 
 function PlaylistDetailModals({
@@ -472,11 +484,7 @@ function PlaylistDetailModals({
           <ConfirmModal
             open
             title={`Delete ${playlist.name}?`}
-            body={
-              deleteTracks
-                ? "Removes this playlist and deletes tracks downloaded for it. Tracks already in your Library, starred, or in other playlists stay."
-                : "Your music will stay in your Library."
-            }
+            body={deletePlaylistMessage(deleteTracks)}
             confirmLabel="Delete playlist"
             busyLabel="Deleting…"
             busy={deleting}
@@ -651,6 +659,33 @@ function useSmartOrganize(
   } satisfies LibraryMenuItem;
 }
 
+function exportPlaylist(name: string, tracks: Parameters<typeof buildM3u>[1]) {
+  const url = URL.createObjectURL(new Blob([buildM3u(name, tracks)], { type: "audio/x-mpegurl" }));
+  Object.assign(document.createElement("a"), {
+    href: url,
+    download: `${name.replace(/[\\/:*?"<>|]/g, "_")}.m3u8`,
+  }).click();
+  URL.revokeObjectURL(url);
+}
+
+function useSharePlaylist(playlist: StaticPlaylist) {
+  const share = useShareAction();
+  return !GUEST
+    ? [
+        {
+          id: "share",
+          label: "Share",
+          icon: Share,
+          onSelect: () =>
+            share(
+              { kind: "playlist", playlistId: playlist.id, title: playlist.name },
+              playlist.name,
+            ),
+        },
+      ]
+    : [];
+}
+
 function PlaylistDetail({
   playlist,
   playlistTracks,
@@ -664,7 +699,7 @@ function PlaylistDetail({
   const smart = isSmartPlaylist(playlist);
   const { showSuccess, showError } = useToast();
   const { artworkUrlFor } = usePlaylistArtwork();
-  const share = useShareAction();
+  const shareActions = useSharePlaylist(playlist);
   const pluginActions = usePlaylistPluginActions(playlist.id);
   const { tracks: savedTracks, loading, error, refresh } = playlistTracks;
   const smartOrganize = useSmartOrganize(playlist, refresh, fetchStatus);
@@ -679,7 +714,11 @@ function PlaylistDetail({
       : visible;
   }, [hiddenTrackIds, savedTracks, playlist.importSource]);
   const playbackSource = playlistPlaybackSource(playlist, source);
-  const playback = usePlaylistTrackPlayback({ tracks, playbackSource });
+  const playback = usePlaylistTrackPlayback({
+    tracks,
+    playbackSource,
+    radio: { seed: { playlistId: playlist.id }, label: playlist.name },
+  });
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteTracks, setDeleteTracks] = useState(false);
@@ -721,7 +760,7 @@ function PlaylistDetail({
           query: deleteTracks ? { deleteTracks: "true" } : {},
         }),
       );
-      showSuccess(`Removal of ${playlist.name} queued`);
+      showSuccess(GUEST ? `Deleted ${playlist.name}` : `Removal of ${playlist.name} queued`);
       await fetchStatus();
       navigate("/library/playlists", { replace: true });
     } catch (err) {
@@ -826,6 +865,13 @@ function PlaylistDetail({
       "Failed to update removed-track setting",
     );
 
+  const exportItem = {
+    id: "export",
+    label: "Export as M3U",
+    icon: Download,
+    disabled: tracks.length === 0,
+    onSelect: () => exportPlaylist(playlist.name, tracks),
+  };
   const menuItems = buildDetailActionMenuItems({
     smartOrganize,
     canManage,
@@ -883,16 +929,8 @@ function PlaylistDetail({
         trackTotal={totalTracks}
         playback={playback}
         items={[
-          {
-            id: "share",
-            label: "Share",
-            icon: Share,
-            onSelect: () =>
-              share(
-                { kind: "playlist", playlistId: playlist.id, title: playlist.name },
-                playlist.name,
-              ),
-          },
+          ...shareActions,
+          exportItem,
           ...smartActions(
             playlist,
             currentUserId,
@@ -923,7 +961,7 @@ function PlaylistDetail({
         emptyMessage={emptyPlaylistText(playlist)}
         playbackSource={playbackSource}
       />
-      {!importMeta.isSynced ? (
+      {importMeta.recommendTracks ? (
         <PlaylistRecommendedSection
           playlist={playlist}
           existingTracks={tracks}

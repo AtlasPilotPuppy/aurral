@@ -122,6 +122,7 @@ const trackQueueInput = v.object({
   status: v.optional(v.picklist(LIBRARY_STATUSES)),
   artistId: v.optional(v.union([v.string(), v.number()])),
   favorite: v.optional(v.boolean()),
+  favoriteAlbums: v.optional(v.boolean()),
   sort: v.optional(v.string()),
   direction: v.optional(v.string()),
   shuffle: v.optional(v.boolean()),
@@ -230,6 +231,7 @@ export default new Hono<AppEnv>()
       direction: input.direction,
       userId: user.id > 0 ? user.id : null,
       favorites: input.favorite ? getLibraryStars(user).favorites : null,
+      favoriteAlbums: input.favoriteAlbums,
       shuffle: input.shuffle === true,
       offset: input.offset ?? 0,
       limit: input.limit ?? 50,
@@ -240,7 +242,15 @@ export default new Hono<AppEnv>()
   .get("/tracks/:id/files", requireAdmin, noCache, (c) => {
     const [track] = getLibraryForTrackIds({ ids: [c.req.param("id")] }).tracks;
     if (!track) return c.json({ error: "Track not found" }, 404);
-    return c.json({ paths: track.files.map((file) => file.path).filter(Boolean) }, 200);
+    return c.json(
+      {
+        paths: track.files
+          .filter((file) => file.available)
+          .map((file) => file.path)
+          .filter(Boolean),
+      },
+      200,
+    );
   })
   .get("/tracks", cacheFor(120), validate("query", tracksQuery), async (c) => {
     const query = c.req.valid("query");

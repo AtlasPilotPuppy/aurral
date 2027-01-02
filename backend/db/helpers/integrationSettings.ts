@@ -103,6 +103,7 @@ export const integrationSettingsSchema = v.looseObject({
     apiKey: text,
     searchMusicBrainzSongs: flag,
     searchYoutubeSongs: flag,
+    searchTidalSongs: flag,
   }),
   google: service({ enabled: flag, clientId: text, clientSecret: text, redirectUri: text }),
 });

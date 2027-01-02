@@ -17,6 +17,7 @@ import {
   type LoungeSnapshot,
   type LoungeSummary,
 } from "../../../lib/lounge.ts";
+import { writeHostedLoungeId } from "../utils/hostedLounge.ts";
 import { useAuth } from "./AuthContext.tsx";
 import {
   AudioQueueActionsContext,
@@ -26,6 +27,7 @@ import {
 } from "./audioQueueContext.ts";
 import type { QueueTrackInput } from "../utils/audioQueue.ts";
 import { useToast } from "./ToastContext.tsx";
+import { useAfterPaint } from "../hooks/useAfterPaint.ts";
 import { useWebSocketChannel } from "../hooks/useWebSocket.ts";
 import { getApiErrorMessage } from "../utils/api/errors.ts";
 import { getWebSocketClientId } from "../utils/webSocketConnection.ts";
@@ -56,14 +58,6 @@ type LoungeContextValue = {
 
 const EMPTY_LOUNGES: LoungeSummary[] = [];
 const EMPTY_ADDED_BY: ReadonlyMap<string, LoungeAddedBy> = new Map();
-const HOSTED_LOUNGE_KEY = "aurral:lounge-host-id";
-
-const writeHostedLoungeId = (id: string | null) => {
-  try {
-    if (id) window.sessionStorage.setItem(HOSTED_LOUNGE_KEY, id);
-    else window.sessionStorage.removeItem(HOSTED_LOUNGE_KEY);
-  } catch {}
-};
 
 function isStaleSnapshot(current: LoungeSnapshot, next: LoungeSnapshot) {
   if (current.id !== next.id) return false;
@@ -120,8 +114,17 @@ function LoungeListenerQueueOverride({
 
 const LoungeContext = createContext<LoungeContextValue | null>(null);
 
+function resolveLoungeRole(
+  visibleLounge: LoungeSnapshot | null,
+  userId: number | null,
+): LoungeRole {
+  if (!visibleLounge || userId == null) return null;
+  return visibleLounge.hostUserId === userId ? "host" : "listener";
+}
+
 export function LoungeProvider({ children }: { children: ReactNode }) {
   const { user, isAuthenticated } = useAuth();
+  const afterPaint = useAfterPaint();
   const audio = useAudioQueue();
   const { showError, showInfo, showSuccess } = useToast();
   const [lounges, setLounges] = useState<LoungeSummary[]>([]);
@@ -135,10 +138,7 @@ export function LoungeProvider({ children }: { children: ReactNode }) {
   const userId = isAuthenticated ? (user?.id ?? 0) : null;
   const visibleLounges = userId != null ? lounges : EMPTY_LOUNGES;
   const visibleLounge = userId != null ? lounge : null;
-  let role: LoungeRole = null;
-  if (visibleLounge && userId != null) {
-    role = visibleLounge.hostUserId === userId ? "host" : "listener";
-  }
+  const role = resolveLoungeRole(visibleLounge, userId);
 
   const clockOffsetRef = useRef(0);
   const loungeRef = useRef<LoungeSnapshot | null>(visibleLounge);
@@ -222,7 +222,7 @@ export function LoungeProvider({ children }: { children: ReactNode }) {
       else if (message.type === "lounge_ended")
         handleEndedMessage(message.loungeId, message.reason);
     },
-    { enabled: isAuthenticated && userId != null },
+    { enabled: afterPaint && isAuthenticated && userId != null },
   );
 
   const startLounge = useCallback(async () => {

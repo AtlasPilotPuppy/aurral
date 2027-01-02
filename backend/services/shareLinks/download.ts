@@ -20,7 +20,7 @@ import {
 import { finalizePipelineJobSuccess } from "../pipelineHelpers.ts";
 import type { PipelinePayload } from "../downloadPipeline.ts";
 import { getShareDownload } from "./downloadStore.ts";
-import { loadRemoteShare } from "./remote.ts";
+import { fetchShareServer, loadRemoteShare } from "./remote.ts";
 import { UnsupportedTagFormatError } from "../audioTags.ts";
 
 export const REMOTE_AUDIO_FORMATS = new Set([
@@ -98,7 +98,7 @@ export async function stageAndCommitRemoteAudio({
     await fs.mkdir(directory, { recursive: true });
     await streamBodyToStaging(response, expectedBytes, stagingPath, payload, messages);
     const metadata = await parseFile(stagingPath);
-    if (!metadata.format.codec || !metadata.format.duration) {
+    if (!metadata.format.audioCodec || !metadata.format.duration) {
       throw new Error(messages.unreadable);
     }
     const result = await withPipelineCommitLock(payload, async () => {
@@ -116,6 +116,7 @@ export async function stageAndCommitRemoteAudio({
       const finalPath = await commitDownloadedFile(
         stagingPath,
         path.join(finalDirectory, buildTrackFileName(job, `.${format}`)),
+        { job },
       );
       beforeFinalize?.();
       return finalizePipelineJobSuccess({ downloadTracker, job, committedFinalPath: finalPath });
@@ -147,8 +148,7 @@ export async function processShareDownload(payload: PipelinePayload) {
   if (!job || !share || !isPipelinePayloadActive(payload)) return null;
   const { base, file, format } = await resolveRemoteShareFile(share.share_url, share.track_path);
   downloadTracker.setDownloading(job.id);
-  const response = await fetch(`${base}/${share.track_path}/download`, {
-    redirect: "manual",
+  const response = await fetchShareServer(`${base}/${share.track_path}/download`, {
     signal: AbortSignal.timeout(15 * 60 * 1000),
   });
   if (!response.ok || !response.body) {

@@ -6,9 +6,14 @@ const PAUSE_MS = 60_000;
 
 const pauses = new Set<{ resume(): void }>();
 
-export function createOutagePause(service: string) {
+export function createOutagePause(
+  service: string,
+  { pauseOnRateLimit = false, busyIsOutage = false } = {},
+) {
   let failuresInARow = 0;
   let pausedUntil = 0;
+  const isOutage = ({ response, code }: HttpError) =>
+    response ? busyIsOutage && response.status === 503 : code !== "ABORTED";
   const pause = {
     paused: () => Date.now() < pausedUntil,
     start() {
@@ -30,7 +35,11 @@ export function createOutagePause(service: string) {
         failuresInARow = 0;
         return result;
       } catch (error) {
-        if (!(error instanceof HttpError) || error.response || error.code === "ABORTED") {
+        if (pauseOnRateLimit && error instanceof HttpError && error.response?.status === 429) {
+          pause.start();
+          throw error;
+        }
+        if (!(error instanceof HttpError) || !isOutage(error)) {
           failuresInARow = 0;
         } else if (++failuresInARow >= PAUSE_AFTER_FAILURES) {
           pause.start();

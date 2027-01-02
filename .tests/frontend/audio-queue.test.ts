@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
 
 import {
+  buildRefilledLibrarySource,
+  libraryQueueFilter,
   AUTOPLAY_SOURCE,
   getUpcomingTracks,
   initialQueueState,
@@ -454,27 +456,72 @@ test("playback remembers the page it started from, except radio and autoplay, an
 
 test("play next goes right after the current track and add to queue goes last, without restarting it", () => {
   const playing = startQueue({ startTrackId: "t5" });
-  const clip = normalizePreviewTrack({ id: "clip", preview_url: "/clip" }, "Artist");
-  let queued = playing;
-  for (const position of ["next", "end"] as const) {
-    const action = { type: "INSERT_TRACKS", position } as const;
-    assert.equal(queueReducer(queued, { ...action, tracks: [clip] }), queued);
-    queued = queueReducer(queued, {
-      ...action,
-      tracks: [clip, extra(position === "next" ? "x" : "y")],
-    });
-  }
+  const queued = insert(insert(playing, ["x"], "next"), ["y"], "end");
   assert.equal(currentId(queued), "t5");
   assert.equal(queued.queueRevision, playing.queueRevision);
-  assert.deepEqual(upcomingIds(queued), ["x", "t6", "t7", "y"]);
+  assert.deepEqual(upcomingIds(queued), ["x", "y", "t6", "t7"]);
   assert.equal(currentId(queueReducer(queued, { type: "NEXT" })), "x");
+});
+
+test("songs outside the Library can be queued and play when their turn comes", () => {
+  const clip = normalizePreviewTrack({ id: "clip", preview_url: "/clip" }, "Artist");
+  const playing = startQueue({ startTrackId: "t5" });
+  for (const position of ["next", "end"] as const) {
+    const queued = queueReducer(playing, {
+      type: "INSERT_TRACKS",
+      position,
+      tracks: [clip, extra("x")],
+    });
+    assert.deepEqual(upcomingIds(queued), ["clip", "x", "t6", "t7"]);
+    const next = queueReducer(queued, { type: "NEXT" });
+    assert.equal(currentId(next), "clip");
+    assert.equal(currentId(queueReducer(next, { type: "NEXT" })), "x");
+  }
+});
+
+test("queued tracks play in the order they were added, ahead of the rest of what's playing", () => {
+  let state = startQueue({ startTrackId: "t4" });
+  for (const id of ["a", "b"]) state = insert(state, [id], "end");
+  state = insert(state, ["next"], "next");
+  state = insert(state, ["c1", "c2"], "end");
+  assert.deepEqual(upcomingIds(state), ["next", "a", "b", "c1", "c2", "t5", "t6", "t7"]);
+
+  state = queueReducer(queueReducer(state, { type: "NEXT" }), { type: "NEXT" });
+  assert.equal(currentId(state), "a");
+  assert.deepEqual(upcomingIds(insert(state, ["d"], "end")).slice(0, 5), [
+    "b",
+    "c1",
+    "c2",
+    "d",
+    "t5",
+  ]);
+});
+
+test("adding an album to an empty queue and then another plays them one after the other", () => {
+  const first = insert(initialQueueState, ["a1", "a2"], "end");
+  assert.deepEqual(upcomingIds(insert(first, ["b1", "b2"], "end")), ["a2", "b1", "b2"]);
+});
+
+test("turning shuffle on or off keeps queued tracks next", () => {
+  const queued = insert(startQueue({ startTrackId: "t4" }), ["x", "y"], "end");
+  const shuffled = queueReducer(queued, { type: "SET_SHUFFLE", enabled: true });
+  assert.deepEqual(upcomingIds(shuffled).slice(0, 2), ["x", "y"]);
+  assert.equal(upcomingIds(shuffled).length, queueTracks.length + 1);
+
+  let later = queueReducer(shuffled, { type: "NEXT" });
+  later = queueReducer(queueReducer(later, { type: "NEXT" }), { type: "NEXT" });
+  const unshuffled = queueReducer(insert(later, ["z"], "end"), {
+    type: "SET_SHUFFLE",
+    enabled: false,
+  });
+  assert.equal(currentId(unshuffled), currentId(later));
+  assert.equal(upcomingIds(unshuffled)[0], "z");
 });
 
 test("with shuffle on, play next is next in the shuffle and stays next when shuffle turns off", () => {
   const shuffled = startQueue({ startTrackId: "t2", shuffle: true });
   const queued = insert(insert(shuffled, ["x"], "next"), ["y"], "end");
-  assert.equal(upcomingIds(queued)[0], "x");
-  assert.equal(upcomingIds(queued).at(-1), "y");
+  assert.deepEqual(upcomingIds(queued).slice(0, 2), ["x", "y"]);
   assert.deepEqual(
     [...upcomingIds(queued)].sort(),
     [...allIds.filter((id) => id !== "t2"), "x", "y"].sort(),
@@ -482,7 +529,7 @@ test("with shuffle on, play next is next in the shuffle and stays next when shuf
 
   const unshuffled = queueReducer(queued, { type: "SET_SHUFFLE", enabled: false });
   assert.equal(currentId(unshuffled), "t2");
-  assert.deepEqual(upcomingIds(unshuffled), ["x", "t3", "t4", "t5", "t6", "t7", "y"]);
+  assert.deepEqual(upcomingIds(unshuffled), ["x", "y", "t3", "t4", "t5", "t6", "t7"]);
 });
 
 test("autoplay tracks stay after everything you queue and leave when autoplay or shuffle changes", () => {
@@ -495,9 +542,9 @@ test("autoplay tracks stay after everything you queue and leave when autoplay or
   assert.deepEqual(upcomingIds(autoplayed), ["t7", "a1", "a2"]);
 
   const queued = insert(autoplayed, ["y"], "end");
-  assert.deepEqual(upcomingIds(queued), ["t7", "y", "a1", "a2"]);
+  assert.deepEqual(upcomingIds(queued), ["y", "t7", "a1", "a2"]);
   assert.deepEqual(upcomingIds(queueReducer(queued, { type: "CLEAR_UPCOMING" })), ["a1", "a2"]);
-  assert.deepEqual(upcomingIds(queueReducer(queued, { type: "REMOVE_AUTOPLAY" })), ["t7", "y"]);
+  assert.deepEqual(upcomingIds(queueReducer(queued, { type: "REMOVE_AUTOPLAY" })), ["y", "t7"]);
 
   const shuffled = queueReducer(queued, { type: "SET_SHUFFLE", enabled: true });
   assert.equal(currentId(shuffled), "t6");
@@ -644,6 +691,30 @@ test("removing and reordering up next keeps the current track playing", () => {
     "t6",
     "t7",
   ]);
+});
+
+test("radio skips several new songs that can't play, but not without end", () => {
+  let station = queueReducer(initialQueueState, {
+    type: "PLAY_QUEUE",
+    tracks: Array.from({ length: 8 }, (_, index) =>
+      normalizeQueueTrack({
+        id: `n${index}`,
+        title: `Song ${index}`,
+        src: `/api/previews?trackName=${index}`,
+        isPreview: true,
+      }),
+    ),
+  });
+  const playing: boolean[] = [];
+  for (let index = 0; index < 6; index += 1) {
+    station = queueReducer(station, {
+      type: "REMOVE_MISSING",
+      entryId: entryOf(station, `n${index}`),
+      autoplay: true,
+    });
+    playing.push(station.autoplay);
+  }
+  assert.deepEqual(playing, [true, true, true, true, true, false]);
 });
 
 test("a missing track leaves the queue and the next one takes its place", () => {
@@ -1063,4 +1134,48 @@ test("a bridge starts in the chosen order even after a shuffled queue", () => {
   });
   assert.equal(mix.isShuffleEnabled, false);
   assert.deepEqual(remainingIds(mix), allIds);
+});
+
+test("only capable servers get a second clip source", async () => {
+  const { previewClips } = await import("../../frontend/src/utils/previewPlayback.ts");
+  const queued = normalizePreviewTrack({ title: "Airbag", durationMs: 282000 }, "Radiohead");
+  const clip = "/api/deezer/preview?artist=Radiohead&track=Airbag&token=test";
+  assert.deepEqual(previewClips(queued, clip, false), { src: clip });
+  assert.deepEqual(previewClips(queued, clip, true), {
+    src: clip,
+    fallbackClipSrc: clip + "&provider=deezer",
+  });
+  const byId = "/api/deezer/preview/123.mp3";
+  const sources = previewClips(queued, byId, true);
+  assert.match(sources.src, /deezer\/preview\?artist=Radiohead&track=Airbag/);
+  assert.equal(sources.fallbackClipSrc, byId);
+  const saved = previewClips(queued, "/api/playlists/stream/123", true);
+  assert.equal(saved.fallbackClipSrc, saved.src + "&provider=deezer");
+  const staged = "/api/playlists/staging-stream/123";
+  assert.deepEqual(previewClips(queued, staged, true), { src: staged });
+  assert.deepEqual(previewClips({ ...queued, isPreview: false }, "/library", true), {
+    src: "/library",
+  });
+});
+
+test("a Library queue keeps its whole filter when it loads more songs", () => {
+  const filter = {
+    kind: "albums",
+    favorite: true,
+    favoriteAlbums: true,
+    sort: "favorited",
+  } as const;
+  const spec = { ...filter, direction: "asc", nextOffset: 50, hasMore: true, partial: true };
+  const source = { type: "native-library", id: "library" };
+
+  assert.deepEqual(libraryQueueFilter(spec), { ...filter, direction: "asc" });
+  assert.deepEqual(buildRefilledLibrarySource(source, spec, true, 0, 50, false).libraryQueue, {
+    ...filter,
+    partial: true,
+    hasMore: false,
+  });
+  assert.deepEqual(buildRefilledLibrarySource(source, spec, false, 50, 50, true).libraryQueue, {
+    ...spec,
+    nextOffset: 100,
+  });
 });

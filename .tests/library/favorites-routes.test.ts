@@ -27,6 +27,7 @@ const [
   { api },
   { scrobbleConnectionStore },
   { logger },
+  { getTopFavoriteArtists },
 ] = await setupIsolatedBackend(
   "canonical-favorites-route",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -36,6 +37,7 @@ const [
   () => import("../../backend/routes/api.ts"),
   () => import("../../backend/services/scrobbleConnectionStore.ts"),
   () => import("../../backend/services/logger.ts"),
+  () => import("../../backend/services/discovery/favoriteArtists.ts"),
 );
 
 const {
@@ -558,4 +560,162 @@ test("Favorites pages interleave saves with playable music before paging and iso
   assert.deepEqual((await page("pageSize=2")).entries, first.entries);
   assert.equal(libraryService.getStarred(listener).song.length, 1);
   assert.equal((await page("type=playlists", library(user))).total, 0);
+});
+
+test("a song outside the Library stays a favorite without downloading and carries over once added", async () => {
+  const listener = userOps.getUserById(userOps.createUser("bookmarks", "hash")!.id)!;
+  const app = library(listener);
+  const song = {
+    kind: "song",
+    id: "66666666-6666-4666-8666-666666666666",
+    name: "Heard Once",
+    artistName: "New Artist",
+    artistId: "77777777-7777-4777-8777-777777777777",
+    albumName: "New Album",
+    albumId: "88888888-8888-4888-8888-888888888888",
+    durationMs: 180000,
+  } as const;
+  const save = (starred: boolean) =>
+    app.request("/discover/favorites", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item: song, starred }),
+    });
+  const entries = async (query: string) => {
+    const response = await app.request("/library/favorites/page?" + query);
+    const data: InferResponseType<LibraryRoutes["favorites"]["page"]["$get"], 200> =
+      await response.json();
+    return data.entries;
+  };
+  const saved = async () => (await app.request("/discover/favorites")).json();
+
+  assert.equal((await save(true)).status, 200);
+  assert.deepEqual(await saved(), { keys: [`song:recording:${song.id}`], favorites: [] });
+  for (const type of ["all", "tracks"])
+    assert.deepEqual(await entries(`songs=1&type=${type}`), [{ kind: "catalog", item: song }]);
+  assert.deepEqual(await entries("songs=1&type=albums"), []);
+  assert.deepEqual(await entries("type=all"), [], "apps that never ask for songs don't get them");
+  assert.deepEqual(getTopFavoriteArtists(listener.id, 5), [
+    { artistName: song.artistName, mbid: song.artistId, playcount: 1 },
+  ]);
+  assert.equal(db.prepare("SELECT count(*) FROM download_jobs").pluck().get(), 0);
+  assert.equal(libraryService.getStarred(listener).song.length, 0);
+
+  const added = upsertLibraryTrack({
+    identityKey: `recording:${song.id}`,
+    mbid: song.id,
+    title: song.name,
+    artistName: song.artistName,
+  });
+  const album = db
+    .prepare<[], number>("SELECT id FROM library_albums WHERE identity_key = 'favorite-album'")
+    .pluck()
+    .get()!;
+  linkLibraryAlbumTrack({ albumId: album, trackId: added.id, trackNumber: 9 });
+  upsertLibraryMediaFile({
+    trackId: added.id,
+    source: "aurral",
+    path: "/library/New Artist/New Album/09 Heard Once.flac",
+    format: "flac",
+    available: true,
+  });
+  assert.deepEqual(await entries("songs=1"), [{ kind: "tracks", id: added.id }]);
+  assert.equal(libraryService.getStarred(listener).song.length, 1);
+
+  assert.equal((await save(false)).status, 200);
+  assert.deepEqual(await entries("songs=1"), []);
+});
+
+test("playing favorites includes the songs on favorite albums, once and in album order", async () => {
+  const listeners = ["favorite-player", "other-player"].map((name) => {
+    const listener = userOps.getUserById(userOps.createUser(name, "hash")!.id);
+    assert.ok(listener);
+    return listener;
+  });
+  const listener = requireFixture(listeners[0]);
+  const otherListener = requireFixture(listeners[1]);
+  const addAlbum = (
+    name: string,
+    songs: { title: string; disc?: number; available?: boolean }[],
+  ) => {
+    const album = upsertLibraryAlbum({
+      identityKey: `queue-${name}`,
+      artistId: artist.id,
+      title: name,
+      albumArtist: artist.name,
+    });
+    return songs.map(({ title, disc = 1, available = true }, index) => {
+      const song = upsertLibraryTrack({
+        identityKey: `queue-${title}`,
+        title,
+        artistName: artist.name,
+      });
+      linkLibraryAlbumTrack({
+        albumId: album.id,
+        trackId: song.id,
+        discNumber: disc,
+        trackNumber: index + 1,
+      });
+      upsertLibraryMediaFile({
+        trackId: song.id,
+        albumId: album.id,
+        source: "aurral",
+        path: `/library/${name}/${title}.flac`,
+        format: "flac",
+        available,
+      });
+      return song.id;
+    });
+  };
+  const [discTwo, opener, second] = addAlbum("Double", [
+    { title: "Disc two", disc: 2 },
+    { title: "Opener" },
+    { title: "Second" },
+    { title: "Missing", available: false },
+  ]);
+  const [single] = addAlbum("Loose", [{ title: "Single" }, { title: "Not a favorite" }]);
+  const star = db.prepare(
+    "INSERT INTO subsonic_stars (user_id, entity_kind, entity_key, created_at) VALUES (?, ?, ?, ?)",
+  );
+  star.run(listener.id, "song", "queue-Single", 2000);
+  star.run(listener.id, "album", "queue-Double", 1000);
+  star.run(listener.id, "song", "queue-Second", 3000);
+  star.run(listener.id, "artist", "other-artist", 4000);
+  star.run(otherListener.id, "song", "other-track", 1000);
+
+  const play = async (body: Record<string, unknown>, signedIn = listener) => {
+    const response = await postLibrary("/tracks/queue", { favorite: true, ...body }, signedIn);
+    assert.equal(response.status, 200);
+    const queue = (await response.json()) as {
+      tracks: { libraryTrackId: number }[];
+      hasMore: boolean;
+    };
+    return { ids: queue.tracks.map((entry) => entry.libraryTrackId), hasMore: queue.hasMore };
+  };
+  const all = { favoriteAlbums: true, sort: "favorited" };
+  const album = [opener, second, discTwo];
+
+  assert.deepEqual((await play(all)).ids, [single, ...album]);
+  assert.deepEqual((await play({ ...all, direction: "desc" })).ids, [...album, single]);
+  assert.deepEqual(await play({ ...all, limit: 3 }), {
+    ids: [single, opener, second],
+    hasMore: true,
+  });
+  assert.deepEqual(await play({ ...all, limit: 3, offset: 3 }), { ids: [discTwo], hasMore: false });
+  const shuffled = await play({ favoriteAlbums: true, shuffle: true, exclude: [opener] });
+  assert.deepEqual(new Set(shuffled.ids), new Set([single, second, discTwo]));
+  assert.equal(shuffled.ids.length, 3);
+
+  assert.deepEqual((await play({ sort: "favorited" })).ids, [second, single]);
+  assert.deepEqual((await play({ kind: "albums", sort: "favorited" })).ids, album);
+  assert.deepEqual((await play(all, otherListener)).ids, [otherTrack.id]);
+
+  const totals = async (type: string) => {
+    const page = await library(listener).request(`/library/favorites/page?type=${type}`);
+    const { trackTotal, albumTotal } = (await page.json()) as Record<string, number>;
+    return { trackTotal, albumTotal };
+  };
+  assert.deepEqual(await totals("all"), { trackTotal: 2, albumTotal: 1 });
+  assert.deepEqual(await totals("albums"), { trackTotal: 0, albumTotal: 1 });
+  assert.deepEqual(await totals("artists"), { trackTotal: 0, albumTotal: 0 });
 });

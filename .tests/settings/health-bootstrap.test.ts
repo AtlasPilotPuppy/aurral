@@ -18,8 +18,9 @@ const [isolatedState, { db }, { dbOps, userOps }, { createSession }, { api }] =
 
 const app = signedInAs(undefined).route("/", api);
 
-async function bootstrapAsUser() {
-  const user = userOps.createUser("owner", "test-password-hash", "admin");
+async function bootstrapAsUser(name = "owner") {
+  const user =
+    userOps.getUserByUsername(name) ?? userOps.createUser(name, "test-password-hash", "admin");
   assert.ok(user != null);
   const { token } = createSession(Number(user.id));
   const response = await app.request("/health/bootstrap", {
@@ -55,4 +56,14 @@ test("bootstrap reports the same API contract before and after sign-in", async (
   const signedIn = await bootstrapAsUser();
   assert.equal(signedIn.user.username, "owner");
   assert.deepEqual(signedIn.api, signedOut.api);
+});
+
+test("everyone added after setup is welcomed until they pick or skip", async () => {
+  dbOps.updateSettings({ onboardingComplete: true, integrations: {} });
+  assert.equal((await bootstrapAsUser("owner")).welcome, undefined);
+  const added = await bootstrapAsUser("added");
+  assert.equal(added.welcome, true);
+  assert.equal((await bootstrapAsUser("added")).welcome, true);
+  userOps.finishWelcome(added.user.id);
+  assert.equal((await bootstrapAsUser("added")).welcome, undefined);
 });

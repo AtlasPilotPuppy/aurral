@@ -159,6 +159,8 @@ const SYSTEM_TASKS = {
         scheduleAudioAnalysis();
         const { scheduleLibraryGenreSync } = await import("../libraryCatalogGenres.ts");
         await scheduleLibraryGenreSync({ delayMs: 2000 });
+        const { scheduleLibraryNameSync } = await import("../libraryCatalogNames.ts");
+        await scheduleLibraryNameSync();
       }
     },
   },
@@ -172,6 +174,23 @@ const SYSTEM_TASKS = {
       return syncLibraryCatalogGenres({ signal });
     },
     afterComplete: scheduleNextGenreSync,
+  },
+  "library-name-sync": {
+    queue: "maintenance",
+    label: "Library name sync",
+    description: "Adds original names beside the English ones in the Library.",
+    interruptible: true,
+    async run(_payload, { signal }) {
+      const { syncLibraryCatalogNames } = await import("../libraryCatalogNames.ts");
+      return syncLibraryCatalogNames({ signal });
+    },
+    afterComplete(_payload, result) {
+      if (!v.is(v.looseObject({ remaining: v.literal(true) }), result)) return;
+      maintenanceTaskQueue.enqueue(
+        { kind: "library-name-sync" },
+        { delayMs: 2000, priority: -5, dedupeKey: "library-name-sync" },
+      );
+    },
   },
   "release-metadata-refresh": {
     queue: "releaseMetadata",
@@ -248,6 +267,17 @@ const SYSTEM_TASKS = {
     async run() {
       const { removeSeededTorrents } = await import("../qbittorrentSource.ts");
       await removeSeededTorrents();
+    },
+  },
+  "sabnzbd-cleanup": {
+    queue: "maintenance",
+    label: "SABnzbd cleanup retry",
+    description: "Removes a completed download after a temporary cleanup failure.",
+    async run({ nzbId, server, storage }) {
+      if (typeof nzbId !== "string" || typeof server !== "string" || typeof storage !== "string")
+        throw new Error("Invalid SABnzbd cleanup job");
+      const { retrySabnzbdCleanup } = await import("../usenetSource.ts");
+      await retrySabnzbdCleanup(nzbId, server, storage);
     },
   },
   "flow-reuse-repair": {
@@ -337,8 +367,6 @@ const SYSTEM_TASKS = {
     schedule: { everyMs: 6 * HOUR },
     startup: { delayMs: 20_000, priority: -5 },
     async run() {
-      const { getDownloadClient } = await import("../download/downloadClientSettings.ts");
-      if (!getDownloadClient("ytdlp").isEnabled()) return;
       const { updateYtdlp } = await import("../ytdlpUpdate.ts");
       await updateYtdlp();
     },
@@ -356,6 +384,15 @@ const SYSTEM_TASKS = {
         await import("../managedSlskd.ts");
       if (!isManagedSlskdSupported() || !isManagedSlskdInstalled()) return;
       await checkManagedSlskdUpdate();
+    },
+  },
+  "integration-moves": {
+    queue: "maintenance",
+    schedule: { everyMs: 15 * MINUTE },
+    startup: { delayMs: 60_000, priority: 0 },
+    async run() {
+      const { moveIntegrationsToPlugins } = await import("../plugins/integrationMoves.ts");
+      await moveIntegrationsToPlugins();
     },
   },
   "plugin-schedules": {
@@ -413,6 +450,19 @@ const SYSTEM_TASKS = {
       await shareAllTopPlays();
     },
   },
+  "connect-backup": {
+    queue: "system",
+    label: "Nightly backup",
+    description:
+      "Saves a backup in the config folder, and with Aurral Connect if you turn that on.",
+    schedule: { everyMs: HOUR },
+    async run() {
+      const { runLocalBackup } = await import("../localBackup.ts");
+      await runLocalBackup();
+      const { runConnectBackup } = await import("../connect/connectBackup.ts");
+      await runConnectBackup();
+    },
+  },
   "friend-library-sync": {
     queue: "system",
     label: "Friend libraries sync",
@@ -453,16 +503,6 @@ const SYSTEM_TASKS = {
         throw new Error("Invalid recap job");
       const { processWrappedBuild } = await import("../wrapped/reports.ts");
       await processWrappedBuild(payload.userId, payload.timeZone);
-    },
-  },
-  "playback-server-cleanup": {
-    queue: "system",
-    label: "Old media server playlist cleanup",
-    description:
-      "Removes the playlists Aurral used to create in Navidrome, Plex, and Jellyfin, then forgets those connections.",
-    async run() {
-      const { cleanUpPlaybackServers } = await import("../playbackServerCleanup.ts");
-      await cleanUpPlaybackServers();
     },
   },
   "playback-playlist-sync": {

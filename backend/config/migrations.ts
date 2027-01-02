@@ -33,6 +33,7 @@ import type {
 } from "../db/rows.ts";
 
 type Migration = (db: Database.Database) => void;
+export type NamedMigration = { name: string; run: Migration };
 
 const indexFinishedDownloadNames: Migration = (db) =>
   db.exec(`
@@ -2145,7 +2146,219 @@ const separateExplicitRejections: Migration = (db) => {
     db.exec("ALTER TABLE rejected_download_sources ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0");
 };
 
-export const migrations: Migration[] = [
+const markSongsSavedToAlbums: Migration = (db) => {
+  const hasColumn = db
+    .prepare("SELECT 1 FROM pragma_table_info('library_album_tracks') WHERE name = 'saved'")
+    .get();
+  if (!hasColumn)
+    db.exec("ALTER TABLE library_album_tracks ADD COLUMN saved INTEGER NOT NULL DEFAULT 0");
+};
+
+const indexAlbumGrabHistory: Migration = (db) =>
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_history_grabs ON aurral_history(id) WHERE kind = 'album_grab'",
+  );
+
+const rememberAnnouncedAlbums: Migration = (db) => {
+  const hasColumn = db
+    .prepare("SELECT 1 FROM pragma_table_info('download_jobs') WHERE name = 'album_announced'")
+    .get();
+  if (!hasColumn)
+    db.exec("ALTER TABLE download_jobs ADD COLUMN album_announced INTEGER NOT NULL DEFAULT 0");
+};
+
+// Album metadata used to hold a second copy of who asked for an album and whether it is
+// monitored. The copy stays in place, so Aurral 3.5 still reads its albums after a rollback.
+const keepAlbumOwnershipInManagement: Migration = (db) => {
+  const now = Date.now();
+  db.prepare(`
+    WITH copy AS (
+      SELECT album.id, owner.entity_id IS NOT NULL AS managed, owner.monitor_mode AS mode,
+        COALESCE(json_extract(album.metadata_json, '$.monitored') = 1, 0) AS monitored,
+        json_extract(album.metadata_json, '$.librarySource') IS NOT NULL
+          OR COALESCE(json_extract(album.metadata_json, '$.trackListComplete'), 0) = 1 AS owned
+      FROM library_albums AS album
+      LEFT JOIN library_management AS owner
+        ON owner.entity_kind = 'album' AND owner.entity_id = album.id
+      WHERE json_valid(album.metadata_json)
+    )
+    INSERT INTO library_management (entity_kind, entity_id, monitor_mode, created_at, updated_at)
+    SELECT 'album', id, CASE WHEN managed AND monitored THEN 'monitored' ELSE 'none' END, :now, :now
+    FROM copy
+    WHERE CASE
+      WHEN managed AND monitored THEN COALESCE(mode, 'none') = 'none'
+      WHEN mode IS NULL THEN owned
+      ELSE mode NOT IN ('none', 'unmonitored')
+    END
+    ON CONFLICT (entity_kind, entity_id) DO UPDATE SET monitor_mode = excluded.monitor_mode
+  `).run({ now });
+};
+
+// The old names for LIBRARY_FOLDER are no longer read, so an install that still set one keeps
+// its folder in Settings.
+const keepLibraryFolderFromOldNames: Migration = (db) => {
+  if (process.env.LIBRARY_FOLDER?.trim()) return;
+  const folder = [
+    process.env.PLAYLIST_FOLDER,
+    process.env.WEEKLY_FLOW_FOLDER,
+    process.env.DOWNLOAD_FOLDER,
+  ].find((value) => value?.trim());
+  if (!folder) return;
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('downloadFolderPath', ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE trim(settings.value) = ''`,
+  ).run(path.resolve(folder.trim()));
+};
+
+const forgetFinishedUpgrades: Migration = (db) =>
+  db.exec(`
+    UPDATE settings SET value = json_remove(value, '$.navidrome', '$.plex', '$.jellyfin')
+      WHERE key = 'integrations' AND json_valid(value) AND json_type(value) = 'object';
+    DELETE FROM settings WHERE key IN (
+      'lidarrConversion', 'playbackServerCleanup', 'navidromePlaylistPointers',
+      'plexPlaylistPointers', 'jellyfinPlaylistPointers', 'plexConnections', 'playbackRetainedFiles'
+    );
+    DELETE FROM user_identities WHERE provider_type = 'plex';
+    DELETE FROM jobs WHERE kind = 'playback-server-cleanup' AND state = 'pending';
+  `);
+
+const indexLibraryDownloadTargets: Migration = (db) =>
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_download_jobs_library_album_mbid
+      ON download_jobs(lower(trim(album_mbid)))
+      WHERE owner_type = 'library' AND album_mbid IS NOT NULL AND status IN ('pending', 'downloading');
+    CREATE INDEX IF NOT EXISTS idx_download_jobs_library_artist_mbid
+      ON download_jobs(lower(trim(artist_mbid)))
+      WHERE owner_type = 'library' AND artist_mbid IS NOT NULL AND status IN ('pending', 'downloading');
+    CREATE INDEX IF NOT EXISTS idx_download_jobs_library_track_mbid
+      ON download_jobs(lower(trim(track_mbid)))
+      WHERE owner_type = 'library' AND track_mbid IS NOT NULL AND upgrade_for_job_id IS NULL
+        AND status IN ('pending', 'downloading', 'blocked', 'failed');
+    CREATE INDEX IF NOT EXISTS idx_download_jobs_library_state_name
+      ON download_jobs(lower(trim(coalesce(track_name, ''))))
+      WHERE owner_type = 'library' AND upgrade_for_job_id IS NULL
+        AND status IN ('pending', 'downloading', 'blocked', 'failed');
+    CREATE INDEX IF NOT EXISTS idx_download_jobs_library_state_unicode_name
+      ON download_jobs(id)
+      WHERE owner_type = 'library' AND upgrade_for_job_id IS NULL
+        AND status IN ('pending', 'downloading', 'blocked', 'failed')
+        AND (track_name GLOB '*[^ -~]*' OR length(track_name) <> length(CAST(track_name AS BLOB)));
+  `);
+
+const storeLibraryReadRollups: Migration = (db) => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS library_album_stats (
+      album_id INTEGER PRIMARY KEY,
+      artist_id INTEGER NOT NULL,
+      release_date TEXT,
+      managed INTEGER NOT NULL DEFAULT 0,
+      track_count INTEGER NOT NULL DEFAULT 0,
+      available_track_count INTEGER NOT NULL DEFAULT 0,
+      available INTEGER NOT NULL DEFAULT 0,
+      has_missing INTEGER NOT NULL DEFAULT 0,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      size_on_disk INTEGER NOT NULL DEFAULT 0,
+      sources TEXT,
+      latest_media_created_at INTEGER NOT NULL DEFAULT 0,
+      latest_available_media_created_at INTEGER NOT NULL DEFAULT 0,
+      catalog_genres TEXT,
+      file_genres TEXT,
+      FOREIGN KEY (album_id) REFERENCES library_albums(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_album_stats_artist
+      ON library_album_stats (artist_id, available);
+
+    CREATE TABLE IF NOT EXISTS library_artist_stats (
+      artist_id INTEGER PRIMARY KEY,
+      album_count INTEGER NOT NULL DEFAULT 0,
+      tracked_album_count INTEGER NOT NULL DEFAULT 0,
+      available_album_count INTEGER NOT NULL DEFAULT 0,
+      track_count INTEGER NOT NULL DEFAULT 0,
+      visible_track_count INTEGER NOT NULL DEFAULT 0,
+      available_track_count INTEGER NOT NULL DEFAULT 0,
+      size_on_disk INTEGER NOT NULL DEFAULT 0,
+      visible_size_on_disk INTEGER NOT NULL DEFAULT 0,
+      all_size_on_disk INTEGER NOT NULL DEFAULT 0,
+      sources TEXT,
+      visible_sources TEXT,
+      available_sources TEXT,
+      friend_library_ids TEXT,
+      available INTEGER NOT NULL DEFAULT 0,
+      library_visible INTEGER NOT NULL DEFAULT 0,
+      has_unconditional_missing_album INTEGER NOT NULL DEFAULT 0,
+      min_managed_missing_release_day TEXT,
+      latest_media_created_at INTEGER NOT NULL DEFAULT 0,
+      latest_available_media_created_at INTEGER NOT NULL DEFAULT 0,
+      latest_release_date TEXT,
+      catalog_genres TEXT,
+      file_genres TEXT,
+      canonical_key TEXT,
+      FOREIGN KEY (artist_id) REFERENCES library_artists(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS library_rollup_dirty (
+      kind TEXT NOT NULL,
+      entity_id INTEGER NOT NULL,
+      PRIMARY KEY (kind, entity_id)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS play_track_title_stats (
+      user_id INTEGER NOT NULL,
+      title TEXT NOT NULL COLLATE NOCASE,
+      artist TEXT NOT NULL COLLATE NOCASE,
+      play_count INTEGER NOT NULL DEFAULT 0,
+      last_played_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, title, artist)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_play_track_title_stats_recent
+      ON play_track_title_stats (user_id, last_played_at DESC);
+  `);
+};
+
+const storePlaylistSourceVideoIds: Migration = (db) => {
+  const hasColumn = db.prepare<[string, string]>(
+    "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+  );
+  for (const [table, column] of [
+    ["playlist_tracks", "source_video_id"],
+    ["download_jobs", "source_video_id"],
+  ] as const) {
+    if (!hasColumn.get(table, column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
+  }
+};
+
+const storeYoutubeMatches: Migration = (db) => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS youtube_matches (
+      track_key TEXT PRIMARY KEY,
+      result TEXT NOT NULL,
+      matched_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_youtube_matches_matched_at ON youtube_matches (matched_at);
+  `);
+};
+
+const rememberUnwatchedDownloads: Migration = (db) => {
+  const hasColumn = db
+    .prepare("SELECT 1 FROM pragma_table_info('download_jobs') WHERE name = 'unwatched'")
+    .get();
+  if (!hasColumn)
+    db.exec("ALTER TABLE download_jobs ADD COLUMN unwatched INTEGER NOT NULL DEFAULT 0");
+};
+
+const welcomeNewAccounts: Migration = (db) => {
+  const hasColumn = db
+    .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'welcome_pending'")
+    .get();
+  if (!hasColumn)
+    db.exec("ALTER TABLE users ADD COLUMN welcome_pending INTEGER NOT NULL DEFAULT 0");
+};
+
+// A database remembers the migrations it ran by these names. Renaming one runs it again on every
+// install. The keys are the names because the build shortens function names.
+export const migrations: NamedMigration[] = Object.entries({
   createAurral3Schema,
   indexFinishedDownloadNames,
   dropLidarrMode,
@@ -2233,13 +2446,56 @@ export const migrations: Migration[] = [
   indexLibraryTrackPerformers,
   unwatchUnrequestedAlbumMissingTracks,
   separateExplicitRejections,
-];
+  markSongsSavedToAlbums,
+  indexAlbumGrabHistory,
+  rememberAnnouncedAlbums,
+  keepAlbumOwnershipInManagement,
+  keepLibraryFolderFromOldNames,
+  forgetFinishedUpgrades,
+  indexLibraryDownloadTargets,
+  storeLibraryReadRollups,
+  storePlaylistSourceVideoIds,
+  storeYoutubeMatches,
+  rememberUnwatchedDownloads,
+  welcomeNewAccounts,
+}).map(([name, run]) => ({ name, run }));
 
-export function migrate(db: Database.Database, steps: readonly Migration[] = migrations) {
-  const applied = () => Number(db.pragma("user_version", { simple: true }));
-  if (applied() >= steps.length) return;
+const userVersion = (db: Database.Database) => Number(db.pragma("user_version", { simple: true }));
+
+function appliedMigrations(db: Database.Database, steps: readonly NamedMigration[]) {
+  const recorded = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applied_migrations'")
+    .get();
+  // Up to 3.5.2, Aurral only counted migrations.
+  if (!recorded) return steps.slice(0, userVersion(db)).map((step) => step.name);
+  return db.prepare<[], string>("SELECT name FROM applied_migrations").pluck().all();
+}
+
+export function migrationStatus(
+  db: Database.Database,
+  steps: readonly NamedMigration[] = migrations,
+) {
+  const applied = appliedMigrations(db, steps);
+  const known = new Set(steps.map((step) => step.name));
+  const done = new Set(applied);
+  return {
+    applied,
+    pending: steps.filter((step) => !done.has(step.name)),
+    unknown: applied.filter((name) => !known.has(name)),
+  };
+}
+
+export function migrate(db: Database.Database, steps: readonly NamedMigration[] = migrations) {
   db.transaction(() => {
-    for (const step of steps.slice(applied())) step(db);
-    db.pragma(`user_version = ${steps.length}`);
+    const { applied, pending } = migrationStatus(db, steps);
+    db.exec("CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY) WITHOUT ROWID");
+    const record = db.prepare("INSERT OR IGNORE INTO applied_migrations (name) VALUES (?)");
+    for (const name of applied) record.run(name);
+    for (const step of pending) {
+      step.run(db);
+      record.run(step.name);
+    }
+    // Versions up to 3.5.2 and the upgrade gate read this count.
+    if (userVersion(db) < steps.length) db.pragma(`user_version = ${steps.length}`);
   }).immediate();
 }

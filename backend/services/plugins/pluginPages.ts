@@ -1,8 +1,16 @@
+import { runBounded } from "./runBounded.ts";
 import * as v from "valibot";
 import type { RequestUser } from "../../middleware/requestUser.ts";
 import { buildImageProxyUrl } from "../imageProxyService.ts";
+import { libraryAlbumCoverUrls } from "../libraryArtwork.ts";
 import { queueTrackLookup } from "../queueTracks.ts";
-import { actionTarget, albumTarget, artistTarget, PluginTargetMissing } from "./pluginContext.ts";
+import {
+  actionTarget,
+  albumOrCatalogTarget,
+  artistTarget,
+  PluginTargetMissing,
+  tryTarget,
+} from "./pluginContext.ts";
 import {
   PLUGIN_PAGE_TIMEOUT_MS,
   PLUGIN_SECTION_TIMEOUT_MS,
@@ -12,6 +20,7 @@ import {
   type PluginDestination,
   type PluginItemAction,
   type PluginSection,
+  type PluginSectionItem,
   type PluginSectionPlacement,
 } from "./pluginContract.ts";
 import { callPlugin, PluginError } from "./pluginHost.ts";
@@ -101,21 +110,29 @@ function resolveItemActions(
   });
 }
 
-function collectTrackIds(
-  headerTrackIds: number[] | undefined,
-  sections: PluginSection[],
-): number[] {
-  const unique = new Set<number>(headerTrackIds ?? []);
-  for (const section of sections) {
-    if (section.type === "text" || section.type === "form") continue;
-    for (const item of section.items) {
-      for (const trackId of item.trackIds ?? []) unique.add(trackId);
-    }
-  }
-  return [...unique];
+type PageContent = { header?: PluginSectionItemLinks; sections: PluginSection[] };
+type PluginSectionItemLinks = Pick<PluginSectionItem, "artworkUrl" | "artworkAlbumId" | "trackIds">;
+
+function libraryLookups(contents: PageContent[]) {
+  const linked = contents.flatMap(({ header, sections }) => [
+    ...(header ? [header] : []),
+    ...sections.flatMap((section) =>
+      section.type === "text" || section.type === "form" ? [] : section.items,
+    ),
+  ]);
+  const trackIds = [...new Set(linked.flatMap((item) => item.trackIds ?? []))];
+  const albumIds = [...new Set(linked.flatMap((item) => item.artworkAlbumId ?? []))];
+  const covers = libraryAlbumCoverUrls(albumIds);
+  return {
+    track: trackIds.length ? queueTrackLookup(trackIds) : () => null,
+    artworkUrl: ({ artworkUrl, artworkAlbumId }: PluginSectionItemLinks) =>
+      (artworkAlbumId && covers.get(artworkAlbumId)) ||
+      (artworkUrl ? buildImageProxyUrl(artworkUrl) : null),
+  };
 }
 
-type TrackLookup = ReturnType<typeof queueTrackLookup>;
+type LibraryLookups = ReturnType<typeof libraryLookups>;
+type TrackLookup = LibraryLookups["track"];
 
 function resolveItemTracks(trackIds: number[] | undefined, lookup: TrackLookup) {
   type ResolvedTrack = NonNullable<ReturnType<TrackLookup>>;
@@ -149,17 +166,17 @@ function resolveSectionItems(
   plugin: InstalledPlugin,
   user: RequestUser,
   items: Extract<PluginSection, { type: "links" }>["items"],
-  lookup: TrackLookup,
+  lookups: LibraryLookups,
 ) {
   return items.map((item) => {
-    const resolvedTracks = resolveItemTracks(item.trackIds, lookup);
+    const resolvedTracks = resolveItemTracks(item.trackIds, lookups.track);
     return {
       id: item.id,
       title: item.title,
       label: item.label ?? null,
       detail: item.detail ?? null,
       meta: item.meta ?? null,
-      artworkUrl: item.artworkUrl ? buildImageProxyUrl(item.artworkUrl) : null,
+      artworkUrl: lookups.artworkUrl(item),
       destination: resolvePluginDestination(plugin, item.destination),
       trackIds: item.trackIds ?? [],
       tracks: resolvedTracks.tracks,
@@ -206,7 +223,7 @@ function resolveOneSection(
   plugin: InstalledPlugin,
   user: RequestUser,
   section: PluginSection,
-  lookup: TrackLookup,
+  lookups: LibraryLookups,
 ) {
   const base = {
     id: section.id ?? null,
@@ -225,7 +242,7 @@ function resolveOneSection(
   if (section.type === "form") {
     return resolveFormSection(plugin, user, base, section);
   }
-  const items = resolveSectionItems(plugin, user, section.items, lookup);
+  const items = resolveSectionItems(plugin, user, section.items, lookups);
   if (section.type === "cards") {
     return { ...base, type: "cards" as const, shape: section.shape, items };
   }
@@ -236,11 +253,11 @@ function resolveSections(
   plugin: InstalledPlugin,
   user: RequestUser,
   sections: PluginSection[],
-  lookup: TrackLookup,
+  lookups: LibraryLookups,
 ) {
   const out = [];
   for (const section of sections) {
-    const resolved = resolveOneSection(plugin, user, section, lookup);
+    const resolved = resolveOneSection(plugin, user, section, lookups);
     if (resolved) out.push(resolved);
   }
   return out;
@@ -291,9 +308,8 @@ export async function loadPluginPage(user: RequestUser, pluginId: string, rawPag
 
   if (!result) throw new PluginRequestError(404, "Page not found");
 
-  const trackIds = collectTrackIds(result.header.trackIds, result.sections);
-  const lookup = trackIds.length ? queueTrackLookup(trackIds) : () => null;
-  const headerTracks = resolveItemTracks(result.header.trackIds, lookup);
+  const lookups = libraryLookups([result]);
+  const headerTracks = resolveItemTracks(result.header.trackIds, lookups.track);
 
   return {
     pluginId: plugin.id,
@@ -303,7 +319,7 @@ export async function loadPluginPage(user: RequestUser, pluginId: string, rawPag
       title: result.header.title,
       label: result.header.label ?? null,
       detail: result.header.detail ?? null,
-      artworkUrl: result.header.artworkUrl ? buildImageProxyUrl(result.header.artworkUrl) : null,
+      artworkUrl: lookups.artworkUrl(result.header),
       destination: resolvePluginDestination(plugin, result.header.destination),
       trackIds: result.header.trackIds ?? [],
       tracks: headerTracks.tracks,
@@ -312,11 +328,11 @@ export async function loadPluginPage(user: RequestUser, pluginId: string, rawPag
       unavailableTracks: headerTracks.unavailableTracks,
       actions: resolveItemActions(plugin, user, result.header.actions),
     },
-    sections: resolveSections(plugin, user, result.sections, lookup),
+    sections: resolveSections(plugin, user, result.sections, lookups),
   };
 }
 
-export type PluginSectionTargetInput = {
+type PluginSectionTargetInput = {
   artistId?: string | number;
   artistMbid?: string;
   artistName?: string;
@@ -326,22 +342,13 @@ export type PluginSectionTargetInput = {
   playlistId?: string;
 };
 
-function tryLookup<Result>(fn: () => Result): Result | null {
-  try {
-    return fn();
-  } catch (error) {
-    if (error instanceof PluginTargetMissing) return null;
-    throw error;
-  }
-}
-
 function resolveArtistSectionContext(target: PluginSectionTargetInput) {
   const fromId =
     target.artistId !== undefined && target.artistId !== ""
-      ? tryLookup(() => artistTarget(target.artistId))
+      ? tryTarget(() => artistTarget(target.artistId))
       : null;
   if (fromId) return { artist: fromId };
-  const fromMbid = target.artistMbid ? tryLookup(() => artistTarget(target.artistMbid)) : null;
+  const fromMbid = target.artistMbid ? tryTarget(() => artistTarget(target.artistMbid)) : null;
   if (fromMbid) return { artist: fromMbid };
   if (target.artistMbid || target.artistName) {
     return {
@@ -356,28 +363,11 @@ function resolveArtistSectionContext(target: PluginSectionTargetInput) {
   throw new PluginRequestError(400, "artistId, artistMbid, or artistName is required");
 }
 
-function lookupAlbumTarget(id: string | number | undefined) {
-  if (id === undefined || id === "") return null;
-  return tryLookup(() => albumTarget(id));
-}
-
 function resolveAlbumSectionContext(target: PluginSectionTargetInput) {
-  const existing = lookupAlbumTarget(target.albumId) ?? lookupAlbumTarget(target.releaseGroupMbid);
-  if (existing) return { album: existing };
-  if (target.releaseGroupMbid || target.albumTitle) {
-    return {
-      album: {
-        id: null,
-        title: target.albumTitle?.trim() || "",
-        artist: target.artistName?.trim() || null,
-        mbid: null,
-        releaseGroupMbid: target.releaseGroupMbid ?? null,
-        year: null,
-        tracks: [],
-      },
-    };
-  }
-  throw new PluginRequestError(400, "albumId, releaseGroupMbid, or albumTitle is required");
+  const album = albumOrCatalogTarget(target);
+  if (!album)
+    throw new PluginRequestError(400, "albumId, releaseGroupMbid, or albumTitle is required");
+  return { album };
 }
 
 async function resolveSectionTargetContext(
@@ -395,24 +385,6 @@ async function resolveSectionTargetContext(
     if (error instanceof PluginTargetMissing) throw new PluginRequestError(404, error.message);
     throw error;
   }
-}
-
-async function runBounded<Item, Result>(
-  items: Item[],
-  limit: number,
-  worker: (item: Item) => Promise<Result>,
-): Promise<Result[]> {
-  const results = new Array<Result>(items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const current = nextIndex++;
-      const item = items[current];
-      if (item !== undefined) results[current] = await worker(item);
-    }
-  });
-  await Promise.all(runners);
-  return results;
 }
 
 export function canShowPluginSection(
@@ -467,17 +439,14 @@ export async function loadPluginSections(
   );
   if (!populated.length) return { groups: [] };
 
-  const allTrackIds = [
-    ...new Set(populated.flatMap((entry) => collectTrackIds(undefined, entry.sections))),
-  ];
-  const lookup = allTrackIds.length ? queueTrackLookup(allTrackIds) : () => null;
+  const lookups = libraryLookups(populated);
 
   return {
     groups: populated
       .map(({ plugin, sections }) => ({
         pluginId: plugin.id,
         pluginName: plugin.manifest.name,
-        sections: resolveSections(plugin, user, sections, lookup),
+        sections: resolveSections(plugin, user, sections, lookups),
       }))
       .filter((group) => group.sections.length > 0),
   };

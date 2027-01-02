@@ -1,3 +1,4 @@
+import { youtubeLimitedUntil } from "./apiClients/youtubeLimit.ts";
 import { playbackActivity, playbackSignal } from "./playbackActivity.ts";
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import v8 from "node:v8";
@@ -211,6 +212,7 @@ export function createBackgroundProcessSupervisor({
           ...process.env,
           AURRAL_BACKGROUND_WORKER_GROUP: group,
           AURRAL_PLAYBACK_ACTIVE: playbackSignal().aborted ? "1" : "0",
+          AURRAL_YOUTUBE_LIMITED_UNTIL: String(youtubeLimitedUntil()),
         },
         stdio: ["inherit", "inherit", "inherit", "ipc"],
         execArgv: workerExecArgv(group),
@@ -506,11 +508,14 @@ export function createBackgroundProcessSupervisor({
     group: string,
     method: string,
     args: unknown[] = [],
-    { timeoutMs = 30000 }: { timeoutMs?: number } = {},
+    { timeoutMs = 30000, startIfIdle = true }: { timeoutMs?: number; startIfIdle?: boolean } = {},
   ) {
     if (!started || stopping || !groups.includes(group)) {
-      return Promise.reject(new Error(`${workerLabel(group)} is unavailable`));
+      return startIfIdle
+        ? Promise.reject(new Error(`${workerLabel(group)} is unavailable`))
+        : Promise.resolve(undefined);
     }
+    if (!startIfIdle && !canSend(group)) return Promise.resolve(undefined);
     return new Promise<unknown>((resolve, reject) => {
       const requestId = ++nextRequestId;
       const timer = setTimeout(() => {
@@ -547,6 +552,10 @@ export function createBackgroundProcessSupervisor({
     start,
     stop,
     getGroups: () => [...children.keys()],
+    isRunningJob: (queue: string) =>
+      [...activeJobs.values()].some((jobs) =>
+        [...jobs.values()].some((job) => job.queue === queue),
+      ),
     getWorkerStatuses: () => [...workerStatuses.values()].flat(),
     getDownloadOwnerStatus: () =>
       downloadOwnerStatuses.get(WORKER_GROUP) ||

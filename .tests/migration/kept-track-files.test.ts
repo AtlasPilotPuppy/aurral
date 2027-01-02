@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { test } from "vite-plus/test";
 import Database from "better-sqlite3";
 
+import { migrate } from "../../backend/config/migrations.ts";
 import { createIsolatedStateDir } from "../helpers/backendTestHarness.ts";
 
 test("upgrading unmonitors tracks whose file was kept and drops keep_file", async () => {
@@ -34,6 +35,7 @@ test("upgrading unmonitors tracks whose file was kept and drops keep_file", asyn
   const db = new Database(state.dbPath);
   try {
     db.exec(`
+      DROP TABLE applied_migrations;
       PRAGMA user_version = 0;
       ALTER TABLE library_tracks ADD COLUMN keep_file INTEGER NOT NULL DEFAULT 0;
     `);
@@ -44,7 +46,7 @@ test("upgrading unmonitors tracks whose file was kept and drops keep_file", asyn
     addTrack.run("kept", "Kept", 1, now, now);
     addTrack.run("upgradable", "Upgradable", 0, now, now);
 
-    start();
+    migrate(db);
 
     assert.deepEqual(
       db.prepare("SELECT identity_key, monitored FROM library_tracks ORDER BY id").all(),

@@ -3,6 +3,7 @@ import path from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
+import { isProxyAuthEnabled } from "../config/proxyAuth.ts";
 import type { AppEnv } from "../middleware/requestUser.ts";
 import { sendFrom } from "../services/fileResponses.ts";
 import { sendViaNode } from "./shared/sendViaNode.ts";
@@ -122,7 +123,8 @@ function buildRouteHtmlCache(dist: string): Map<string, EncodedHtml> {
   return cache;
 }
 
-export function serveFrontend(dist: string) {
+export function serveFrontend(dist: string, options: { isProxyAuthEnabled?: () => boolean } = {}) {
+  const proxyAuthActive = options.isProxyAuthEnabled ?? isProxyAuthEnabled;
   const built = fs.existsSync(dist);
   const precompressed = new Set(
     built
@@ -166,7 +168,10 @@ export function serveFrontend(dist: string) {
     return c.body(new Uint8Array(entry.raw), 200);
   };
 
-  return new Hono<AppEnv>().get("*", async (c, next) => {
+  const app = new Hono<AppEnv>();
+  // Relative, so it also works when Aurral is served under a path.
+  app.get("/callback/spotify", (c) => c.redirect(`../oauth.html${new URL(c.req.url).search}`));
+  return app.get("*", async (c, next) => {
     const { pathname } = new URL(c.req.url);
     if (pathname.startsWith("/api")) return next();
     if (!built) return c.text(notBuilt, 503);
@@ -174,6 +179,12 @@ export function serveFrontend(dist: string) {
     const caching = pathname.startsWith("/assets/") ? { maxAge: "1y", immutable: true } : {};
     const asset = await send(c, pathname, { dotfiles: "ignore", index: false, ...caching });
     if (asset) return asset;
+    if (proxyAuthActive()) {
+      c.header("X-Aurral-Proxy-Auth", "1");
+      c.header("Cache-Control", "no-store");
+    } else {
+      c.header("X-Aurral-Shell-Cache", "1");
+    }
     return (
       sendRouteHtml(c, pathname) ?? (await send(c, "/index.html", {})) ?? c.text(notBuilt, 503)
     );

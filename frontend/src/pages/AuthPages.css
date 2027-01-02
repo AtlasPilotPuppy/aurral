@@ -580,12 +580,6 @@
   list-style: disc;
 }
 
-.hosted-list--steps {
-  color: var(--aurral-text);
-  font-size: var(--aurral-font-base);
-  list-style: decimal;
-}
-
 .login-error .hosted-list {
   margin-top: 0.5rem;
   color: inherit;
@@ -719,11 +713,6 @@
   font-size: var(--aurral-font-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.hosted-server-row__detail {
-  color: var(--aurral-text-subtle);
-  font-size: var(--aurral-font-xs);
 }
 
 .hosted-server-row__meta {
@@ -868,7 +857,7 @@
 
 @media (max-width: 48rem) {
   .login-page {
-    padding: calc(var(--safe-top) + 2rem) calc(1.25rem + var(--safe-right))
+    padding: calc(var(--safe-top) + 14dvh) calc(1.25rem + var(--safe-right))
       calc(2rem + var(--safe-bottom)) calc(1.25rem + var(--safe-left));
     background-color: var(--aurral-surface);
   }

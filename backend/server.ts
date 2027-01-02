@@ -1,6 +1,7 @@
 import "./config/restoreOnBoot.ts";
 import dns from "node:dns";
 import { createServer } from "node:http";
+import { setTimeout } from "node:timers/promises";
 import { getRequestListener } from "@hono/node-server";
 
 dns.setDefaultResultOrder("ipv4first");
@@ -12,7 +13,6 @@ import { logger, logUnhandledRejection } from "./services/logger.ts";
 import { websocketService } from "./services/websocketService.ts";
 import { startPlaylistStatusBroadcasts } from "./services/playlists/playlistStatusBroadcaster.ts";
 
-import { warnAboutConfigDeprecations } from "./services/deprecatedUsage.ts";
 import { syncSchedules } from "./services/jobs/schedules.ts";
 import { initializeAppRuntime } from "./services/appRuntime.ts";
 import { registerShutdownHandler, shutdownJobWorkers } from "./services/jobs/worker.ts";
@@ -21,6 +21,7 @@ import { stopSpeakers, syncSpeakers } from "./services/speakers/speakerRuntime.t
 import { stopManagedSlskd, syncManagedSlskd } from "./services/managedSlskd.ts";
 import { stopShareListener, syncShareListener } from "./services/shareLinks/shareListener.ts";
 import { loungeService } from "./services/loungeService.ts";
+import { moveIntegrationsToPlugins } from "./services/plugins/integrationMoves.ts";
 import { stopAllPlugins } from "./services/plugins/pluginHost.ts";
 import { refreshInstalledPlugins } from "./services/plugins/pluginService.ts";
 import { asAppError } from "../lib/errors.ts";
@@ -31,8 +32,11 @@ import {
   ServerAlreadyRunningError,
   type ServerOwnershipHandle,
 } from "./config/serverOwnership.ts";
+import { startFreezeMonitor } from "./services/freezeMonitor.ts";
 import { startMainLogging } from "./services/logs.ts";
-import { movePlaylistFiles } from "./services/playlistFilesystemMigration.ts";
+
+const INTEGRATION_MOVE_WAIT_MS = 30_000;
+const OPEN_CONNECTIONS_WAIT_MS = 1000;
 
 startMainLogging();
 
@@ -104,9 +108,13 @@ const gracefulShutdown = async (signal: NodeJS.Signals | "disconnect") => {
   stopSpeakers();
   await stopConnect();
   await stopShareListener();
-  await new Promise<void>((resolve) => {
-    httpServer.close(() => resolve());
-  });
+  // Waiting for every connection would never end while someone has a song open.
+  await Promise.race([
+    new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+    }),
+    setTimeout(OPEN_CONNECTIONS_WAIT_MS),
+  ]);
   serverOwnership.release();
   process.exit(0);
 };
@@ -125,20 +133,18 @@ process.once("disconnect", () => {
   void gracefulShutdown("disconnect");
 });
 
-try {
-  const moved = movePlaylistFiles();
-  if (moved) logger.info("playlists", `Moved ${moved} playlist file(s) to the _playlists folder`);
-} catch (error) {
-  logger.error("playlists", "Couldn't move playlist files out of aurral-weekly-flow", {
-    message: asAppError(error)?.message,
-  });
-}
-
 httpServer.listen({ port: Number(PORT), host: process.env.AURRAL_HOST || undefined }, async () => {
   process.send?.({ type: "aurral:ready" });
   logger.info("system", `Server running on port ${PORT}`);
-  warnAboutConfigDeprecations();
+  startFreezeMonitor(httpServer);
   syncSchedules();
+  // Downloads start after this, so tracks don't fail or go to another source while a plugin
+  // takes over for a client that was built in.
+  await Promise.race([
+    moveIntegrationsToPlugins(),
+    setTimeout(INTEGRATION_MOVE_WAIT_MS, undefined, { ref: false }),
+  ]);
+  if (shuttingDown) return;
   initializeAppRuntime();
   void syncConnect();
   void syncSpeakers();

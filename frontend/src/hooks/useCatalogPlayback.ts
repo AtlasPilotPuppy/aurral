@@ -1,3 +1,4 @@
+import { GUEST } from "../utils/server.ts";
 import { useHiddenPlaylistTracks } from "../contexts/PlaylistBulkActions";
 import { playableAlbumTracks } from "../pages/library/albumPlayback";
 import { mapPreviewTracks } from "../pages/deezerPreviewTracks";
@@ -25,7 +26,7 @@ import type { CatalogFavorite } from "./useCatalogFavorites";
 import { queryClient } from "../queryClient";
 import { browsePlaylistQueryOptions } from "../queryOptions";
 import { useAuth } from "../contexts/AuthContext";
-import { catalogIdentity } from "../../../lib/catalogFavorite.ts";
+import { catalogIdentity } from "../../../lib/catalogIdentity.ts";
 import { albumPath } from "../../../lib/albumPath.ts";
 import { UUID_REGEX } from "../../../lib/uuid.ts";
 import { flowPath } from "../navigation/playlistPaths";
@@ -33,7 +34,7 @@ import { flowPath } from "../navigation/playlistPaths";
 const previewId = (item: CatalogFavorite) =>
   item.kind === "artist" ? item.id : "preview:" + catalogIdentity(item);
 
-type SampleItem = Exclude<CatalogFavorite, { kind: "playlist" }>;
+type SampleItem = Exclude<CatalogFavorite, { kind: "playlist" | "song" }>;
 type BrowseItem = Extract<CatalogFavorite, { kind: "playlist" }> & { fullTrackCount?: number };
 
 function previewSource(item: SampleItem): QueueSource {
@@ -174,6 +175,7 @@ function collectionFor(
           ? { type: "flow", id: item.id, label, href: flowPath(item.id) }
           : playlistPlaybackSource(item, item.catalog),
         load: () => loadPlaylist(item, hidden.get(item.id)),
+        radio: { seed: { playlistId: item.id }, label },
       };
     case "playlist":
       return {
@@ -200,7 +202,7 @@ function playbackTarget(
       id: collection.source.type + ":" + collection.source.id,
       previewOnly:
         item.kind === "playlist"
-          ? item.fullTrackCount === 0
+          ? GUEST || item.fullTrackCount === 0
           : item.kind === "library-playlist" && item.previewOnly,
     };
   const sample = item.kind === "artist" || item.kind === "album" ? item : null;

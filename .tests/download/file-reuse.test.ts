@@ -53,7 +53,7 @@ const {
   removePlaylistFileIfUnshared,
 } = reuseModule;
 
-const downloadRoot = process.env.WEEKLY_FLOW_FOLDER;
+const downloadRoot = process.env.LIBRARY_FOLDER;
 assert.ok(downloadRoot != null);
 const sharedRecordingSourcePath = path.join(
   downloadRoot,
@@ -775,6 +775,43 @@ test("relocateSharedFilesBeforePlaylistRemoval moves a flow file the Library kep
   await assert.rejects(fs.access(ownerPath));
 });
 
+test("relocateSharedFilesBeforePlaylistRemoval moves a flow file's lyrics with it", async () => {
+  const track = {
+    artistName: "Lyrics Band",
+    trackName: "Moved Song",
+    albumName: "Moved Album",
+  };
+  const ownerPath = path.join(
+    downloadRoot,
+    "_flows",
+    "lyrics-owner-flow",
+    "Lyrics Band",
+    "Moved Album",
+    "Moved Song.flac",
+  );
+  await fs.mkdir(path.dirname(ownerPath), { recursive: true });
+  await fs.writeFile(ownerPath, "audio");
+  await fs.writeFile(ownerPath.replace(/\.flac$/, ".lrc"), "[00:00.00]moved lyrics");
+  const sharedJobId = createTrackedJob(downloadTracker, track, "library");
+  assert.ok(sharedJobId != null);
+  downloadTracker.setDone(sharedJobId, ownerPath, track.albumName);
+  const ownerJobId = createTrackedJob(downloadTracker, track, "lyrics-owner-flow");
+  assert.ok(ownerJobId != null);
+  downloadTracker.setDone(ownerJobId, ownerPath, track.albumName);
+
+  const result = await relocateSharedFilesBeforePlaylistRemoval("lyrics-owner-flow", {
+    downloadRoot,
+  });
+
+  const expectedPath = path.join(downloadRoot, "Lyrics Band", "Moved Album", "Moved Song.flac");
+  assert.equal(result.relocated, 1);
+  assert.equal(downloadTracker.getJob(sharedJobId)?.finalPath, expectedPath);
+  assert.equal(
+    await fs.readFile(expectedPath.replace(/\.flac$/, ".lrc"), "utf8"),
+    "[00:00.00]moved lyrics",
+  );
+});
+
 test("removePlaylistFileIfUnshared relocates when another flow still references the file", async () => {
   const owner = flowPlaylistConfig.createFlow({ name: "Owner", size: 10 });
   const other = flowPlaylistConfig.createFlow({ name: "Other", size: 10 });
@@ -1109,6 +1146,75 @@ test("playlists use a Library file credited to several artists when the request 
     path: duetPath,
   });
   assert.equal((await reuse()).finalPath, duetPath);
+});
+
+test("a playlist naming only the first artist uses the album's file credited to more, but prefers an exact credit", async () => {
+  const artist = libraryStore.upsertLibraryArtist({
+    identityKey: "name:artist a",
+    name: "Artist A",
+  });
+  const album = libraryStore.upsertLibraryAlbum({
+    identityKey: "name:artist a:album",
+    artistId: artist.id,
+    title: "Album",
+  });
+  const addSong = async (trackNumber: number, artistName: string) => {
+    const filePath = path.join(downloadRoot, "Shelf", String(trackNumber), "Song.mp3");
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, "audio");
+    const track = libraryStore.upsertLibraryTrack({
+      identityKey: `name:artist a:album:1:${trackNumber}:song`,
+      title: "Song",
+      artistName,
+    });
+    libraryStore.linkLibraryAlbumTrack({ albumId: album.id, trackId: track.id, trackNumber });
+    libraryStore.upsertLibraryMediaFile({
+      trackId: track.id,
+      albumId: album.id,
+      source: "aurral",
+      path: filePath,
+      durationMs: 200_000,
+    });
+    return filePath;
+  };
+  const reuse = async (request = {}) => {
+    downloadTracker.clearAll();
+    const result = await reuseTrackForPlaylist(
+      {
+        artistName: "Artist A",
+        trackName: "Song",
+        albumName: "Album",
+        durationMs: 200_000,
+        ...request,
+      },
+      "static-playlist",
+      { downloadRoot, skipHistory: true },
+    );
+    return result.reused ? result.finalPath : null;
+  };
+
+  let duetPath = "";
+  for (const credit of [
+    "Artist A, Artist B",
+    "Artist A; Artist B",
+    "Artist A & Artist B",
+    "Artist B, Artist A",
+  ]) {
+    duetPath = await addSong(1, credit);
+    assert.equal(await reuse(), duetPath, credit);
+  }
+  assert.equal(await reuse({ albumName: "Another Album" }), null);
+  assert.equal(await reuse({ albumName: null }), null);
+  assert.equal(await reuse({ trackName: "Song (Live)" }), null);
+  assert.equal(await reuse({ durationMs: 231_000 }), null);
+
+  await addSong(1, "Artist B");
+  assert.equal(await reuse(), null);
+
+  await addSong(1, "Artist A, Artist B");
+  const soloPath = await addSong(2, "Artist A");
+  assert.equal(await reuse(), soloPath);
+  assert.equal(await reuse({ artistName: "Artist A, Artist B" }), duetPath);
 });
 
 test("jobs follow the Library files a scan changed", async () => {

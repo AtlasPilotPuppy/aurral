@@ -8,6 +8,7 @@ import {
   nativeTheme,
   net,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -64,14 +65,30 @@ import {
   renderStartupRecoveryHtml,
   startupRecoveryDataUrl,
 } from "./startupRecovery.ts";
+import { updateThumbar } from "./thumbar.ts";
+import { createTrayPlayer } from "./trayPlayer.ts";
 import { createUpdates } from "./updates.ts";
 import { clearStaleGpuCaches } from "./userDataCache.ts";
+import { trackLabel, windowTitle } from "./windowTitle.ts";
 
+const WM_SETTINGCHANGE = 0x001a;
+
+// Electron reads the color of the Windows taskbar only when the theme for apps changes, so
+// this changes it and puts it back.
+const readTaskbarTheme = () => {
+  nativeTheme.themeSource = nativeTheme.shouldUseDarkColors ? "light" : "dark";
+  nativeTheme.themeSource = "system";
+};
 const HUB_ORIGIN = process.env.AURRAL_HUB_ORIGIN ?? "https://aurral.org";
 const RELEASE_HIDDEN_AFTER_MS = 10 * 60_000;
 const PROBE_TIMEOUT_MS = 10_000;
 const SHUTDOWN_STALL_MS = 12_000;
-const LOCAL_REQUEST_PATHS = new Set(["/api/onboarding/complete", "/api/onboarding/hub-link"]);
+const LOCAL_REQUEST_PATHS = new Set([
+  "/api/onboarding/complete",
+  "/api/onboarding/hub-link",
+  "/api/onboarding/restore",
+  "/api/onboarding/restore/apply",
+]);
 const ALLOWED_PERMISSIONS = new Set([
   "clipboard-sanitized-write",
   "fullscreen",
@@ -222,8 +239,8 @@ const sameNowPlaying = (left: NowPlaying, right: NowPlaying) =>
     left.artist === right.artist &&
     left.playing === right.playing);
 
-const trayLabel = ({ title, artist }: { title: string; artist: string }) => {
-  const label = artist ? `${title} · ${artist}` : title;
+const trayLabel = (track: NonNullable<NowPlaying>) => {
+  const label = trackLabel(track);
   return label.length > 48 ? `${label.slice(0, 47)}…` : label;
 };
 
@@ -433,6 +450,16 @@ function start() {
   const emit = <K extends keyof DesktopEvents>(channel: K, payload: DesktopEvents[K]) =>
     window?.webContents.send(channel, payload);
 
+  let sleepBlocker: number | null = null;
+  const keepAwake = (on: boolean) => {
+    if (on) {
+      sleepBlocker ??= powerSaveBlocker.start("prevent-app-suspension");
+    } else if (sleepBlocker !== null) {
+      powerSaveBlocker.stop(sleepBlocker);
+      sleepBlocker = null;
+    }
+  };
+
   const server = createLocalServer({
     layout: serverLayout(),
     dataDir,
@@ -446,6 +473,7 @@ function start() {
       emit("server:changed", state);
       refreshTray();
     },
+    onKeepAwake: keepAwake,
   });
 
   const signIn = createSignIn({
@@ -462,11 +490,19 @@ function start() {
   const scheduleRelease = () => {
     cancelRelease();
     const current = window;
-    if (!current || !closedToTray || current.webContents.isCurrentlyAudible()) return;
+    if (
+      !current ||
+      !closedToTray ||
+      trayPlayer.active() ||
+      current.webContents.isCurrentlyAudible()
+    )
+      return;
     releaseTimer = setTimeout(() => {
       if (!current.webContents.isCurrentlyAudible()) current.destroy();
     }, RELEASE_HIDDEN_AFTER_MS);
   };
+
+  const trayPlayer = createTrayPlayer(() => showWindow(), scheduleRelease);
 
   const createWindow = (show: boolean) => {
     const bounds = settings.windowBounds();
@@ -475,7 +511,7 @@ function start() {
       minWidth: 360,
       minHeight: 560,
       show: false,
-      title: "Aurral",
+      title: windowTitle(null),
       backgroundColor: "#000000",
       autoHideMenuBar: true,
       ...titleBar,
@@ -489,10 +525,11 @@ function start() {
     });
     window = created;
     const { webContents } = created;
-    webContents.setWindowOpenHandler(({ url }) => {
-      openExternal(url);
-      return { action: "deny" };
-    });
+    created.on("page-title-updated", (event) => event.preventDefault());
+    // Windows drops the taskbar buttons whenever the window is hidden.
+    created.on("show", () => refreshThumbar());
+    if (process.platform === "win32") created.hookWindowMessage(WM_SETTINGCHANGE, readTaskbarTheme);
+    trayPlayer.attach(webContents, openExternal);
     webContents.on("will-navigate", (event, url) => {
       const recoveryAction = parseRecoveryAction(url);
       if (recoveryAction) {
@@ -616,6 +653,7 @@ function start() {
 
   const showWindow = () => {
     if (quitPhase !== "running") return;
+    trayPlayer.close();
     closedToTray = false;
     cancelRelease();
     if (isMac) void app.dock?.show();
@@ -630,8 +668,15 @@ function start() {
 
   const sendMedia = (command: MediaCommand) => emit("media:command", command);
 
-  const refreshTray = () => {
-    if (!tray) return;
+  const togglePlayer = () => {
+    if (!tray || quitPhase !== "running") return;
+    if (!window) closedToTray = true;
+    const target = window ?? createWindow(false);
+    trayPlayer.toggle(target.webContents, tray.getBounds());
+    scheduleRelease();
+  };
+
+  const trayMenu = () => {
     const state = server.state().status;
     const serverRuns = state === "running" || state === "starting";
     const playback: MenuItemConstructorOptions[] = nowPlaying
@@ -643,25 +688,32 @@ function start() {
           { label: "Previous", click: () => sendMedia("previous") },
         ]
       : [];
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: "Open Aurral", click: showWindow },
-        ...playback,
-        { type: "separator" },
-        {
-          label: serverRuns ? "Quit Aurral and stop the server" : "Quit Aurral",
-          click: () => app.quit(),
-        },
-      ]),
-    );
+    return Menu.buildFromTemplate([
+      { label: "Mini player", click: togglePlayer },
+      { label: "Open Aurral", click: showWindow },
+      ...playback,
+      { type: "separator" },
+      {
+        label: serverRuns ? "Quit Aurral and stop the server" : "Quit Aurral",
+        click: () => app.quit(),
+      },
+    ]);
   };
+
+  const refreshTray = () => {
+    if (!isMac) tray?.setContextMenu(trayMenu());
+  };
+
+  const refreshThumbar = () => updateThumbar(window, nowPlaying, assetPath, sendMedia);
+  nativeTheme.on("updated", refreshThumbar);
 
   const createTray = () => {
     const icon = nativeImage.createFromPath(assetPath(isMac ? "trayTemplate.png" : "tray.png"));
     if (isMac) icon.setTemplateImage(true);
     tray = new Tray(icon);
     tray.setToolTip("Aurral");
-    if (!isMac) tray.on("click", showWindow);
+    tray.on("click", togglePlayer);
+    if (isMac) tray.on("right-click", () => tray?.popUpContextMenu(trayMenu()));
     refreshTray();
   };
 
@@ -861,13 +913,30 @@ function start() {
     });
   }
 
+  ipcMain.on("tray:ready", (event, value: unknown) => {
+    if (fromApp(event)) trayPlayer.ready(event.sender, value === true);
+  });
+  ipcMain.on("tray:resize", (event, height: unknown) => {
+    if (fromApp(event) && typeof height === "number") trayPlayer.resize(height);
+  });
+  ipcMain.on("tray:showApp", (event) => {
+    if (fromApp(event)) showWindow();
+  });
+  ipcMain.on("tray:quit", (event) => {
+    if (fromApp(event) && trayPlayer.active()) app.quit();
+  });
+
   ipcMain.on("nowPlaying:set", (event, value: unknown) => {
     if (!fromApp(event)) return;
     const previous = nowPlaying;
     const next = parseNowPlaying(value);
     nowPlaying = next;
     nowPlayingAt = next ? Date.now() : 0;
-    if (!sameNowPlaying(previous, next)) refreshTray();
+    if (!sameNowPlaying(previous, next)) {
+      refreshTray();
+      window?.setTitle(windowTitle(next));
+      refreshThumbar();
+    }
     refreshDiscord();
   });
 
@@ -972,7 +1041,9 @@ function start() {
   );
 
   app.on("second-instance", showWindow);
-  app.on("activate", showWindow);
+  app.on("activate", () => {
+    if (!trayPlayer.active()) showWindow();
+  });
   app.on("window-all-closed", () => {});
   app.on("before-quit", (event) => {
     if (discordTimer) {
@@ -1005,7 +1076,7 @@ function start() {
     const currentSettings = settings.get();
     if (currentSettings.runServer) server.start(currentSettings.shareOnNetwork);
     if (currentSettings.openAtLogin && isLinux) applyOpenAtLogin(true);
-    nativeTheme.themeSource = "dark";
+    if (process.platform === "win32") readTaskbarTheme();
     createTray();
     applyDiscordSettings();
     if (!startedHidden()) createWindow(true);

@@ -1,14 +1,17 @@
 import "./AuthPages.css";
 import { Suspense, lazy, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate, type To } from "react-router";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { DISCOVERY_FEEDBACK_LIMIT } from "../../../lib/discoveryFeedback.ts";
+import { isRecord } from "../../../lib/isRecord.ts";
 import { useAuth } from "../contexts/AuthContext";
+import { mayNeedConnect } from "../hooks/useConnectOffer.ts";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useSiteLogo } from "../hooks/useSiteLogo";
 import { parseResponse } from "hono/client";
 import { connectStatusQueryOptions } from "../queryOptions.ts";
 import { queryClient, queryKeys } from "../queryClient.ts";
+import { invalidateBootstrapCache } from "../utils/appHealth.ts";
 import { discoveryClient } from "../utils/api/clients/discovery.ts";
 import { searchClient } from "../utils/api/clients/search.ts";
 import { artistSimilarQueryOptions } from "../utils/api/endpoints/artists.ts";
@@ -33,15 +36,16 @@ const SettingsModal = lazy(() => import("./Settings/SettingsModal"));
 
 function AwayFromHome() {
   const { data } = useQuery(connectStatusQueryOptions);
+  if (!onThisComputer && !data?.available) return null;
   return (
     <section className="onboarding-section" aria-label="Away from home">
       <h3 className="onboarding-section__title">Away from home</h3>
       <div className="settings-card">
         <div className="onboarding-pitch">
           <p>
-            Play your music on your phone anywhere, with no router setup. Aurral Connect gives this
-            computer an address like <code>home.aurral.dev</code>. It works while Aurral is running
-            and this computer is awake.
+            Play your music on your phone anywhere, with no router setup. Aurral Connect gives this{" "}
+            {onThisComputer ? "computer" : "server"} an address like <code>home.aurral.dev</code>.
+            {onThisComputer && " It works while Aurral is running and this computer is awake."}
           </p>
           <p>14 days free, no card. Then $5/month or $50/year for up to 3 servers.</p>
         </div>
@@ -78,8 +82,8 @@ function useArtistSearch(text: string) {
   return { message: results.data.length ? null : "No artists found", artists: results.data };
 }
 
-function useArtistPicks() {
-  const { user } = useAuth();
+function useArtistPicks(destination: To) {
+  const { user, bootstrap, refreshAuth } = useAuth();
   const navigate = useNavigate();
   const [grid, setGrid] = useState<ArtistChoice[]>(welcomeArtists);
   const [text, setText] = useState("");
@@ -110,7 +114,7 @@ function useArtistPicks() {
 
   const save = useMutation({
     mutationFn: async () => {
-      if (!picks.length) return;
+      if (!picks.length && !bootstrap?.welcome) return;
       const artists = picks.map(({ id, name }) => ({ id, name }));
       await parseResponse(discoveryClient.feedback.artists.$post({ json: { artists } }));
       await Promise.all(
@@ -122,8 +126,11 @@ function useArtistPicks() {
           queryKeys.discoveryStatus(user?.id),
         ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       );
+      if (!bootstrap?.welcome) return;
+      invalidateBootstrapCache();
+      if (!(await refreshAuth())) throw new Error("Couldn’t refresh the account");
     },
-    onSuccess: () => navigate("/", { replace: true }),
+    onSuccess: () => navigate(destination, { replace: true }),
   });
 
   return { grid, picks, text, setText, search, toggle, save };
@@ -166,9 +173,9 @@ function WelcomeActions({
   );
 }
 
-function ArtistPicker({ imported }: { imported: string | null }) {
-  const { hasPermission } = useAuth();
-  const { grid, picks, text, setText, search, toggle, save } = useArtistPicks();
+function ArtistPicker({ imported, destination }: { imported: string | null; destination: To }) {
+  const { user } = useAuth();
+  const { grid, picks, text, setText, search, toggle, save } = useArtistPicks(destination);
   const atLimit = picks.length >= DISCOVERY_FEEDBACK_LIMIT;
 
   return (
@@ -225,14 +232,23 @@ function ArtistPicker({ imported }: { imported: string | null }) {
           Couldn’t load some related artists. You can still continue.
         </p>
       )}
-      {onThisComputer && hasPermission("accessSettings") && <AwayFromHome />}
+      {mayNeedConnect && user?.role === "admin" && <AwayFromHome />}
       <WelcomeActions imported={imported} hasPicks={picks.length > 0} save={save} />
     </>
   );
 }
 
+function readArrival(state: unknown): { setup: boolean; destination: To } {
+  const arrival = isRecord(state) ? state : {};
+  return {
+    setup: arrival.setup === true,
+    destination: isRecord(arrival.from) ? arrival.from : "/",
+  };
+}
+
 export default function Welcome() {
   const location = useLocation();
+  const [{ setup, destination }] = useState(() => readArrival(location.state));
   const history = new URLSearchParams(location.search).get("history");
   const [imported, setImported] = useState<string | null>(null);
   const title = history ? "Bring your own history" : "Pick artists you love";
@@ -245,9 +261,11 @@ export default function Welcome() {
         alt=""
         className={`onboarding-logo-anchor onboarding-logo-anchor--compact${logo.className}`}
       />
-      <span className="onboarding-progress__count">
-        Step {ONBOARDING_STEP_COUNT} of {ONBOARDING_STEP_COUNT}
-      </span>
+      {setup && (
+        <span className="onboarding-progress__count">
+          Step {ONBOARDING_STEP_COUNT} of {ONBOARDING_STEP_COUNT}
+        </span>
+      )}
     </div>
   );
   return (
@@ -263,7 +281,7 @@ export default function Welcome() {
         {progress}
         <h2 className="onboarding-title">Pick artists you love</h2>
         <p className="onboarding-hint">Aim for 10 to shape Discover. You can start with fewer.</p>
-        <ArtistPicker imported={imported} />
+        <ArtistPicker imported={imported} destination={destination} />
       </div>
       {readSettingsPath(location.search) !== null && (
         <Suspense fallback={null}>

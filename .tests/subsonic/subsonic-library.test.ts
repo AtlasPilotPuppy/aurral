@@ -903,6 +903,42 @@ test("playlist entries resolve a featured library track by its performer or albu
   ]);
 });
 
+test("only visible Flow songs supply missing Subsonic artists", async () => {
+  const { downloadTracker } =
+    await import("../../backend/services/downloadJobs/downloadTracker.ts");
+  const { flowPlaylistConfig } =
+    await import("../../backend/services/playlists/flowPlaylistConfig.ts");
+  const user = createTestUser("subsonic-flow-artist", "admin");
+  const flow = flowPlaylistConfig.createFlow({
+    name: "Artist Flow",
+    size: 1,
+    ownerUserId: user.id,
+  });
+  flowPlaylistConfig.setEnabled(flow.id, true);
+  const jobId = requireFixture(
+    downloadTracker.addJob(
+      { artistName: "Flow Only Artist", albumName: "Flow Album", trackName: "Flow Song" },
+      flow.id,
+    ),
+  );
+  const id = idFor("artist", "name:artist:flow only artist");
+  assert.equal(subsonic.getArtist(id, user), null);
+  downloadTracker.setDone(jobId, "/flows/artist.flac", "Flow Album");
+  const song = subsonic.getSubsonicPlaylist(`flow:${flow.id}`, user)?.entry[0];
+  assert.ok(song);
+  assert.equal(song.artistId, id);
+  const artist = subsonic.getArtist(song.artistId, user);
+  assert.ok(artist);
+  assert.equal(artist.id, id);
+  assert.equal(artist.name, "Flow Only Artist");
+  assert.equal(artist.albumCount, 0);
+  assert.deepEqual(artist.album, []);
+  assert.equal(subsonic.getArtist(id), null);
+  assert.equal(subsonic.getArtist(idFor("artist", "name:artist:missing"), user), null);
+  flowPlaylistConfig.setEnabled(flow.id, false);
+  assert.equal(subsonic.getArtist(id, user), null);
+});
+
 test("a flow song keeps its Subsonic id when the next flow run replaces its job", async () => {
   const { downloadTracker } =
     await import("../../backend/services/downloadJobs/downloadTracker.ts");
@@ -2820,6 +2856,15 @@ test("loads each playlist once per viewer when resolving library stars", async (
     ]),
   );
   assert.equal(lookup.mock.calls.length, 1);
+  insert.run(owner.id, "album", "on-page", 103);
+  insert.run(owner.id, "album", "off-page", 104);
+  const page = { artists: [], albums: [{ identityKey: "on-page" }] };
+  assert.deepEqual(subsonic.getLibraryPageStars(owner, page), new Set(["album:on-page"]));
+  assert.equal(lookup.mock.calls.length, 1);
+  const withTracks = { ...page, tracks: [{ identityKey: "test-track:Private Song" }] };
+  const key = "song:test-track:Private Song";
+  assert.ok(subsonic.getLibraryPageStars(owner, withTracks)?.has(key));
+  assert.deepEqual(subsonic.getLibraryPageStars(other, withTracks), new Set());
   lookup.mockClear();
   assert.deepEqual(subsonic.getTrackFavoriteCounts("test-track:Private Song", owner.id), {
     favoritedByMe: true,
@@ -3165,6 +3210,7 @@ const starredFlowSong = async (name: string, { libraryAlbum = "" } = {}) => {
     seconds: 0.1,
     tags: { artist: names.artistName, album: names.albumName, title: names.trackName },
   });
+  await writeFile(file.replace(/\.flac$/, ".lrc"), `[00:00.00]${name} lyrics`);
   const jobId = requireFixture(downloadTracker.addJob(names, flow.id));
   downloadTracker.setDone(jobId, file, names.albumName);
   const changedPaths = [file];
@@ -3253,6 +3299,21 @@ test("a favorite that cannot be moved stays and is moved at the next reset", asy
   assert.ok(kept?.finalPath);
   assert.equal(existsSync(kept.finalPath), true);
   assert.equal(kept.finalPath.startsWith(flowDir), false);
+});
+
+test("a starred flow song keeps its lyrics sidecar when the reset moves it into the Library", async () => {
+  const { flow, playlistManager, libraryJobs } = await starredFlowSong("Lyrics");
+
+  await playlistManager.weeklyReset([flow.id]);
+
+  const [kept] = libraryJobs();
+  assert.ok(kept?.finalPath);
+  assert.equal(
+    await (
+      await import("node:fs/promises")
+    ).readFile(kept.finalPath.replace(/\.flac$/, ".lrc"), "utf8"),
+    "[00:00.00]Lyrics lyrics",
+  );
 });
 
 test("a Library copy on another album does not cost a favorite its own file", async () => {

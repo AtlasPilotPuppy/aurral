@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { test } from "vite-plus/test";
 import Database from "better-sqlite3";
 
+import { migrate } from "../../backend/config/migrations.ts";
 import { createIsolatedStateDir } from "../helpers/backendTestHarness.ts";
 
 test("upgrading drops [silence] tracks without a file and keeps silence files", async () => {
@@ -66,9 +67,9 @@ test("upgrading drops [silence] tracks without a file and keeps silence files", 
     addTrack("missing-silence", "[silence]", 2, false);
     addTrack("filed-silence", "[Silence]", 3, true);
     db.prepare("DELETE FROM settings WHERE key = 'migration:silence-tracks-v1'").run();
-    db.pragma("user_version = 0");
+    db.exec("DROP TABLE applied_migrations; PRAGMA user_version = 0");
 
-    start();
+    migrate(db);
 
     assert.deepEqual(
       db

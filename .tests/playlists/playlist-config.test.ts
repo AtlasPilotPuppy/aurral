@@ -277,7 +277,7 @@ test("saving a flow keeps its cover design and each track's release and disc", a
     scheduleDays: [1],
   });
   const file = path.join(
-    requireFixture(process.env.WEEKLY_FLOW_FOLDER),
+    requireFixture(process.env.LIBRARY_FOLDER),
     "aurral-weekly-flow",
     flow.id,
     "Keep.flac",
@@ -595,6 +595,30 @@ test("a saved sidebar order keeps only playlists and flows the user can see", as
 
   const loaded = await app.request("/users/me/playlist-order");
   assert.deepEqual(await loaded.json(), { ids: [flow.id, mine.id] });
+
+  const url = "/users/me/playlist-order";
+  const save = (folders?: unknown) =>
+    app.request(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [], folders }),
+    });
+  const mixes = { name: "Mixes", collapsed: true, ids: [flow.id, mine.id] };
+  const empty = { name: "Later", collapsed: false, ids: [] };
+  const grouped = await save([
+    { ...mixes, name: " Mixes ", ids: [flow.id, theirs.id, mine.id, flow.id] },
+    { ...empty, ids: [mine.id, "deleted"] },
+  ]);
+  assert.deepEqual(await grouped.json(), { ids: [], folders: [mixes, empty] });
+  assert.equal((await save([{ ...mixes, name: "  " }])).status, 400);
+  assert.equal((await save([mixes, { ...empty, name: "mixes" }])).status, 400);
+  await save();
+  assert.deepEqual(await (await app.request(url)).json(), { ids: [], folders: [mixes, empty] });
+  const second = signedInAs(other).route("/", api);
+  assert.deepEqual(await (await second.request(url)).json(), { ids: [] });
+  assert.deepEqual(await (await save([])).json(), { ids: [] });
+  assert.ok(flowPlaylistConfig.getStaticPlaylist(mine.id));
+  assert.ok(flowPlaylistConfig.getFlow(flow.id));
 });
 
 test("defaults Spotify removed-track retention on and preserves an explicit opt-out", () => {
@@ -640,7 +664,20 @@ test("normalizes YouTube Music import sources without a schema migration", () =>
     lastSyncFailedAt: null,
     lastSyncError: null,
     lastSyncTrackCount: 8,
+    sourceVersion: null,
   });
+});
+
+test("Spotify playlists sync at most every 12 hours, including ones saved with less", () => {
+  const hours = (provider: string, syncIntervalHours: number) =>
+    normalizeImportSource({ provider, externalId: "id", syncEnabled: true, syncIntervalHours })
+      ?.syncIntervalHours;
+
+  assert.equal(hours("spotify-playlist", 1), 12);
+  assert.equal(hours("spotify-playlist", 6), 12);
+  assert.equal(hours("spotify-playlist", 72), 72);
+  assert.equal(hours("spotify-playlist", 0), 0);
+  assert.equal(hours("youtube-music-playlist", 6), 6);
 });
 
 test("rejects unsupported playlist import providers", () => {
@@ -705,6 +742,33 @@ test("preserves rich track metadata when static playlists are updated", () => {
     artistAliases: ["Alias B"],
     reason: null,
   });
+});
+
+test("playlist edits keep the first matching membership for the same job and recording", () => {
+  const track = { artistName: "Artist", trackName: "Song" };
+  const playlist = flowPlaylistConfig.createStaticPlaylist({
+    name: "Recordings",
+    tracks: [
+      { ...track, canonicalJobId: "job" },
+      { ...track, trackMbid: "live" },
+      { ...track, trackMbid: "studio", albumName: "First" },
+      { ...track, trackMbid: "studio", albumName: "Second" },
+      { ...track, trackName: "Other\u0001Title", albumName: "Album" },
+    ],
+  });
+  const updated = requireFixture(
+    flowPlaylistConfig.updateStaticPlaylist(playlist.id, {
+      tracks: [
+        { ...track, trackName: "Other", albumName: "Title\u0001Album" },
+        { ...track, trackName: "SONG", trackMbid: "studio", albumName: "Second" },
+        { ...track, canonicalJobId: "job" },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    updated.tracks.map((entry) => entry.membershipId),
+    [4, 2, 0].map((index) => requireFixture(playlist.tracks[index]).membershipId),
+  );
 });
 
 test("tracksShareMembership matches artist and song across album differences", () => {

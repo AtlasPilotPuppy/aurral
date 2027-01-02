@@ -15,6 +15,7 @@ import { getPlayQueue, getPlayQueueByIndex, savePlayQueue } from "../services/pl
 import { streamBitRate, streamFormat, streamOffset } from "../services/subsonicTranscodeService.ts";
 import { accountRequestLimit } from "../middleware/rateLimit.ts";
 import type { AppEnv } from "../middleware/requestUser.ts";
+import { logFailedSignIn } from "../middleware/signInLog.ts";
 import { getLyricsBySongId } from "../services/lyricsService.ts";
 import { sendAudioFile } from "../services/audioFileStream.ts";
 import { parseFriendMediaPath } from "../services/friendLibraries/friendLibraryStore.ts";
@@ -71,6 +72,7 @@ import {
   showScrobbleAsNowPlaying,
 } from "../services/playEventService.ts";
 import { logger } from "../services/logger.ts";
+import { getConnectConfig } from "../services/connect/connectStore.ts";
 import { asAppError } from "../../lib/errors.ts";
 
 const SUBSONIC_VERSION = "1.16.1";
@@ -309,13 +311,13 @@ function validateRequest(
   return { format, ...authParams };
 }
 
+const IGNORED_ARTICLE_SET = new Set(IGNORED_ARTICLES.toLowerCase().split(" "));
+const ARTIST_COLLATOR = new Intl.Collator();
+
 const artistSortKey = (name: string) => {
   const value = String(name || "");
   const space = value.indexOf(" ");
-  return space > 0 &&
-    IGNORED_ARTICLES.split(" ").some(
-      (article) => article.toLowerCase() === value.slice(0, space).toLowerCase(),
-    )
+  return space > 0 && IGNORED_ARTICLE_SET.has(value.slice(0, space).toLowerCase())
     ? value.slice(space + 1)
     : value;
 };
@@ -328,21 +330,21 @@ function compareArtistGroupKeys(a: string, b: string) {
 }
 
 const groupArtists = <T extends { name: string }>(artists: T[]) => {
-  const groups = new Map<string, T[]>();
+  const groups = new Map<string, { artist: T; sortKey: string }[]>();
   for (const artist of artists) {
-    const name = artistSortKey(artist.name);
-    const first = [...name][0] || "#";
+    const sortKey = artistSortKey(artist.name);
+    const first = sortKey ? String.fromCodePoint(sortKey.codePointAt(0) ?? 35) : "#";
     const key = /^\p{L}$/u.test(first) ? first.toUpperCase() : "#";
-    const bucket = groups.get(key) ?? [];
-    if (!groups.has(key)) groups.set(key, bucket);
-    bucket.push(artist);
+    const bucket = groups.get(key);
+    if (bucket) bucket.push({ artist, sortKey });
+    else groups.set(key, [{ artist, sortKey }]);
   }
   return [...groups.entries()]
     .sort(([a], [b]) => compareArtistGroupKeys(a, b))
-    .map(([name, artist]) => ({
-      name,
-      artist: artist.sort((a, b) => artistSortKey(a.name).localeCompare(artistSortKey(b.name))),
-    }));
+    .map(([name, entries]) => {
+      entries.sort((a, b) => ARTIST_COLLATOR.compare(a.sortKey, b.sortKey));
+      return { name, artist: entries.map((entry) => entry.artist) };
+    });
 };
 
 function resolveAuthenticatedUser(auth: SubsonicAuth) {
@@ -359,6 +361,7 @@ function resolveAuthenticatedUser(auth: SubsonicAuth) {
 }
 
 function authenticate(
+  c: Context<AppEnv>,
   params: SubsonicParams,
   method: string,
 ): { format: SubsonicFormat } & (
@@ -379,6 +382,7 @@ function authenticate(
   }
   const user = resolveAuthenticatedUser(auth);
   if (user) return { format, user };
+  logFailedSignIn(c);
   logger.debug("subsonic", "Authentication failed", {
     ...(auth.kind !== "apiKey" && { username: auth.username }),
     method,
@@ -980,6 +984,12 @@ const SUBSONIC_HANDLERS: Partial<Record<string, SubsonicHandler>> = {
   getcoverart: handleGetCoverArt,
 };
 
+function resolveSubsonicBaseUrl(c: Context<AppEnv>): string {
+  const connectOrigin = c.var.viaConnect ? getConnectConfig().connectUrl : null;
+  if (connectOrigin) return connectOrigin.replace(/\/+$/, "");
+  return `${c.var.protocol}://${c.req.header("host")}`;
+}
+
 async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string) {
   // OpenSubsonic formPost: parameters may arrive in a urlencoded body; query wins on conflicts.
   const params: SubsonicParams = { ...(await formParameters(c)), ...c.req.queries() };
@@ -1001,7 +1011,7 @@ async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string
   if (method === "artistimage") return await handlePublicArtistImage(c, params);
   if (method === "albumimage") return await handlePublicAlbumImage(c, params);
 
-  const auth = authenticate(params, method);
+  const auth = authenticate(c, params, method);
   if ("error" in auth) return reply(c, failedResponse(auth.format, ...auth.error));
   const { format, user } = auth;
   c.set("user", user);
@@ -1012,7 +1022,7 @@ async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string
   const fail = (...failure: SubsonicFailure) => reply(c, failedResponse(format, ...failure));
   if (method === "tokeninfo") return ok({ tokenInfo: { username: user.username } });
   let imageKey: ReturnType<typeof getSettingsEncryptionKey> | undefined;
-  const baseUrl = `${c.var.protocol}://${c.req.header("host")}`;
+  const baseUrl = resolveSubsonicBaseUrl(c);
   const artistImageUrl = (id: string) =>
     `${baseUrl}/rest/artistImage?id=${encodeURIComponent(id)}&sig=${artistImageSignature(id, (imageKey ??= getSettingsEncryptionKey()))}`;
   const albumImageUrl = (id: string, size?: number) => {

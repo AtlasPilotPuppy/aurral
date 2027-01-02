@@ -1,20 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { dbOps, userOps } from "../../db/helpers/index.ts";
-import * as v from "valibot";
-import { listenbrainzRequest } from "../apiClients/index.ts";
-import { listenbrainzTopArtistsSchema } from "../apiClients/listenbrainz.ts";
-import { cachedArtistGuess, guessArtistMbid } from "../artistMatch.ts";
+import { guessArtistMbid } from "../artistMatch.ts";
 import { asAppError } from "../../../lib/errors.ts";
 import {
   buildArtistMatchKeySet,
   isSameArtist,
   matchesArtistKeys,
 } from "../../../lib/artistMatch.ts";
-import { logger, safeLogDiagnostic } from "../logger.ts";
-import {
-  getListenHistory,
-  LISTEN_HISTORY_PROVIDERS,
-  type ListenHistoryProvider,
-} from "../listeningHistory.ts";
+import { logger } from "../logger.ts";
 import { sampleLibraryArtistsForDiscovery } from "../libraryQueryService.ts";
 import {
   buildDiscoverySeedList,
@@ -37,7 +30,6 @@ import {
   getDiscoveryRecommendationPoolLimit,
   getDiscoveryNetworkConcurrency,
   getDiscoveryRecommendationSeedLimit,
-  createDiscoveryRunId,
   interleaveLists,
   mapWithConcurrency,
   DISCOVERY_QUALITY_ENRICHED,
@@ -54,11 +46,19 @@ import {
   getDiscoveryRefreshState,
   isGlobalDiscoveryRefreshInProgress,
 } from "./persistence.ts";
-import { buildTagProfile, collectSeedTags, type SourceHealth } from "./tasteProfile.ts";
+import {
+  buildTagProfile,
+  collectSeedTags,
+  collectTasteArtists,
+  type SourceHealth,
+  type TasteListening,
+} from "./tasteProfile.ts";
+import { getTasteMap } from "./tasteMap.ts";
+import { recommendFromTasteMap, type TasteMap } from "../../../lib/tasteMap.ts";
 import { buildRecommendationsFromSeeds } from "./recommendations.ts";
 import { getUserKnownArtistKeys } from "./knownArtists.ts";
-import { adjustScrobbleCounts } from "../tasteExclusions.ts";
-import { getTopPlayedArtists } from "../playEventService.ts";
+import { readLinkedHistory } from "./linkedHistory.ts";
+import { getRecentlyPlayedArtists, getTopPlayedArtists } from "../playEventService.ts";
 import { getTopSpotifyImportArtists } from "../spotify/spotifyImport.ts";
 import { getTopFavoriteArtists } from "./favoriteArtists.ts";
 import { discoveryPlaylistQueue } from "../jobs/queues.ts";
@@ -68,7 +68,6 @@ import {
   getUserDiscoveryNamespace,
   enqueueUserDiscoveryRefreshes,
 } from "./userRefreshRequests.ts";
-import { fetchKoitoTopArtists } from "../koitoClient.ts";
 import {
   recordDiscoveryRefreshStarted,
   recordDiscoveryUpdated,
@@ -76,41 +75,13 @@ import {
 } from "../aurralHistoryService.ts";
 
 const GLOBAL_REFRESH_RETRY_SECONDS = 60;
+const RECENT_ARTISTS = 20;
+// Fewer say too little about what someone is into right now.
+const MIN_RECENT_ARTISTS = 5;
+const RECENT_PICKS = 24;
 const DISCOVERY_PLAY_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 
 type DiscoveryUser = NonNullable<ReturnType<typeof userOps.getUserById>>;
-
-type ListenHistoryArtist = { mbid: string | null; artistName: string; playcount: number };
-
-const fetchListenHistoryArtists = async (
-  provider: ListenHistoryProvider,
-  account: string,
-): Promise<ListenHistoryArtist[]> => {
-  if (provider === "listenbrainz") {
-    const data = v.parse(
-      listenbrainzTopArtistsSchema,
-      await listenbrainzRequest(`/1/stats/user/${encodeURIComponent(account)}/artists`, {
-        count: 50,
-        range: "month",
-      }),
-    );
-    return (data.payload?.artists ?? [])
-      .map((artist) => {
-        const artistName = artist.artist_name ?? "";
-        const mbid = Array.isArray(artist.artist_mbids)
-          ? artist.artist_mbids.find(Boolean)
-          : artist.artist_mbid || null;
-        return {
-          mbid: mbid || cachedArtistGuess(artistName) || null,
-          artistName,
-          playcount: parseInt(String(artist.listen_count || 0), 10) || 0,
-        };
-      })
-      .filter((artist) => artist.artistName);
-  }
-
-  return fetchKoitoTopArtists(account, 50);
-};
 
 export const rerankCachedRecommendations = ({
   recommendations = [],
@@ -268,7 +239,7 @@ export const updateDiscoveryCache = async (
       lastUpdated: runStartedAt,
       recommendationQuality: DISCOVERY_QUALITY_ENRICHED,
       isEnriching: false,
-      discoveryRunId: createDiscoveryRunId(),
+      discoveryRunId: randomUUID(),
       enrichmentStartedAt: null,
       enrichmentCompletedAt: runStartedAt,
       enrichmentProgressMessage: null,
@@ -305,32 +276,15 @@ const collectUserSeeds = async (
   feedback: DiscoveryFeedbackEntry[],
   existing: DiscoveryCache,
   excludedKeys: Set<string>,
+  preferSaved: boolean,
 ) => {
-  let historyFailure: Error | undefined;
-  const history = getListenHistory(user.id);
-  const externalHistory = await Promise.all(
-    LISTEN_HISTORY_PROVIDERS.map(async (provider) => {
-      const account = history[provider];
-      if (!account) return [];
-      try {
-        const artists = await fetchListenHistoryArtists(provider, account);
-        return adjustScrobbleCounts(user.id, provider, account, artists).map((artist) => ({
-          ...artist,
-          source: provider,
-        }));
-      } catch (error) {
-        const message = `Failed to fetch ${provider} artists: ${safeLogDiagnostic(error)}`;
-        if (
-          existing.recommendations.length &&
-          existing.basedOn.some((seed) => seed.source === provider)
-        ) {
-          historyFailure = new Error(message);
-        }
-        logger.info("discovery", message, { userId: user.id });
-        return [];
-      }
-    }),
+  const { history, failures } = await readLinkedHistory(user.id, { preferSaved });
+  const externalHistory = history.map(({ provider, month }) =>
+    month.map((artist) => ({ ...artist, source: provider })),
   );
+  const lostHistory =
+    existing.recommendations.length > 0 &&
+    failures.find(({ provider }) => existing.basedOn.some(({ source }) => source === provider));
   const limit = getDiscoveryRecommendationSeedLimit();
   const localHistory = getTopPlayedArtists(user.id, {
     limit,
@@ -351,14 +305,14 @@ const collectUserSeeds = async (
 
   const seeds = selectDiscoverySeeds({
     likedArtists: feedbackArtists(feedback, "more_like_this"),
-    historyArtists: interleaveLists<ListenHistoryArtist & { source: string }>(
+    historyArtists: interleaveLists<TasteListening>(
       ...externalHistory,
       localHistory,
       favoriteArtists,
       spotifyHistory,
     ),
     getLibraryArtists: () => {
-      if (historyFailure) throw historyFailure;
+      if (lostHistory) throw new Error(lostHistory.message);
       const library = sampleLibraryArtistsForDiscovery({ recentLimit: 20, randomLimit: 40 });
       return interleaveLists(library.recent, library.random);
     },
@@ -366,7 +320,13 @@ const collectUserSeeds = async (
     limit,
     excludedKeys,
   });
-  return { seeds, externalHistory: externalHistory.flat() };
+  return {
+    seeds,
+    externalHistory: externalHistory.flat(),
+    allTimeHistory: history.flatMap(({ provider, allTime }) =>
+      allTime.map((artist) => ({ ...artist, source: provider })),
+    ),
+  };
 };
 
 const recommendationProfile = (
@@ -413,28 +373,50 @@ const collectRecentSeeds = (
   return seeds;
 };
 
-const buildUserRecommendations = async ({
-  user,
-  existing,
-  startedAt,
-  listeningSince,
-}: {
+const profileGenres = async (
+  userId: number,
+  seeds: DiscoverySeed[],
+  sourceHealth: SourceHealth,
+) => {
+  const { tagMap, tagWeights } = await collectSeedTags(seeds, sourceHealth);
+  const blockedTags = getBlockedTagKeys(userId);
+  return {
+    tagMap,
+    ...buildTagProfile(new Map([...tagWeights].filter(([tag]) => !blockedTags.has(genreKey(tag))))),
+  };
+};
+
+type RefreshContext = {
   user: DiscoveryUser;
   existing: DiscoveryCache;
   startedAt: number;
   listeningSince?: number;
-}) => {
-  const userId = user.id;
-  const recentOnly = listeningSince != null;
-  const sourceHealth: SourceHealth = { success: 0, failure: 0 };
+};
+
+const readFeedback = (userId: number) => {
   const feedback = getDiscoveryFeedback(userId);
-  const progress = (phase: string, progressMessage: string, value: number) => {
-    if (recentOnly) return;
-    emitUserDiscoveryUpdate(userId, {
+  const likedArtists = feedbackArtists(feedback, "more_like_this");
+  const blockedArtists = feedbackArtists(feedback, "block_artist");
+  return {
+    feedback,
+    likedArtists,
+    blockedArtists,
+    excludedKeys: buildArtistMatchKeySet([
+      ...feedbackArtists(feedback, "less_like_this"),
+      ...blockedArtists,
+    ]),
+  };
+};
+
+const refreshProgress =
+  ({ user, listeningSince }: RefreshContext) =>
+  (phase: string, progressMessage: string, value: number) => {
+    if (listeningSince != null) return;
+    emitUserDiscoveryUpdate(user.id, {
       isUpdating: true,
       phase,
       progress: saveDiscoveryRefreshProgress(
-        getUserDiscoveryNamespace(userId),
+        getUserDiscoveryNamespace(user.id),
         phase,
         progressMessage,
         value,
@@ -442,22 +424,94 @@ const buildUserRecommendations = async ({
       progressMessage,
     });
   };
+
+const NO_RECOMMENDATIONS = { recommendations: [], recentPicks: [], basedOn: [], topGenres: [] };
+
+/** Artists close to the last ones someone played, each counting the same however often it was on. */
+const recommendFromRecentPlays = (
+  tasteMap: TasteMap,
+  userId: number,
+  excludedKeys: ReadonlySet<string>,
+  options: { excludedKeys: ReadonlySet<string>; topGenres: readonly string[] },
+) => {
+  const artists = getRecentlyPlayedArtists(userId, RECENT_ARTISTS)
+    .filter((artist) => !matchesArtistKeys(artist, excludedKeys))
+    .map((artist) => ({ ...artist, source: "local", weight: 1 }));
+  if (artists.length < MIN_RECENT_ARTISTS) return [];
+  return recommendFromTasteMap(tasteMap, artists, { ...options, limit: RECENT_PICKS }) ?? [];
+};
+
+/** Null when the taste map can't place enough of what the user plays. */
+const recommendFromMap = async (tasteMap: TasteMap, context: RefreshContext) => {
+  const { user, existing, startedAt } = context;
+  const progress = refreshProgress(context);
   progress("collecting_seeds", "Collecting your seed artists", 10);
-  const likedArtists = feedbackArtists(feedback, "more_like_this");
-  const blockedArtists = feedbackArtists(feedback, "block_artist");
-  const excludedKeys = buildArtistMatchKeySet([
-    ...feedbackArtists(feedback, "less_like_this"),
+  const { feedback, likedArtists, blockedArtists, excludedKeys } = readFeedback(user.id);
+  const preferSaved = context.listeningSince != null;
+  const history = await collectUserSeeds(user, feedback, existing, excludedKeys, preferSaved);
+  const taste = collectTasteArtists(user.id, {
+    ...history,
+    likedArtists,
+    excludedKeys,
+    recentShare: tasteMap.recentShare,
+  });
+
+  progress("building_genres", "Building your genre and tag profile", 30);
+  const sourceHealth: SourceHealth = { success: 0, failure: 0 };
+  const { topGenres } = await profileGenres(user.id, history.seeds, sourceHealth);
+
+  progress("generating_recommendations", "Finding artists close to your taste", 50);
+  const existingArtistKeys = getUserKnownArtistKeys(user.id, [
+    ...taste.known,
+    ...likedArtists,
     ...blockedArtists,
   ]);
+  const limit = getDiscoveryRecommendationPoolLimit();
+  const picks = recommendFromTasteMap(tasteMap, taste.artists, {
+    excludedKeys: existingArtistKeys,
+    topGenres,
+    limit,
+  });
+  if (!picks) return null;
+  const recentPicks = recommendFromRecentPlays(tasteMap, user.id, excludedKeys, {
+    excludedKeys: existingArtistKeys,
+    topGenres,
+  });
+  const firstDiscoveredAt = new Map(
+    existing.recommendations.map((pick) => [pick.id, pick.firstDiscoveredAt]),
+  );
+  return {
+    recommendations: mergeRetainedRecommendationPool({
+      freshRecommendations: picks.map((pick) => ({
+        ...pick,
+        firstDiscoveredAt: firstDiscoveredAt.get(pick.id),
+      })),
+      existingArtistKeys,
+      limit,
+      runStartedAt: new Date(startedAt).toISOString(),
+      feedback,
+    }),
+    recentPicks,
+    ...recommendationProfile(history.seeds, topGenres, null),
+  };
+};
+
+const recommendFromSimilarArtists = async (context: RefreshContext) => {
+  const { user, existing, startedAt, listeningSince } = context;
+  const userId = user.id;
+  const recentOnly = listeningSince != null;
+  const sourceHealth: SourceHealth = { success: 0, failure: 0 };
+  const progress = refreshProgress(context);
+  progress("collecting_seeds", "Collecting your seed artists", 10);
+  const { feedback, likedArtists, blockedArtists, excludedKeys } = readFeedback(userId);
   const { seeds, externalHistory } = recentOnly
     ? {
         seeds: collectRecentSeeds(userId, listeningSince, excludedKeys, existing),
-        externalHistory: [] as ListenHistoryArtist[],
+        externalHistory: [] as TasteListening[],
       }
-    : await collectUserSeeds(user, feedback, existing, excludedKeys);
+    : await collectUserSeeds(user, feedback, existing, excludedKeys, false);
   const retain = canRetainRecommendations(existing.basedOn, seeds);
-  const empty = { recommendations: [], basedOn: [], topGenres: [] };
-  if (!seeds.length) return empty;
+  if (!seeds.length) return NO_RECOMMENDATIONS;
   const existingArtistKeys = getUserKnownArtistKeys(userId, [
     ...seeds,
     ...(retain ? existing.basedOn : []),
@@ -467,11 +521,7 @@ const buildUserRecommendations = async ({
   ]);
 
   progress("building_genres", "Building your genre and tag profile", 30);
-  const { tagMap, tagWeights } = await collectSeedTags(seeds, sourceHealth);
-  const blockedTags = getBlockedTagKeys(userId);
-  const { profileTagWeights, topGenres } = buildTagProfile(
-    new Map([...tagWeights].filter(([tag]) => !blockedTags.has(genreKey(tag)))),
-  );
+  const { tagMap, profileTagWeights, topGenres } = await profileGenres(userId, seeds, sourceHealth);
 
   progress("generating_recommendations", "Finding similar artists", 50);
   const rawRecommendations = await buildRecommendationsFromSeeds({
@@ -494,7 +544,7 @@ const buildUserRecommendations = async ({
   const freshRecommendations = rerankCachedRecommendations({
     recommendations: rankMatchedRecommendations(rawRecommendations, existingArtistKeys),
   });
-  if (recentOnly && !freshRecommendations.length) return empty;
+  if (recentOnly && !freshRecommendations.length) return NO_RECOMMENDATIONS;
   const recommendations = mergeRetainedRecommendationPool({
     freshRecommendations,
     existingRecommendations: retain ? existing.recommendations : [],
@@ -505,7 +555,17 @@ const buildUserRecommendations = async ({
   });
   return {
     recommendations,
+    recentPicks: [],
     ...recommendationProfile(seeds, topGenres, recentOnly && retain ? existing : null),
+  };
+};
+
+const buildUserRecommendations = async (context: RefreshContext) => {
+  const tasteMap = await getTasteMap();
+  const mapped = tasteMap && (await recommendFromMap(tasteMap, context));
+  return {
+    result: mapped ?? (await recommendFromSimilarArtists(context)),
+    fromTasteMap: mapped != null,
   };
 };
 
@@ -539,7 +599,7 @@ const refreshFromListening = async (
 
   const startedAt = Date.now();
   const existing = dbOps.getDiscoveryCache(namespace);
-  const result = await buildUserRecommendations({
+  const { result, fromTasteMap } = await buildUserRecommendations({
     user,
     existing,
     startedAt,
@@ -552,8 +612,8 @@ const refreshFromListening = async (
   dbOps.updateDiscoveryCache(
     {
       ...result,
-      discoveryRunId: createDiscoveryRunId(),
-      metadata: { listeningThrough: startedAt },
+      discoveryRunId: randomUUID(),
+      metadata: { listeningThrough: startedAt, fromTasteMap },
     },
     namespace,
   );
@@ -575,16 +635,19 @@ const refreshPersonalProfile = async (
   }
   const startedAt = Date.now();
   markDiscoveryRefreshStarted(namespace, startedAt);
+  // Set before the work, so a refresh that fails isn't started again on every check.
+  const { fromTasteMap: previously = false } = existing.metadata;
+  dbOps.updateDiscoveryCache({ metadata: { fromTasteMap: previously } }, namespace);
   logger.info("discovery", `[Discovery] Building personal recommendations for user ${userId}...`);
   try {
-    const result = await buildUserRecommendations({ user, existing, startedAt });
+    const { result, fromTasteMap } = await buildUserRecommendations({ user, existing, startedAt });
     const { recommendations, basedOn } = result;
     dbOps.updateDiscoveryCache(
       {
         ...result,
         recommendationQuality: DISCOVERY_QUALITY_ENRICHED,
-        discoveryRunId: createDiscoveryRunId(),
-        metadata: { listeningThrough: startedAt, lastRunStartedAt: startedAt },
+        discoveryRunId: randomUUID(),
+        metadata: { listeningThrough: startedAt, lastRunStartedAt: startedAt, fromTasteMap },
       },
       namespace,
     );

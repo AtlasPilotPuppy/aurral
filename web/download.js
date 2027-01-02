@@ -1,10 +1,12 @@
 const releases = "https://github.com/lklynet/aurral/releases";
 const api = "https://api.github.com/repos/lklynet/aurral/releases";
 const primary = document.getElementById("primary");
+const send = document.getElementById("send");
 const build = document.getElementById("build");
 const releaseLink = document.getElementById("release");
 const compose = document.querySelector("[data-compose]");
-const copy = document.getElementById("copy");
+const install = document.querySelector("[data-install]");
+const copies = document.querySelectorAll(".copy");
 const systems = document.querySelectorAll(".systems button");
 const channels = document.querySelectorAll("[data-channel]");
 const options = document.querySelector(".options");
@@ -25,14 +27,16 @@ function detectSystem() {
 
 const device = detectSystem();
 if (device) {
-  const icon = document.querySelector(`.systems [aria-controls="${device}"] svg`);
   if (device === "mobile") {
-    primary.textContent = "Get Aurral Pocket";
-    primary.href = "#mobile";
-    build.textContent = "iOS and Android · Beta";
+    primary.hidden = true;
+    send.hidden = false;
+    document.getElementById("try").hidden = false;
+    document.getElementById("have").hidden = false;
+    build.textContent = "Free for macOS, Windows and Linux";
     document.querySelector(".getpage p").textContent =
-      "Listen on your phone with the Aurral Pocket beta. You’ll need a running Aurral server.";
+      "Aurral installs on your computer. Send yourself the link and set it up there.";
   } else {
+    const icon = document.querySelector(`.systems [aria-controls="${device}"] svg`);
     const armLinux =
       device === "linux" && /arm64|aarch64/i.test(navigator.platform + " " + navigator.userAgent);
     const installer = document
@@ -42,9 +46,27 @@ if (device) {
     primary.dataset.asset = installer.dataset.asset;
     primary.dataset.cpu = installer.dataset.cpu;
     primary.dataset.format = installer.querySelector("strong").textContent.trim();
+    primary.prepend(icon.cloneNode(true));
   }
-  primary.prepend(icon.cloneNode(true));
 }
+
+send.addEventListener("click", async () => {
+  const url = "https://aurral.org/download";
+  const label = send.querySelector("span");
+  try {
+    await navigator.share({ title: "Get Aurral", url });
+    return;
+  } catch (error) {
+    if (error.name === "AbortError") return;
+  }
+  // Browsers without a share menu land here too.
+  try {
+    await navigator.clipboard.writeText(url);
+    label.textContent = "Link copied";
+  } catch {
+    label.textContent = "Open aurral.org/download";
+  }
+});
 
 function selectSystem(id) {
   for (const button of systems) {
@@ -108,6 +130,25 @@ function showRelease(release) {
     const asset = release?.assets?.find((file) => file.name.endsWith("-" + link.dataset.asset));
     link.href = asset?.browser_download_url || releaseLink.href;
   }
+  showInstall(release);
+}
+
+function showInstall(release) {
+  const nightly = channel === "nightly";
+  const version = release?.tag_name.slice(1) ?? "<nightly version>";
+  install.textContent = install.textContent.replace(
+    /\| .*/,
+    nightly ? `| AURRAL_VERSION=${version} sh` : "| sh",
+  );
+  // npm only has stable versions.
+  document.getElementById("npx").hidden = nightly;
+}
+
+// Releases before 3.6.0 have no server.
+function showServerTab(release) {
+  const tab = document.querySelector('[aria-controls="server"]');
+  tab.hidden = release && !release.assets.some((file) => file.name.startsWith("aurral-server-"));
+  if (tab.hidden && tab.getAttribute("aria-pressed") === "true") selectSystem(device || "macos");
 }
 
 function selectChannel(value) {
@@ -119,7 +160,7 @@ function selectChannel(value) {
     /aurral:(latest|nightly)/,
     "aurral:" + (nightly ? "nightly" : "latest"),
   );
-  copy.textContent = "Copy";
+  for (const copy of copies) copy.textContent = "Copy";
   if (primary.dataset.asset) {
     build.textContent = [
       primary.dataset.cpu,
@@ -134,7 +175,10 @@ function selectChannel(value) {
       loadRelease(value).catch(() => null),
     );
   cache.get(value).then((release) => {
-    if (channel === value) showRelease(release);
+    if (channel === value) {
+      showRelease(release);
+      showServerTab(release);
+    }
     if (!release) cache.delete(value);
   });
 }
@@ -150,17 +194,20 @@ selectChannel(
   new URLSearchParams(location.search).get("channel") === "nightly" ? "nightly" : "stable",
 );
 
-let reset;
-copy.hidden = !navigator.clipboard;
-copy.addEventListener("click", async () => {
-  clearTimeout(reset);
-  try {
-    await navigator.clipboard.writeText(compose.textContent);
-    copy.textContent = "Copied";
-  } catch {
-    copy.textContent = "Select and copy manually";
-  }
-  reset = setTimeout(() => {
-    copy.textContent = "Copy";
-  }, 2000);
-});
+for (const copy of copies) {
+  let reset;
+  copy.hidden = !navigator.clipboard;
+  copy.addEventListener("click", async () => {
+    clearTimeout(reset);
+    try {
+      const code = copy.closest("section").querySelector("code");
+      await navigator.clipboard.writeText(code.textContent);
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Select and copy manually";
+    }
+    reset = setTimeout(() => {
+      copy.textContent = "Copy";
+    }, 2000);
+  });
+}

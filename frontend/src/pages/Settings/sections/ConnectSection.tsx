@@ -11,7 +11,7 @@ import { useAurralAccount } from "../../../contexts/AurralAccountContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { SettingsLink } from "../../../navigation/settingsRoute";
 import { queryKeys } from "../../../queryClient.ts";
-import { connectStatusQueryOptions } from "../../../queryOptions.ts";
+import { connectAccountQueryOptions, connectStatusQueryOptions } from "../../../queryOptions.ts";
 import { connectClient } from "../../../utils/api/clients/connect.ts";
 import { readApiError } from "../../../utils/api/errors.ts";
 import { onThisComputer } from "../../../utils/desktop.ts";
@@ -20,6 +20,7 @@ import { AddressRow } from "../components/AddressRow";
 import { useMyIdentities } from "../components/ConnectedAccountsSection";
 import { HubLinkStartRow } from "../components/HubLinkGroup";
 import { SettingsCommitInput, SettingsInput } from "../components/SettingsField";
+import { OwnShareOriginGroup } from "./OwnShareOriginGroup";
 import {
   SettingsActions,
   SettingsGroup,
@@ -94,8 +95,9 @@ function LinkedBillingHelp({ handle, hubOrigin }: { handle: string | null; hubOr
 function SetupIntro() {
   return (
     <>
-      Give this server its own address, like https://home.aurral.dev, so everyone on it can listen
-      away from home with no router setup. You don&apos;t need it at home.{" "}
+      Play your music on your phone, anywhere, with no router setup. Everyone on this server can use
+      its address, like https://home.aurral.dev. Nightly backups are included. You don&apos;t need
+      it at home.{" "}
       <a href={CONNECT_DOCS} target="_blank" rel="noopener noreferrer" className="settings-link">
         How it works
       </a>
@@ -105,8 +107,7 @@ function SetupIntro() {
 
 function useConnectAccount(userId: number | undefined, polling = false) {
   return useQuery({
-    queryKey: queryKeys.connectAccount(userId),
-    queryFn: ({ signal }) => parseResponse(connectClient.account.$get({}, { init: { signal } })),
+    ...connectAccountQueryOptions(userId),
     enabled: userId != null,
     refetchOnWindowFocus: "always",
     refetchInterval: polling ? 3000 : false,
@@ -1136,6 +1137,7 @@ export function ConnectSection() {
 
   const setStatus = (next: ConnectStatus) => {
     queryClient.setQueryData(queryKeys.connectStatus, next);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.connectBackup });
     void queryClient.invalidateQueries({ queryKey: queryKeys.connectAccount(user?.id) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.mySessions(user?.id) });
   };
@@ -1148,6 +1150,7 @@ export function ConnectSection() {
         userId={user?.id}
         onSetStatus={setStatus}
       />
+      <OwnShareOriginGroup />
     </SettingsPage>
   );
 }

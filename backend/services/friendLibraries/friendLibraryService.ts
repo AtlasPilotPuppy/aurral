@@ -27,12 +27,13 @@ import {
   upsertLibraryMediaFile,
   upsertLibraryTrack,
   withLibraryScan,
+  withTrackSearchBatch,
 } from "../libraryMediaStore.ts";
 import { rebuildLibraryGenreStats } from "../libraryQueryService.ts";
 import { rebuildLibrarySearchIndex } from "../librarySearchIndex.ts";
 import { logger } from "../logger.ts";
 import { syncShareListener } from "../shareLinks/shareListener.ts";
-import { hasCloudflared } from "../shareLinks/tunnel.ts";
+import { canOpenShareTunnel } from "../shareLinks/tunnel.ts";
 import { websocketService } from "../websocketService.ts";
 import {
   buildFriendMediaPath,
@@ -256,18 +257,18 @@ const mapConnectedFriend = (row: ReturnType<typeof listConnectedFriendLibraries>
 function buildUnlinkedFriendOverview({
   hubAvailable,
   connectUrl,
-  cloudflaredInstalled,
+  canHostTunnel,
   connected,
 }: {
   hubAvailable: boolean;
   connectUrl: string | null;
-  cloudflaredInstalled: boolean;
+  canHostTunnel: boolean;
   connected: ReturnType<typeof listConnectedFriendLibraries>;
 }) {
   return {
     linked: false,
     hubAvailable,
-    canHostTunnel: Boolean(connectUrl) || cloudflaredInstalled,
+    canHostTunnel,
     usingConnect: Boolean(connectUrl),
     connectShareLimit: 5,
     connected: connected.map(mapConnectedFriend),
@@ -292,14 +293,14 @@ export async function getFriendLibrariesOverview(_userId?: number) {
   const available = hubLinksEnabled();
   const link = resolveFriendHubLink();
   const connectedLocal = listConnectedFriendLibraries();
-  const cloudflaredInstalled = await hasCloudflared();
+  const canHostTunnel = await canOpenShareTunnel();
   const connectUrl = activeConnectOrigin();
 
   if (!available || !link) {
     return buildUnlinkedFriendOverview({
       hubAvailable: available,
       connectUrl,
-      cloudflaredInstalled,
+      canHostTunnel,
       connected: connectedLocal,
     });
   }
@@ -313,7 +314,7 @@ export async function getFriendLibrariesOverview(_userId?: number) {
     return buildUnlinkedFriendOverview({
       hubAvailable: hubLinksEnabled(),
       connectUrl,
-      cloudflaredInstalled,
+      canHostTunnel,
       connected: listConnectedFriendLibraries(),
     });
   }
@@ -336,7 +337,7 @@ export async function getFriendLibrariesOverview(_userId?: number) {
   return {
     linked: true,
     hubAvailable: true,
-    canHostTunnel: Boolean(connectUrl) || cloudflaredInstalled,
+    canHostTunnel,
     usingConnect: hubData.connectActive || Boolean(connectUrl),
     connectShareLimit: hubData.connectShareLimit,
     connected: freshConnected.map(mapConnectedFriend),
@@ -681,7 +682,7 @@ function upsertPeerTrack({
     discNumber,
     trackNumber,
     monitored: false,
-    keepPosition: localAlbumEntry.protected,
+    position: localAlbumEntry.protected ? "keep" : "append",
   });
   const mediaPath = buildFriendMediaPath(grantId, track.albumId, track.id);
   seenPaths.add(mediaPath);
@@ -814,15 +815,17 @@ async function scanPeerManifest({
   const scanState = { appliedManifest: false };
   await withLibraryScan("friend", `friend://${grantId}`, async (scanId) => {
     scanState.appliedManifest = db.transaction(() =>
-      importPeerManifestInTransaction({
-        grantId,
-        initiatingLink,
-        startedSyncedAt,
-        startedRevision,
-        manifest,
-        scanId,
-        seenPaths,
-      }),
+      withTrackSearchBatch(() =>
+        importPeerManifestInTransaction({
+          grantId,
+          initiatingLink,
+          startedSyncedAt,
+          startedRevision,
+          manifest,
+          scanId,
+          seenPaths,
+        }),
+      ),
     )();
     return {
       filesSeen: manifest.tracks.length,

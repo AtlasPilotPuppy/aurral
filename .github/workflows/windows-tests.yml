@@ -17,6 +17,7 @@ on:
       - backend/services/libraryFileScanner.ts
       - backend/services/downloadPaths.ts
       - backend/services/ytdlp*.ts
+      - backend/assets/yt-dlp/**
       - backend/services/managedSlskd.ts
       - backend/services/sabnzbdClient.ts
       - .github/workflows/windows-tests.yml
@@ -44,7 +45,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version-file: .nvmrc
           cache: false

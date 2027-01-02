@@ -1,8 +1,10 @@
 import * as v from "valibot";
+import { isSameCoreAlbum } from "../trackMatching/nativeMatcher.ts";
 import {
   albumDownloadResult,
   albumResults,
   DownloadSourceError,
+  DownloadUnlistedError,
   fileResults,
   searchResults,
   statusResult,
@@ -19,7 +21,6 @@ import {
   type SourcePayload,
 } from "../download/sourcePipeline.ts";
 import { downloadTracker } from "../downloadJobs/downloadTracker.ts";
-import { isSameCoreAlbum } from "../downloadJobs/deemixSearch.ts";
 import { callPlugin, PluginError } from "./pluginHost.ts";
 import {
   activePluginWith,
@@ -114,8 +115,15 @@ function pluginSource(plugin: InstalledPlugin): DownloadSource {
         }),
       },
     }),
-    status: (input) =>
-      call("downloadSource.status", input, statusResult, STATUS_TIMEOUT_MS, { logFailures: false }),
+    // A plugin's error doesn't say whether its client just hasn't listed the download yet.
+    status: ({ id, directory }) =>
+      call("downloadSource.status", { id, directory }, statusResult, STATUS_TIMEOUT_MS, {
+        logFailures: false,
+      }).catch((error: unknown) => {
+        throw error instanceof DownloadSourceError
+          ? new DownloadUnlistedError(error.message)
+          : error;
+      }),
     discard: async (id) => {
       await call("downloadSource.discard", { id }, v.unknown(), STATUS_TIMEOUT_MS);
     },

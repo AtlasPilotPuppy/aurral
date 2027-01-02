@@ -1,13 +1,16 @@
+import { existsSync } from "fs";
 import fs from "fs/promises";
 import path from "path";
+import { readIsrc } from "./trackMatching/nativeMatcher.ts";
 import type { ICommonTagsResult, IFormat, IOptions } from "music-metadata";
 import { parseFile } from "./musicMetadata.ts";
 import { db } from "../config/db-sqlite.ts";
+import { isSameArtist } from "../../lib/artistMatch.ts";
 import { FLOW_DOWNLOAD_DIRS } from "./downloadPaths.ts";
 import { flowPlaylistConfig } from "./playlists/flowPlaylistConfig.ts";
 import { readRawLibraryMetadata } from "./libraryMetadata.ts";
 import { asAppError } from "../../lib/errors.ts";
-import type { LibraryAlbumsRow, LibraryTracksRow } from "../db/rows.ts";
+import type { LibraryAlbumsRow, LibraryArtistsRow, LibraryTracksRow } from "../db/rows.ts";
 import { isUnknownTitle } from "./trackMatching/titleText.ts";
 import {
   buildFallbackIdentityKey,
@@ -38,6 +41,7 @@ import {
   upsertLibraryMediaFile,
   upsertLibraryTrack,
   withLibraryScan,
+  withTrackSearchBatch,
   type LibraryMediaFileState,
 } from "./libraryMediaStore.ts";
 import { mapWithConcurrency } from "./discovery/helpers.ts";
@@ -130,9 +134,13 @@ const EXCLUDED_DIRECTORIES = new Set([
   "_staging",
 ]);
 
+// Deleting over SMB or in a NAS file manager moves files here: Synology, QNAP, and Windows.
+const RECYCLE_BINS = new Set(["#recycle", "@recycle", "$recycle.bin"]);
+export const isRecycleBin = (name: string) => RECYCLE_BINS.has(name.toLowerCase());
+
 export function isLibraryScanExcludedDirectory(name: unknown) {
   const value = String(name || "");
-  return EXCLUDED_DIRECTORIES.has(value) || value.startsWith(".");
+  return EXCLUDED_DIRECTORIES.has(value) || value.startsWith(".") || isRecycleBin(value);
 }
 
 const text = (value: unknown) => String(value || "").trim();
@@ -165,6 +173,18 @@ const normalizeMetadata = (
 const readEmbeddedAurralIdentity = (metadata: ScannedMetadata): AurralIdentity =>
   readAurralIdentity(metadata) || {};
 
+// A file's album artist tag that names someone other than the song's singer.
+function namesAnotherArtist(
+  albumArtist: string,
+  trusted: { artistName?: string | null; artistAliases?: readonly string[] | null },
+) {
+  if (!albumArtist || !text(trusted.artistName)) return false;
+  return !isSameArtist(
+    { name: albumArtist },
+    { name: text(trusted.artistName), artistAliases: trusted.artistAliases ?? null },
+  );
+}
+
 function buildEnrichmentFallbackFields(
   common: Partial<ICommonTagsResult> & Record<string, unknown>,
   trusted: ReturnType<typeof withJobRelease>,
@@ -185,8 +205,12 @@ function buildEnrichmentFallbackFields(
     trackNumber: trusted.trackNumber,
     discNumber: trusted.discNumber,
     mbArtistId: isVariousArtistsCredit(null, trusted.artistMbid) ? null : trusted.artistMbid,
+    // deemix's album tags name the album's artist ("Disney" on Zootopia 2), not the song's
+    // singer, so the singer's ID would put Shakira's photo on an artist named Disney.
     mbAlbumArtistId:
-      isVariousArtistsCredit(existingAlbumArtist) || combinedUnmatchedAlbumArtist
+      isVariousArtistsCredit(existingAlbumArtist) ||
+      combinedUnmatchedAlbumArtist ||
+      namesAnotherArtist(existingAlbumArtist, trusted)
         ? null
         : trusted.artistMbid,
     mbReleaseId: otherGroup ? null : trusted.releaseMbid,
@@ -265,7 +289,11 @@ function resolveTaggedAlbumArtist(
   return isUrl || isBareYear ? "" : rawAlbumArtist;
 }
 
-function resolveArtistMbidsFromTags(common: Partial<ICommonTagsResult>, taggedAlbumArtist: string) {
+function resolveArtistMbidsFromTags(
+  common: Partial<ICommonTagsResult>,
+  taggedAlbumArtist: string,
+  trackArtist: string,
+) {
   if (common.mbAlbumArtistId) {
     return [
       ...new Set(
@@ -281,8 +309,13 @@ function resolveArtistMbidsFromTags(common: Partial<ICommonTagsResult>, taggedAl
     const album = text(common.album);
     if (!taggedAlbumArtist && album && !UNKNOWN_ALBUM_TAG.test(album))
       return [VARIOUS_ARTISTS_MBID];
-    if (taggedAlbumArtist && taggedAlbumArtist !== resolveUsableTrackArtist(common)) return [];
   }
+  if (
+    taggedAlbumArtist &&
+    (trackArtist || common.compilation) &&
+    taggedAlbumArtist.toLowerCase() !== trackArtist.toLowerCase()
+  )
+    return [];
   const single = normalizeMbid(common.mbArtistId);
   return single ? [single] : [];
 }
@@ -327,7 +360,7 @@ function resolveRecordArtistInfo(
     usableTrackArtist || fallbackArtist,
     releaseYear,
   );
-  const artistMbids = resolveArtistMbidsFromTags(common, taggedAlbumArtist);
+  const artistMbids = resolveArtistMbidsFromTags(common, taggedAlbumArtist, usableTrackArtist);
   const artistMbid = artistMbids[0] ?? null;
   const multiAlbumArtistNames = resolveMultiAlbumArtistNames(
     common,
@@ -425,6 +458,7 @@ function buildMetadataRecord(metadata: ScannedMetadata, filePath: string, rootPa
     albumFromFolder: !taggedAlbum && fallback.albumName !== "Unknown Album",
     trackMbid,
     releaseTrackMbid: normalizeMbid(common.mbReleaseTrackId),
+    isrc: readIsrc(common.isrcs),
     trackArtistName: trackArtistCreditFromTags(common.artist, common.artists),
     trackArtistMbids: artistMbidsFromTag(common.mbArtistId),
     title,
@@ -779,18 +813,9 @@ async function forgetMissingFiles(source: string, rootPath: string, paths: strin
     : removeMissingLibraryMediaFiles(source, paths);
 }
 
-function claimUnownedAlbum(
-  album: Pick<LibraryAlbumsRow, "id" | "identity_key" | "artist_id" | "title">,
-) {
+function claimUnownedAlbum(album: Pick<LibraryAlbumsRow, "id">) {
   if (getLibraryManagementEntry("album", album.id)) return;
   setLibraryManagement({ entityKind: "album", entityId: album.id });
-  upsertLibraryAlbum({
-    identityKey: album.identity_key,
-    artistId: album.artist_id,
-    title: album.title,
-    metadata: { monitored: false },
-    syncSearch: false,
-  });
 }
 
 const legacyArtistIdStmt = db.prepare<[number], Pick<LibraryAlbumsRow, "artist_id">>(
@@ -914,12 +939,59 @@ function canSkipUnchangedMediaFile(
   );
 }
 
+const misnamedPerformerStmt = db.prepare<
+  [number, string, string],
+  Pick<LibraryArtistsRow, "identity_key">
+>(
+  `SELECT artist.identity_key
+   FROM library_media_files AS media
+   JOIN library_albums AS album ON album.id = media.album_id
+   JOIN library_artists AS artist ON artist.id = album.artist_id
+   JOIN library_tracks AS track ON track.id = media.track_id
+   WHERE media.id = ? AND artist.mbid = ? AND artist.name = ?
+     AND track.artist_mbid = artist.mbid
+     AND (NOT json_valid(artist.metadata_json) OR json_extract(artist.metadata_json, '$.mbidSource') IS NOT 'manual')`,
+);
+
+// Older scans paired the album artist's name with the performer's ID. Repair
+// that exact pairing before name lookup can attach the album to it again.
+function repairMisnamedPerformer(
+  record: ReturnType<typeof buildMetadataRecord>,
+  existing: ReturnType<typeof getLibraryMediaFile>,
+  syncSearch: boolean,
+) {
+  const [mbid] = record.trackArtistMbids;
+  const name = record.trackArtistName;
+  if (
+    !existing?.album_id ||
+    record.artistMbid ||
+    !mbid ||
+    record.trackArtistMbids.length !== 1 ||
+    !name ||
+    name !== existing.artist_tag ||
+    UNKNOWN_ARTIST_TAG.test(name) ||
+    COMBINED_ARTIST_CREDIT_PATTERN.test(name)
+  )
+    return;
+  const performer = misnamedPerformerStmt.get(existing.id, mbid, record.albumArtist);
+  if (performer) {
+    upsertLibraryArtist({
+      identityKey: performer.identity_key,
+      mbid,
+      name,
+      overwriteName: true,
+      syncSearch,
+    });
+  }
+}
+
 function upsertIndexedArtistAndAlbum(
   record: ReturnType<typeof buildMetadataRecord>,
   existing: ReturnType<typeof getLibraryMediaFile>,
   effectiveSyncSearch: boolean,
   legacyAlbumIds: Set<number>,
 ) {
+  repairMisnamedPerformer(record, existing, effectiveSyncSearch);
   const useLeadArtist = record.leadArtistNameResolved || hasLibraryArtistByKey(record.artistKey);
   const artist = upsertLibraryArtist({
     identityKey: useLeadArtist
@@ -1015,6 +1087,24 @@ function upsertIndexedTrackRow(params: {
   });
 }
 
+// Filing an album lists its other songs, unwatched, before their files arrive. A
+// song Aurral then downloads lands on that listed row and keeps its old flag. A
+// song that already had a file keeps the choice the person made for it.
+const downloadedTrackFileStmt = db.prepare<[number], { 1: number }>(
+  "SELECT 1 FROM library_media_files WHERE track_id = ? AND source = 'aurral' LIMIT 1",
+);
+const watchTrackStmt = db.prepare<[number]>(
+  "UPDATE library_tracks SET monitored = 1 WHERE id = ? AND monitored = 0",
+);
+const watchAlbumTrackStmt = db.prepare<[number, number]>(
+  "UPDATE library_album_tracks SET monitored = 1 WHERE album_id = ? AND track_id = ? AND monitored = 0",
+);
+
+function watchDownloadedSong(albumId: number, trackId: number) {
+  watchTrackStmt.run(trackId);
+  watchAlbumTrackStmt.run(albumId, trackId);
+}
+
 function persistIndexedAlbumAndTrack(params: {
   source: string;
   filePath: string;
@@ -1053,9 +1143,17 @@ function persistIndexedAlbumAndTrack(params: {
     discNumber: params.record.discNumber,
     trackNumber: params.record.trackNumber,
     monitored,
-    keepPosition: true,
+    position:
+      !album.mbid &&
+      !album.release_group_mbid &&
+      !album.metadata_json?.includes('"requestedRelease"')
+        ? { fromFile: params.filePath }
+        : "keep",
     syncSearch: params.effectiveSyncSearch,
   });
+  if (params.source === "aurral" && monitored && !downloadedTrackFileStmt.get(track.id)) {
+    watchDownloadedSong(album.id, track.id);
+  }
   const media = upsertLibraryMediaFile({
     trackId: track.id,
     albumId: album.id,
@@ -1419,21 +1517,24 @@ export async function scanMusicRoot(options: Partial<ScanOptions> = {}) {
               }
             },
           );
-          db.transaction(() => {
-            if (!effectiveSyncSearch) markLibrarySearchIndexDirty();
-            for (const item of parsedChunk) {
-              if (item.error !== null || !item.record) {
-                recordFileFailure(item.filePath, item.error);
-                continue;
+          db.transaction(() =>
+            withTrackSearchBatch(() => {
+              if (!effectiveSyncSearch) markLibrarySearchIndexDirty();
+              for (const item of parsedChunk) {
+                if (item.error !== null || !item.record) {
+                  recordFileFailure(item.filePath, item.error);
+                  continue;
+                }
+                if (!existsSync(item.filePath)) continue;
+                try {
+                  indexSingleFile(item.filePath, item.stat, item.record, item.downloadedByAurral);
+                } catch (error) {
+                  resetLibraryScanArtistCache();
+                  recordFileFailure(item.filePath, error);
+                }
               }
-              try {
-                indexSingleFile(item.filePath, item.stat, item.record, item.downloadedByAurral);
-              } catch (error) {
-                resetLibraryScanArtistCache();
-                recordFileFailure(item.filePath, error);
-              }
-            }
-          })();
+            }),
+          ).immediate();
           options.progress?.done(chunk.length);
           if (
             unchangedReads.length >= READ_MARK_BATCH_SIZE ||
@@ -1660,4 +1761,4 @@ export async function scanMusicRoots({
   return scanAllFullMusicRoots(roots, options.source || "aurral", multiRootOptions);
 }
 
-export { applyMetadataEnrichment, buildMetadataRecord, readPathFallback, AUDIO_EXTENSIONS };
+export { applyMetadataEnrichment, buildMetadataRecord, AUDIO_EXTENSIONS };

@@ -54,8 +54,9 @@ const getSingleUserStmt = db.prepare<[], UsersListRow>(
   "SELECT id, username, role, permissions, status, is_protected, role_source, has_local_password FROM users LIMIT 2",
 );
 const countUsersStmt = db.prepare<[], { count: number }>("SELECT COUNT(*) AS count FROM users");
+// Setup already shows the first account the artist picker.
 const insertUserStmt = db.prepare(
-  "INSERT INTO users (username, password_hash, subsonic_password, role, permissions, has_local_password, is_protected, supporter_prompt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "INSERT INTO users (username, password_hash, subsonic_password, role, permissions, has_local_password, is_protected, supporter_prompt_at, welcome_pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM users))",
 );
 const updateUserStmt = db.prepare(
   "UPDATE users SET username = ?, password_hash = ?, subsonic_password = ?, role = ?, permissions = ?, status = ?, role_source = ?, has_local_password = ? WHERE id = ?",
@@ -80,6 +81,12 @@ const supporterPromptStmt = db.prepare<[number], Pick<UsersRow, "supporter_promp
 );
 const setSupporterPromptStmt = db.prepare<[number | null, number]>(
   "UPDATE users SET supporter_prompt_at = ? WHERE id = ? AND supporter_prompt_at IS NOT NULL",
+);
+const welcomePendingStmt = db
+  .prepare<[number], number>("SELECT welcome_pending FROM users WHERE id = ?")
+  .pluck();
+const finishWelcomeStmt = db.prepare<[number]>(
+  "UPDATE users SET welcome_pending = 0 WHERE id = ? AND welcome_pending = 1",
 );
 const deleteUserStmt = db.prepare("DELETE FROM users WHERE id = ?");
 
@@ -132,6 +139,12 @@ export const userOps = {
   },
   dismissSupporterPrompt(userId: number, reminder: "later" | "never") {
     setSupporterPromptStmt.run(reminder === "later" ? Date.now() + 30 * 86_400_000 : null, userId);
+  },
+  isWelcomePending(userId: number) {
+    return welcomePendingStmt.get(userId) === 1;
+  },
+  finishWelcome(userId: number) {
+    finishWelcomeStmt.run(userId);
   },
   getDefaultPermissions() {
     return { ...DEFAULT_PERMISSIONS };

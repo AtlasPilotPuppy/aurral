@@ -1,7 +1,6 @@
 import { candidateFile, createTrackedJob, isStepFrom, trackedJob } from "./fixtures.ts";
 import { test, afterAll, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
-import { insertJob } from "../helpers/jobs.ts";
 import {
   setupIsolatedBackend,
   cleanupIsolatedState,
@@ -19,6 +18,7 @@ const [
   { processPipelinePayload },
   { processSystemTask },
   { downloadWorker },
+  { cancelDownloadJob },
 ] = await setupIsolatedBackend(
   "slskd-search-steps",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -28,6 +28,7 @@ const [
   () => import("../../backend/services/downloadPipeline.ts"),
   () => import("../../backend/services/systemTaskWorker.ts"),
   () => import("../../backend/services/downloadJobs/downloadWorker.ts"),
+  () => import("../../backend/services/downloadJobs/downloadCancellation.ts"),
 );
 
 afterAll(() => cleanupIsolatedState(state));
@@ -145,37 +146,6 @@ test("a Soulseek search start inside the gap since the last one is rescheduled i
   assert.ok(isStepFrom(started, "slskd"));
   assert.equal(created.mock.calls.length, 1);
   assert.equal(started.activeSearch!.id, "search-1");
-});
-
-test("a track waits its turn while slskd already has its limit of tracks searching", async (t) => {
-  const { created } = mockSearch(t, []);
-  db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
-  t.onTestFinished(() => {
-    db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
-  });
-  for (const jobId of ["one", "two", "three"]) {
-    insertJob(db, "download-pipeline", {
-      phase: "search",
-      source: "slskd",
-      jobId,
-      searchIds: [`search-${jobId}`],
-    });
-  }
-  const jobId = createTrackedJob(
-    downloadTracker,
-    { artistName: "Line Band", trackName: "Song", durationMs: 200000 },
-    "library",
-  );
-
-  const waiting = await processPipelinePayload({ phase: "search", source: "slskd", jobId });
-  assert.ok(isStepFrom(waiting, "slskd"));
-  assert.equal(created.mock.calls.length, 0);
-  assert.equal(waiting.delaySeconds, 20);
-
-  db.prepare("DELETE FROM jobs WHERE queue = 'download-pipeline'").run();
-  const started = await processPipelinePayload(waiting);
-  assert.ok(isStepFrom(started, "slskd"));
-  assert.equal(created.mock.calls.length, 1);
 });
 
 test("a Soulseek search that slskd keeps queued past five minutes waits for it to run", async (t) => {
@@ -335,6 +305,39 @@ test("tracks from one album reuse the album search", async (t) => {
   assert.equal(created.mock.calls.length, 1);
   assert.ok(secondResult.next.candidates != null);
   assert.match(candidateFile(secondResult.next.candidates[0]), /Second\.flac$/);
+});
+
+test("a search cancelled while slskd answers leaves nothing for the next track to reuse", async (t) => {
+  const responses = folderResponses("Dropped Band", "Dropped Album", ["Song"]);
+  const { created } = mockSearch(t, []);
+  const track = { artistName: "Dropped Band", trackName: "Song", durationMs: 200000 };
+  const [dropped, wanted] = ["library", "library"].map((playlist) =>
+    createTrackedJob(downloadTracker, track, playlist),
+  );
+  assert.ok(dropped && wanted);
+  const polled = vi.spyOn(client, "getSearch").mockImplementationOnce(async () => {
+    cancelDownloadJob(dropped);
+    return { state: "Completed, Succeeded", fileCount: 3, responses };
+  });
+  const started = await processPipelinePayload({
+    phase: "search",
+    source: "slskd",
+    jobId: dropped,
+  });
+  assert.ok(started);
+  assert.equal(await processPipelinePayload(started), null);
+
+  polled.mockImplementation(async () => ({
+    state: "Completed, Succeeded",
+    fileCount: 3,
+    responses,
+  }));
+  const { next } = await runToDownload({ phase: "search", source: "slskd", jobId: wanted });
+  assert.equal(next?.phase, "download");
+  assert.deepEqual(
+    created.mock.calls.map(([query]) => query),
+    [created.mock.calls[0]?.[0], created.mock.calls[0]?.[0]],
+  );
 });
 
 test("a failed Soulseek poll moves on to the next query", async () => {
@@ -641,7 +644,8 @@ async function startSoulseek(t: import("vite-plus/test").TestContext) {
     integrations: {
       ...originalSettings.integrations,
       slskd: { enabled: true, url: server.url },
-      deemix: { enabled: true, url: "http://127.0.0.1:9" },
+      prowlarr: { enabled: true, url: "http://127.0.0.1:9", apiKey: "disposable" },
+      nzbget: { enabled: true, url: "http://127.0.0.1:9" },
     },
   });
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
@@ -922,7 +926,7 @@ for (const phase of ["search", "download"]) {
       next = await processPipelinePayload(next);
     }
     assert.ok(next != null);
-    assert.equal(next.source, "deemix");
+    assert.equal(next.source, "usenet");
     assert.ok(next != null);
     assert.equal(next.phase, "search");
     assert.ok(
@@ -1231,4 +1235,95 @@ test("a confident track match comes before a speculative lossless copy", async (
     next.candidates?.map((c) => c.raw.user),
     ["one", "two", "three", "unrelated"],
   );
+});
+
+test("a Soulseek download requested just before a crash is not requested again", async () => {
+  const file = "Music\\Crash Band\\Crash Album\\01 - Song.flac";
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: "Crash Band", trackName: "Song", durationMs: 200000 },
+    "library",
+  );
+  const step = {
+    phase: "download",
+    source: "slskd" as const,
+    jobId,
+    candidateIndex: 0,
+    candidates: [{ raw: { user: "peer", file, size: 1000 } }],
+  };
+  vi.spyOn(client, "getEvents").mockResolvedValue({ events: [], count: 0, totalCount: 0 });
+  const list = vi.spyOn(client, "listDownloads").mockResolvedValue([]);
+  const enqueue = vi
+    .spyOn(client, "enqueueBatch")
+    .mockRejectedValueOnce(new Error("Aurral stopped"))
+    .mockImplementation(async ({ username }) => ({
+      username,
+      transferId: "second",
+      transfers: [{ id: "second", username, filename: file }],
+    }));
+
+  // slskd took the request, but Aurral never saw the answer.
+  await processPipelinePayload(step).catch(() => null);
+  list.mockResolvedValue([
+    { id: "failed", username: "peer", filename: file, state: "Completed, Errored" },
+    { id: "first", username: "peer", filename: file, state: "InProgress" },
+    { id: "other", username: "someone", filename: file, state: "InProgress" },
+  ]);
+  downloadTracker.setDownloading(jobId, "peer");
+  downloadTracker.updateDownloadMetadata(jobId, {
+    downloadSource: "slskd",
+    downloadClientId: null,
+    remoteUsername: "peer",
+    remoteFilename: file,
+  });
+  const resumed = await processPipelinePayload(step);
+
+  assert.equal(enqueue.mock.calls.length, 1);
+  assert.ok(isStepFrom(resumed, "slskd"));
+  assert.equal(resumed.phase, "poll");
+  assert.equal(resumed.legacyTransfer?.id, "first");
+  assert.equal(downloadTracker.getJob(jobId)?.downloadClientId, "first");
+});
+
+async function resumeDownload(name: string, replacedTransfer?: string) {
+  const file = `Music\\Resume Band\\Resume Album\\${name}.flac`;
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: "Resume Band", trackName: name, durationMs: 200000 },
+    "library",
+  );
+  vi.spyOn(client, "getEvents").mockResolvedValue({ events: [], count: 0, totalCount: 0 });
+  vi.spyOn(client, "listDownloads").mockResolvedValue([
+    { id: "first", username: "peer", filename: file, state: "Completed, Succeeded" },
+  ]);
+  const enqueue = vi.spyOn(client, "enqueueBatch").mockResolvedValue({
+    username: "peer",
+    transferId: "second",
+    transfers: [{ id: "second", username: "peer", filename: file }],
+  });
+  downloadTracker.setDownloading(jobId, "peer");
+  downloadTracker.updateDownloadMetadata(jobId, {
+    downloadSource: "slskd",
+    downloadClientId: "first",
+    remoteUsername: "peer",
+    remoteFilename: file,
+  });
+  const next = await processPipelinePayload({
+    phase: "download",
+    source: "slskd" as const,
+    jobId,
+    candidateIndex: 0,
+    candidates: [{ raw: { user: "peer", file, size: 1000 } }],
+    ...(replacedTransfer && { replacedTransfer }),
+  });
+  assert.ok(isStepFrom(next, "slskd"));
+  return { requests: enqueue.mock.calls.length, transfer: next.legacyTransfer?.id };
+}
+
+test("a Soulseek download saved just before a crash is not requested again", async () => {
+  assert.deepEqual(await resumeDownload("Saved"), { requests: 0, transfer: "first" });
+});
+
+test("a Soulseek download that is tried again is requested again", async () => {
+  assert.deepEqual(await resumeDownload("Retried", "first"), { requests: 1, transfer: "second" });
 });

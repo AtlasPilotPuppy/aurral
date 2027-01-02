@@ -8,7 +8,7 @@ import type { settingsClient } from "../../utils/api/clients/settings.ts";
 
 export const DEFAULT_METADATA_BASE_URL = "https://data.aurral.org";
 
-export type SavedSettings =
+type SavedSettings =
   | Partial<InferResponseType<typeof settingsClient.$get, 200>>
   | Partial<InferResponseType<typeof settingsClient.$post, 200>>;
 
@@ -48,13 +48,6 @@ function normalizeDownloadIntegrations(raw: StoredIntegrations | undefined) {
       priority: 20,
       ...raw?.sabnzbd,
     },
-    tidarr: {
-      enabled: false,
-      url: "",
-      apiKey: "",
-      priority: 20,
-      ...raw?.tidarr,
-    },
     qbittorrent: {
       enabled: false,
       url: "",
@@ -70,13 +63,6 @@ function normalizeDownloadIntegrations(raw: StoredIntegrations | undefined) {
       stagingPath: "",
       cookiesPath: "",
       ...raw?.ytdlp,
-    },
-    deemix: {
-      enabled: false,
-      url: "",
-      bitrate: 9,
-      priority: 15,
-      ...raw?.deemix,
     },
   };
 }

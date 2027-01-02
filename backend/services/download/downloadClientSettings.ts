@@ -5,9 +5,7 @@ import { dbOps } from "../../db/helpers/index.ts";
 import { SlskdClient, slskdClient } from "../slskdClient.ts";
 import { NzbgetClient, nzbgetClient } from "../nzbgetClient.ts";
 import { SabnzbdClient, sabnzbdClient } from "../sabnzbdClient.ts";
-import { TidarrClient, tidarrClient } from "../tidarrClient.ts";
 import { YtdlpClient, ytdlpClient } from "../ytdlpClient.ts";
-import { DeemixClient, deemixClient } from "../deemixClient.ts";
 import { QbittorrentClient, qbittorrentClient } from "../qbittorrentClient.ts";
 
 type SettingField = {
@@ -179,61 +177,6 @@ const definitions = {
     validation: { required: ["url", "apiKey"], url: ["url"] },
     testConnection: true,
   },
-  tidarr: {
-    key: "tidarr",
-    label: "Tidarr",
-    subtitle: "Tidal",
-    enabledDefault: false,
-    testRequiresEnabled: true,
-    fields: [
-      toggleField("Tidarr"),
-      urlField("http://localhost:8484"),
-      apiKeyField({ required: true }),
-      {
-        key: "searchSongs",
-        label: "Also search Tidal for songs",
-        type: "toggle",
-        hint: "Adds Tidal's songs to search when the catalogue lacks them, such as songs written in another script or covers by other artists. Each search asks Tidal once more, through Tidarr.",
-      },
-      {
-        key: "acceptLossy",
-        label: "Accept lossy Tidal albums",
-        type: "toggle",
-        hint: "Tidal serves some albums, such as old Indian classical series, only as 96 kbps AAC that Aurral cannot rate. Off skips them before anything downloads.",
-      },
-      ...priorityFields,
-    ],
-    defaults: { enabled: false, url: "", apiKey: "", priority: 20 },
-    validation: { required: ["url", "apiKey"], url: ["url"] },
-    testConnection: true,
-  },
-  deemix: {
-    key: "deemix",
-    label: "deemix",
-    subtitle: "Deezer",
-    enabledDefault: false,
-    healthKey: "deemixConfigured",
-    testRequiresEnabled: true,
-    fields: [
-      toggleField("deemix"),
-      urlField("http://localhost:6595", "Sign in to deemix with your ARL first."),
-      {
-        key: "bitrate",
-        label: "Bitrate",
-        type: "select",
-        section: "Downloads",
-        options: [
-          { value: "9", label: "FLAC" },
-          { value: "3", label: "MP3 320" },
-          { value: "1", label: "MP3 128" },
-        ],
-      },
-      ...priorityFields,
-    ],
-    defaults: { enabled: false, url: "", bitrate: 9, priority: 15 },
-    validation: { required: ["url"], url: ["url"] },
-    testConnection: true,
-  },
   qbittorrent: {
     key: "qbittorrent",
     label: "qBittorrent",
@@ -265,8 +208,6 @@ const factories = {
   ytdlp: () => new YtdlpClient(),
   nzbget: () => new NzbgetClient(),
   sabnzbd: () => new SabnzbdClient(),
-  tidarr: () => new TidarrClient(),
-  deemix: () => new DeemixClient(),
   qbittorrent: () => new QbittorrentClient(),
 };
 
@@ -275,8 +216,6 @@ const builtInClients = {
   ytdlp: ytdlpClient,
   nzbget: nzbgetClient,
   sabnzbd: sabnzbdClient,
-  tidarr: tidarrClient,
-  deemix: deemixClient,
   qbittorrent: qbittorrentClient,
 };
 
@@ -314,6 +253,12 @@ export function getDownloadClient(key: string | null) {
   return downloadClientRegistry.get(key);
 }
 
+// Every built-in client with its current settings.
+export function getDownloadClients() {
+  downloadClientRegistry.updateConfig(dbOps.getSettings().integrations);
+  return builtInClients;
+}
+
 export async function testDownloadClient(key: string, config: Record<string, unknown> = {}) {
   if (!isOwnKey(factories, key)) throw new Error(`Unknown download client: ${key}`);
   const client = factories[key]();
@@ -321,9 +266,12 @@ export async function testDownloadClient(key: string, config: Record<string, unk
   return client.testConnection({ force: true });
 }
 
-// A download remembers its client, so Tidarr's own downloads find it by key.
+export const usenetClientOf = (clients: BuiltInDownloadClients) =>
+  USENET_CLIENT_KEYS.map((key) => clients[key]).find((client) => client.isConfigured()) ??
+  clients.nzbget;
+
+// A download remembers its client.
 export function getUsenetClient(key: string | null = null) {
-  if (key === "tidarr" || isUsenetClientKey(key)) return getDownloadClient(key);
-  const clients = USENET_CLIENT_KEYS.map((entry) => getDownloadClient(entry));
-  return clients.find((client) => client.isConfigured()) ?? getDownloadClient("nzbget");
+  if (isUsenetClientKey(key)) return getDownloadClient(key);
+  return usenetClientOf(getDownloadClients());
 }

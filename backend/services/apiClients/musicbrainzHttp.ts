@@ -8,7 +8,9 @@ import createRateLimiter from "./rateLimiter.ts";
 
 const MUSICBRAINZ_BUSY_BACKOFF_MS = 2000;
 const musicbrainzLimiter = createRateLimiter(1000, { shared: MUSICBRAINZ_API });
-const musicbrainzPause = createOutagePause("MusicBrainz");
+// MusicBrainz sheds searches under load while it still answers lookups by ID.
+const lookupPause = createOutagePause("MusicBrainz", { busyIsOutage: true });
+const searchPause = createOutagePause("MusicBrainz search", { busyIsOutage: true });
 
 export const artistCreditSchema = v.optional(
   v.array(
@@ -31,24 +33,22 @@ export const releaseGroupSchema = v.looseObject({
   "artist-credit": artistCreditSchema,
 });
 
-const userAgent = () => {
-  const contact = process.env.CONTACT_EMAIL?.trim() || "https://github.com/lklynet/aurral";
-  return `${APP_NAME}/${APP_VERSION} ( ${contact} )`;
-};
+const USER_AGENT = `${APP_NAME}/${APP_VERSION} ( https://github.com/lklynet/aurral )`;
 
 const request = (
   path: string,
   params: Record<string, string | number>,
   signal: AbortSignal | undefined,
 ) => {
-  musicbrainzPause.check();
+  const pause = "query" in params ? searchPause : lookupPause;
+  pause.check();
   return musicbrainzLimiter.schedule(
     async (): Promise<unknown> => {
       signal?.throwIfAborted();
-      const response = await musicbrainzPause.run(() =>
+      const response = await pause.run(() =>
         http.get(`${MUSICBRAINZ_API}${path}`, {
           query: { fmt: "json", ...params },
-          headers: { "User-Agent": userAgent() },
+          headers: { "User-Agent": USER_AGENT },
           timeoutMs: 8000,
           signal,
         }),

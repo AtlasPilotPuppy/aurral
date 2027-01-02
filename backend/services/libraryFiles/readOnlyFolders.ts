@@ -5,7 +5,11 @@ import { db } from "../../config/db-sqlite.ts";
 import { resolveDownloadRoot } from "../downloadPaths.ts";
 import { enqueueSystemTask } from "../jobs/systemTasks.ts";
 import { isPathWithin, readOnlyFolderPaths, saveReadOnlyFolderPaths } from "../libraryFolders.ts";
-import { isLibraryScanActive, scheduleLibraryScan } from "../libraryScanWorker.ts";
+import {
+  forgetReadOnlyFolderScans,
+  isLibraryScanActive,
+  scheduleLibraryScan,
+} from "../libraryScanWorker.ts";
 
 export class ReadOnlyFolderError extends Error {
   declare code: "READ_ONLY_FOLDER_INVALID";
@@ -102,6 +106,7 @@ async function applyFolderChange(folders: string[], changedPaths: string[] | nul
 
 export async function addReadOnlyFolder(requested: unknown) {
   const folder = await resolveNewFolder(requested);
+  forgetReadOnlyFolderScans(folder);
   await applyFolderChange([...readOnlyFolderPaths(), folder], [folder]);
   return describeReadOnlyFolders();
 }

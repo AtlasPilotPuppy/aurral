@@ -5,7 +5,6 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useState } f
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { AlertCircle, DownloadCloud, EyeOff, Share } from "../../components/icons";
-import AddActionButton from "../../components/AddActionButton";
 import { DotLoader } from "../../components/DotLoader";
 import { FriendDot } from "../../components/FriendSourceDot";
 import TooltipButton from "../../components/TooltipButton";
@@ -61,6 +60,7 @@ import { formatArtistCredit } from "../../../../lib/artistCredit.ts";
 import { buildAlbumAddAction, countReleaseTracks } from "../../utils/albumAddAction";
 import {
   firstAvailableFile,
+  nativeTitleOf,
   type LibraryAlbum,
   type LibraryArtist,
   type LibraryTrack,
@@ -69,6 +69,7 @@ import { parseAlbumRef } from "../../../../lib/albumPath.ts";
 import {
   buildAlbumHeaderMeta,
   mergeReleaseDetails,
+  resolveAlbumTitle,
   resolveReleaseLibraryDisplay,
   type ReleaseGroup,
 } from "../ArtistDetails/utils";
@@ -85,12 +86,14 @@ import {
 } from "../library/libraryShared.tsx";
 
 import { albumDiscHeadings, mergeAlbumTracks, type MergedAlbumTrack } from "./mergeAlbumTracks.ts";
-import { OwnedTrackMark, useReleasePreviewQueue, useReleaseTracks } from "./releaseTracks.tsx";
+import { getAlbumMonitoredState, isUnwatched } from "../../utils/monitoring.ts";
+import { useReleasePreviewQueue, useReleaseTracks } from "./releaseTracks.tsx";
 import { useAlbumDownload } from "./useAlbumDownload.ts";
 import { useLibraryAlbumState } from "./useLibraryAlbumState.ts";
 import { useReleaseCover } from "./useReleaseCover.ts";
 import { useAlbumEditions } from "./useAlbumEditions.tsx";
 import { AlbumGroupTabs, groupAlbumEntries, useAlbumGroups } from "./albumGroups.tsx";
+import { usePluginActions } from "../../hooks/usePluginActions.ts";
 import PluginContextualSections from "../../components/PluginContextualSections.tsx";
 import { getApiErrorMessage } from "../../utils/api/errors.ts";
 import { LibraryScanProgress } from "../library/LibraryScanProgress.tsx";
@@ -170,16 +173,6 @@ function resolveCreditedArtist(
   return (
     artistCredits.find((credit) => credit.artist.id === preferredMbid) ?? artistCredits[0] ?? null
   );
-}
-
-function resolveAlbumTitle(params: {
-  editionsVisible: boolean;
-  releaseTitle: string | undefined;
-  libraryTitle: string | undefined;
-  seedTitle: string | undefined;
-}) {
-  if (params.editionsVisible && params.releaseTitle) return params.releaseTitle;
-  return params.libraryTitle || params.releaseTitle || params.seedTitle || "";
 }
 
 function formatAlbumDocumentTitle(title: string, artistName: string) {
@@ -270,8 +263,8 @@ function resolveLibraryRowOverrideTitle(
   tracksPlaceholder: boolean,
   releaseTrack: ReleaseGroupTrack | null,
 ) {
-  if (!previewRelease || tracksPlaceholder) return null;
-  return releaseTrack?.title || null;
+  if (!previewRelease || tracksPlaceholder || !releaseTrack?.title) return null;
+  return { title: releaseTrack.title, nativeTitle: releaseTrack.nativeTitle };
 }
 
 function buildLibraryAlbumRow(params: {
@@ -291,7 +284,6 @@ function buildLibraryAlbumRow(params: {
   previewRelease: string | undefined;
   tracksPlaceholder: boolean;
   splitEditions: boolean;
-  hasMissingTracks: boolean;
   creditFor: (track: ReleaseGroupTrack) => string | null;
 }): TrackListRow {
   const { track, entry } = params;
@@ -324,12 +316,12 @@ function buildLibraryAlbumRow(params: {
     params.tracksPlaceholder,
     releaseTrack,
   );
-  const showOwnedMark = [hasFile, params.hasMissingTracks, !row.trailing].every(Boolean);
 
   return {
     ...row,
+    badge: getAlbumMonitoredState(params.libraryAlbum) ? row.badge : null,
     ...(hasFile && params.preview.hasPreviews && params.preview.libraryPlayback(track)),
-    ...(overrideTitle && { title: overrideTitle }),
+    ...overrideTitle,
     section: params.section,
     popular: params.popular,
     key: entry.key,
@@ -342,7 +334,6 @@ function buildLibraryAlbumRow(params: {
       rowSubtitle: row.subtitle,
       creditFor: params.creditFor,
     }),
-    ...(showOwnedMark && { trailing: <OwnedTrackMark /> }),
     time: resolveLibraryTrackTime(hasFile, row.time, track, releaseTrack),
     timeMissing: false,
     ...previewPlayback,
@@ -366,7 +357,6 @@ function buildAlbumTrackRow(params: {
   previewRelease: string | undefined;
   tracksPlaceholder: boolean;
   splitEditions: boolean;
-  hasMissingTracks: boolean;
   creditFor: (track: ReleaseGroupTrack) => string | null;
 }): TrackListRow {
   const { entry, section } = params;
@@ -480,6 +470,8 @@ function buildAlbumMenuItems(params: {
   title: string;
   artistName: string;
   releaseTracks: ReleaseGroupTrack[];
+  addToPlaylistItem: LibraryMenuItem | null;
+  pluginItems: LibraryMenuItem[];
 }): LibraryMenuItem[] {
   if (params.libraryAlbum) {
     return params.actions.albumMenuItems(params.libraryAlbum, params.libraryArtist, {
@@ -500,6 +492,7 @@ function buildAlbumMenuItems(params: {
   }
   return [
     ...params.getQueueItems(params.preview.getQueueTracks(), { source: params.playbackSource }),
+    ...(params.addToPlaylistItem ? [params.addToPlaylistItem] : []),
     {
       id: "share",
       label: "Share",
@@ -519,6 +512,7 @@ function buildAlbumMenuItems(params: {
           params.title,
         ),
     },
+    ...params.pluginItems,
   ];
 }
 
@@ -888,7 +882,7 @@ function AlbumHeaderActions({
       ) : null}
       <LibraryItemMenu
         label={title || "Album"}
-        onMenuOpen={libraryAlbum ? actions.loadStaticPlaylists : undefined}
+        onMenuOpen={actions.loadStaticPlaylists}
         items={menuItems}
       />
     </>
@@ -913,13 +907,26 @@ function AlbumDownloadTrigger({
   if (awaitingRelease) return <ReleaseWaitBadge releaseDate={awaitingReleaseDate} />;
   if (!showDownload) return null;
   return (
-    <AddActionButton
-      {...albumAddAction}
-      onAdd={() => void downloadAlbum()}
-      isLoading={downloadBusy}
-      loadingLabel="Downloading"
+    <TooltipButton
+      label={downloadBusy ? "Downloading" : albumAddAction.label}
+      className="btn btn-add-action"
       disabled={downloadBusy}
-    />
+      onClick={(event) => {
+        event.stopPropagation();
+        void downloadAlbum();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      }}
+    >
+      <span className="btn-add-action__icon">
+        {downloadBusy ? (
+          <DotLoader size="sm" label={null} />
+        ) : (
+          <albumAddAction.icon aria-hidden="true" />
+        )}
+      </span>
+    </TooltipButton>
   );
 }
 
@@ -1126,7 +1133,7 @@ function useAlbumReleaseData(params: {
     release: editions.previewRelease,
   });
   const title = resolveAlbumTitle({
-    editionsVisible: editions.visible,
+    previewRelease: editions.previewRelease,
     releaseTitle: release.title,
     libraryTitle: params.libraryAlbum?.title,
     seedTitle: routeSeed?.title,
@@ -1188,9 +1195,14 @@ function resolveAlbumDownloadVisibility(params: {
   releaseGroupMbid: string | null;
   isComplete: boolean;
   libraryResolving: boolean;
+  releaseDownloading: boolean;
+  downloadStatePending: boolean;
   previewingLibraryEdition: boolean;
 }) {
-  if (params.libraryResolving || params.previewingLibraryEdition) return false;
+  const waitingForState = !params.releaseDownloading && params.downloadStatePending;
+  if (params.libraryResolving || params.previewingLibraryEdition || waitingForState) {
+    return false;
+  }
   if (params.libraryAlbum) {
     return params.albumState.canDownloadLibraryAlbum(params.hasMissingTracks);
   }
@@ -1273,6 +1285,8 @@ function resolveAlbumAvailabilityState(params: {
     releaseGroupMbid: params.releaseGroupMbid,
     isComplete: libraryDisplay.isComplete,
     libraryResolving,
+    releaseDownloading,
+    downloadStatePending: params.actions.isAlbumStatePending(params.releaseGroupMbid),
     previewingLibraryEdition: params.previewingLibraryEdition,
   });
 
@@ -1528,7 +1542,6 @@ function useAlbumPresentation(params: {
       previewRelease: rel.editions.previewRelease,
       tracksPlaceholder,
       splitEditions,
-      hasMissingTracks,
       creditFor,
     }),
     ...override,
@@ -1550,6 +1563,7 @@ function useAlbumPresentation(params: {
       status,
     }),
     status,
+    unwatched: isUnwatched(lib.albumState.albumMonitored, hasMissingTracks),
     libraryCover,
     cover,
     artwork,
@@ -1558,6 +1572,7 @@ function useAlbumPresentation(params: {
     friendCtx,
     rows,
     selectionMenu: releaseRows.selectionMenu(entries),
+    addToPlaylistItem: releaseRows.albumPlaylistItem(entries),
     groupTabs: albumGroups.tabs,
     highlightKey: findHighlightKey(entries, params.trackParam),
   };
@@ -1573,6 +1588,27 @@ function albumPluginTarget(
     albumTitle: rel.title,
     artistName: rel.artistName,
   };
+}
+
+const albumNativeTitle = (
+  libraryAlbum: LibraryAlbum | null,
+  details: { nativeTitle?: string } | undefined,
+) => nativeTitleOf(libraryAlbum) || details?.nativeTitle;
+
+function useCatalogAlbumPluginItems(rel: {
+  releaseGroupMbid?: string | null;
+  title?: string | null;
+  artistName?: string | null;
+}) {
+  const { hasFeature } = useAuth();
+  const pluginActions = usePluginActions();
+  const { releaseGroupMbid, title, artistName } = rel;
+  if (!releaseGroupMbid || !title || !hasFeature("pluginCatalogAlbumActions")) return [];
+  return pluginActions("album", {
+    releaseGroupMbid,
+    albumTitle: title,
+    artistName: artistName || undefined,
+  });
 }
 
 function renderAlbumHeaderTitle(headerPending: boolean, title: string) {
@@ -1612,6 +1648,7 @@ function AlbumPage() {
     libraryQueryKey: lib.libraryQueryOptions.queryKey,
     reloadLibraryAlbumTracks: lib.albumState.reloadLibraryAlbumTracks,
   });
+  const pluginItems = useCatalogAlbumPluginItems(rel);
   const view = useAlbumPresentation({
     lib,
     rel,
@@ -1677,6 +1714,7 @@ function AlbumPage() {
           />
         }
         title={pageTitle}
+        nativeTitle={albumNativeTitle(lib.libraryAlbum, rel.releaseDetailsQuery.data)}
         subtitle={resolveArtistSubtitle({
           libraryArtist: lib.libraryArtist,
           libraryContext: !isDiscoverSectionActive,
@@ -1692,7 +1730,7 @@ function AlbumPage() {
             albumFriend={view.friendCtx.albumFriend}
             meta={view.meta}
             editionSelect={rel.editions.select}
-            unmonitored={Boolean(lib.libraryAlbum && lib.albumState.albumMonitored === false)}
+            unmonitored={view.unwatched}
           />
         }
         status={
@@ -1750,6 +1788,8 @@ function AlbumPage() {
               title: rel.title,
               artistName: rel.artistName,
               releaseTracks: view.releaseTracks,
+              addToPlaylistItem: view.addToPlaylistItem,
+              pluginItems,
             })}
           />
         }

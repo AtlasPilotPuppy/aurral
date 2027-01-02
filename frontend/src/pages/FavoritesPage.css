@@ -14,6 +14,11 @@
 .favorites-page__header .page-title {
   margin: 0;
 }
+.favorites-page__header .native-library-detail__actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  margin-top: 0;
+}
 .favorites-page__sort {
   gap: 0.5rem;
   justify-content: center;

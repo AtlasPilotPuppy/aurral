@@ -9,6 +9,10 @@ import {
   resetDatabase,
 } from "../helpers/backendTestHarness.ts";
 
+process.env.SPOTIFY_CLIENT_ID = "own-app";
+process.env.SPOTIFY_OAUTH_REDIRECT_URI = "https://relay.example.test/auth";
+process.env.SPOTIFY_OAUTH_RENEW_URI = "https://relay.example.test/renew";
+
 const [isolatedState, { db }, , { spotifyConnectionStore }, { spotifyClient }] =
   await setupIsolatedBackend(
     "spotify-client",
@@ -35,7 +39,21 @@ const isAuthRequired = (error: unknown) =>
 beforeEach(() => {
   resetDatabase(db);
   spotifyClient.clearPlaylistTrackCache();
+  db.exec("DELETE FROM spotify_request_pace");
 });
+
+async function withFastTimers<T>(work: () => Promise<T>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  try {
+    let done = false;
+    const running = work().finally(() => (done = true));
+    running.catch(() => {});
+    while (!done) await vi.advanceTimersByTimeAsync(500);
+    return await running;
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 afterAll(async () => {
   globalThis.fetch = originalFetch;
@@ -158,7 +176,9 @@ test("playlist fetch follows every current Spotify page without a client-side si
     );
   };
 
-  const items = await spotifyClient.listPlaylistTracks(7, "playlist", { forceRefresh: true });
+  const items = await withFastTimers(() =>
+    spotifyClient.listPlaylistTracks(7, "playlist", { forceRefresh: true }),
+  );
   assert.equal(items.length, 10_001);
   assert.equal(requireFixture(items.at(-1)!.item).name, "Song 10000");
   assert.equal(urls.length, 201);
@@ -363,15 +383,12 @@ test("Spotify asking for a short pause is waited out once, and a long one fails 
     requests += 1;
     return requireFixture(responses.shift());
   };
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
-  try {
-    const artwork = spotifyClient.getPlaylistArtworkUrl(7, "paused");
-    await vi.advanceTimersByTimeAsync(2000);
-    assert.equal(await artwork, "https://images.example.test/a.jpg");
-  } finally {
-    vi.useRealTimers();
-  }
+  assert.equal(
+    await withFastTimers(() => spotifyClient.getPlaylistArtworkUrl(7, "paused")),
+    "https://images.example.test/a.jpg",
+  );
   assert.equal(requests, 2);
+  db.exec("DELETE FROM spotify_request_pace");
 
   requests = 0;
   globalThis.fetch = async () => {
@@ -382,6 +399,7 @@ test("Spotify asking for a short pause is waited out once, and a long one fails 
     spotifyClient.getPlaylistArtworkUrl(7, "banned"),
     (error) => asAppError(error)?.statusCode === 429,
   );
+  await assert.rejects(spotifyClient.listPlaylists(7), { code: "SPOTIFY_RATE_LIMITED" });
   assert.equal(requests, 1);
 });
 
@@ -406,5 +424,48 @@ test("Spotify rejects a repeated continuation before accepting duplicate pages",
     assert.equal(fetch.mock.calls.length, 2);
   } finally {
     fetch.mockRestore();
+  }
+});
+
+test("a slow login renewal is waited for, then gives up after two minutes", async () => {
+  spotifyConnectionStore.saveConnection(7, {
+    accessToken: "expired-access-token",
+    refreshToken: "valid-refresh-token",
+    expiresAt: Date.now() - 1000,
+  });
+  let renewalTakesMs = Infinity;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).startsWith("https://api.spotify.com/")) {
+      return jsonResponse(200, { items: [], next: null });
+    }
+    return new Promise<Response>((resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+      if (renewalTakesMs === Infinity) return;
+      setTimeout(
+        () => resolve(jsonResponse(200, { access_token: "renewed", expires_in: 3600 })),
+        renewalTakesMs,
+      );
+    });
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+    return controller.signal;
+  });
+  try {
+    const failed = assert.rejects(spotifyClient.listPlaylists(7), {
+      code: "SPOTIFY_RENEW_UNAVAILABLE",
+    });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await failed;
+    renewalTakesMs = 60_000;
+    const playlists = spotifyClient.listPlaylists(7);
+    await vi.advanceTimersByTimeAsync(renewalTakesMs);
+    await playlists;
+    assert.equal(spotifyConnectionStore.getConnection(7)!.accessToken, "renewed");
+  } finally {
+    timeout.mockRestore();
+    vi.useRealTimers();
   }
 });

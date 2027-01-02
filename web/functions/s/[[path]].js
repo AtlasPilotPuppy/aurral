@@ -1,9 +1,5 @@
-import {
-  getInstance,
-  INSTANCE_ID_PATTERN,
-  SHARE_TOKEN_PATTERN,
-  TUNNEL_URL_PATTERN,
-} from "../_shareInstances.js";
+import { getInstance, INSTANCE_ID_PATTERN, SHARE_TOKEN_PATTERN } from "../_shareInstances.js";
+import { isShareOrigin } from "../../../lib/shareOrigin.ts";
 import { getHostedShare, loadSharedFiles } from "../_shareManifests.js";
 
 const PAYLOAD_VERSION = 1;
@@ -299,7 +295,7 @@ async function loadListen(db, listen) {
   try {
     const instance = await getInstance(db, listen.instanceId);
     const tunnelUrl = instance?.tunnel_url;
-    if (!tunnelUrl || !TUNNEL_URL_PATTERN.test(tunnelUrl)) return null;
+    if (!tunnelUrl || !isShareOrigin(tunnelUrl)) return null;
     const base = `${tunnelUrl}/share/${listen.token}`;
     const response = await fetch(base, {
       headers: { Accept: "application/json" },
@@ -684,6 +680,12 @@ function renderListenSection(item, deezerLink) {
       </section>`;
 }
 
+const PITCH = `<aside class="pitch" data-pitch aria-labelledby="pitch-title">
+        <p class="pitch-title" id="pitch-title">Get your own Aurral</p>
+        <p class="pitch-text">The free Spotify replacement that runs on your own computer.</p>
+        <a class="button primary" href="/get">Get Aurral free</a>
+      </aside>`;
+
 function sharePage(item, deezer, url, nonce, listen, segment, catalogPreviews) {
   const { heading, kicker, byline } = describe(item);
   const { covers, image } = resolveShareCoverMedia(item, deezer);
@@ -715,6 +717,7 @@ function sharePage(item, deezer, url, nonce, listen, segment, catalogPreviews) {
       </div></div>
       ${unavailable}
       ${preview}
+      ${PITCH}
       ${renderListenSection(item, deezer.link)}
     </article>`,
   });

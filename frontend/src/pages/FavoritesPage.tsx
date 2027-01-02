@@ -2,18 +2,21 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { Navigate, useSearchParams } from "react-router";
 import { Fragment, type ReactNode } from "react";
 import { favoriteFilter } from "../../../lib/favoriteFilter.ts";
-import { catalogIdentity } from "../../../lib/catalogFavorite.ts";
+import { catalogIdentity } from "../../../lib/catalogIdentity.ts";
 import { groupMenuItems, LibraryItemMenu } from "../components/LibraryItemMenu";
-import { ChevronDown, Grid3X3, List, Play } from "../components/icons";
+import { ChevronDown, Grid3X3, List } from "../components/icons";
+import { CollectionPlayButtons } from "../components/CollectionHeader";
 import StatePanel from "../components/StatePanel";
 import RouteLink from "../components/RouteLink";
 import Pagination from "../components/Pagination";
 import { SkeletonLibraryGrid, SkeletonTrackList } from "../components/Skeletons";
+import { useAudioQueue } from "../contexts/audioQueueContext";
 import { useAuth } from "../contexts/AuthContext";
 import { useCollectionTint } from "../hooks/useCollectionTint";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { queryKeys } from "../queryClient";
 import { fetchFavoritePage } from "../utils/api/endpoints/library";
+import type { LibraryQueueSpec, QueueSource } from "../utils/audioQueue";
 import { normalizeLibraryPages, type LibraryTrack } from "../utils/libraryPageData";
 import {
   favoriteIdsFromPages,
@@ -37,10 +40,17 @@ async function loadFavorites(
   type: Filter,
   page: number,
   direction: "asc" | "desc",
+  songs: boolean,
   signal: AbortSignal,
 ) {
   const { pages, ...result } = await fetchFavoritePage(
-    { type, page: String(page), pageSize: String(LIBRARY_PAGE_SIZE), direction },
+    {
+      type,
+      page: String(page),
+      pageSize: String(LIBRARY_PAGE_SIZE),
+      direction,
+      songs: songs ? "1" : undefined,
+    },
     signal,
   );
   return {
@@ -138,7 +148,7 @@ function useFavoriteRows(
 }
 
 function useFavoritesView() {
-  const { user } = useAuth();
+  const { user, hasFeature } = useAuth();
   const [params, setParams] = useSearchParams();
   const type = favoriteFilter(params);
   const { grid, direction } = favoriteListParams(params, user?.id);
@@ -152,7 +162,8 @@ function useFavoritesView() {
   });
   const options = queryOptions({
     queryKey,
-    queryFn: ({ signal }) => loadFavorites(type, page, direction, signal),
+    queryFn: ({ signal }) =>
+      loadFavorites(type, page, direction, hasFeature("songFavorites"), signal),
   });
   const query = useQuery(options);
   const view = useLibraryViewData(query.data, false);
@@ -211,13 +222,67 @@ const layouts = [
   { id: "list", label: "List", icon: List },
 ] as const;
 
-function FavoritesHeader({
+const queueLabels = {
+  all: "Favorites",
+  tracks: "Favorite tracks",
+  albums: "Favorite albums",
+  artists: null,
+  playlists: null,
+};
+
+const favoriteQueue = (
+  type: Filter,
+  direction: "asc" | "desc",
+  withAlbums: boolean,
+): LibraryQueueSpec => ({
+  kind: type === "albums" ? "albums" : "tracks",
+  favorite: true,
+  ...(type === "all" && withAlbums && { favoriteAlbums: true }),
+  sort: "favorited",
+  direction,
+  partial: true,
+});
+
+const isFavoriteQueue = (source: QueueSource | null, label: string) =>
+  Boolean(source?.libraryQueue?.favorite) && source?.label === label;
+
+function FavoritesPlayButtons({
   query: { data },
   actions,
+  type,
   direction,
-  grid,
-  changeChoice,
 }: ReturnType<typeof useFavoritesView>) {
+  const { hasFeature } = useAuth();
+  const { source, matchesSource, togglePlayPause, isShuffleEnabled } = useAudioQueue();
+  const label = queueLabels[type];
+  if (!label || !(data?.trackTotal || data?.albumTotal)) return null;
+  // Autoplay keeps the source it followed, so check what is playing too.
+  const current = isFavoriteQueue(source, label) && matchesSource(source);
+  const play = (shuffle: boolean) =>
+    actions.playLibraryQueue(favoriteQueue(type, direction, hasFeature("favoriteAlbumQueue")), {
+      label,
+      shuffle,
+    });
+  return (
+    <div className="native-library-detail__actions">
+      <CollectionPlayButtons
+        label={label.toLowerCase()}
+        isPlaying={current && actions.isRunning}
+        isShuffleEnabled={current && isShuffleEnabled}
+        onPlay={current ? togglePlayPause : () => play(false)}
+        onShuffle={() => play(true)}
+      />
+    </div>
+  );
+}
+
+function FavoritesHeader(view: ReturnType<typeof useFavoritesView>) {
+  const {
+    query: { data },
+    direction,
+    grid,
+    changeChoice,
+  } = view;
   const ViewIcon = grid ? Grid3X3 : List;
   const order = sortLabels[direction];
   const layout = grid ? "grid" : "list";
@@ -236,20 +301,10 @@ function FavoritesHeader({
       onSelect: () => changeChoice("view", item.id),
     })),
   );
-  const play = () =>
-    actions.playLibraryQueue(
-      { favorite: true, sort: "favorited", direction, partial: true },
-      { label: "Favorite tracks" },
-    );
   return (
     <header className="favorites-page__header">
       <h1 className="page-title">Favorites</h1>
-      {Boolean(data?.trackTotal) && (
-        <button type="button" className="native-library-page-play" onClick={play}>
-          <Play aria-hidden="true" />
-          Play tracks
-        </button>
-      )}
+      <FavoritesPlayButtons {...view} />
       {Boolean(data?.total) && (
         <LibraryItemMenu
           label="Favorites"

@@ -6,6 +6,7 @@ import path from "node:path";
 import * as v from "valibot";
 import { afterAll, test } from "vite-plus/test";
 import { AurralApi } from "../aurral.ts";
+import { WORLD_RELEASES, readWorldManifest, worldSongId } from "../library/generate.ts";
 import { LIDARR_API_KEY } from "../services/lidarr.ts";
 import type { ServiceName } from "../services/index.ts";
 import { local } from "../services/service.ts";
@@ -75,8 +76,8 @@ const JOURNEYS: { source: Source; recordedAs: string }[] = [
   { source: "eden-fixture", recordedAs: "plugin:eden-fixture" },
 ];
 
-test("a listener can preview and seek without creating a download", async () => {
-  await leaveOn((source) => source === "ytdlp");
+test("a listener can preview and seek with every download source off", async () => {
+  await leaveOn(() => false);
   const listener = new AurralApi(ports);
   await listener.login(LISTENER);
   const release = worldRelease(13);
@@ -94,6 +95,10 @@ test("a listener can preview and seek without creating a download", async () => 
   const url = `${endpoint}?${query}&token=${listener.token}`;
   const jobs = () => aurralRows("SELECT id FROM download_jobs WHERE track_name = ?", song.title);
   const before = jobs();
+  const withoutDuration = new URL(url);
+  withoutDuration.searchParams.delete("durationMs");
+  withoutDuration.searchParams.set("prepare", "resolve");
+  assert.equal((await fetch(withoutDuration)).status, 204);
   assert.equal((await fetch(url + "&prepare=buffer")).status, 204);
   for (const start of [0, 1200000]) {
     const response = await fetch(url, { headers: { range: `bytes=${start}-${start + 15}` } });
@@ -101,8 +106,6 @@ test("a listener can preview and seek without creating a download", async () => 
     assert.equal((await response.arrayBuffer()).byteLength, 16);
   }
   assert.deepEqual(jobs(), before);
-  await leaveOn(() => false);
-  assert.equal((await fetch(url)).status, 404);
   const owned = new URLSearchParams({
     artistName: "The Beatles",
     trackName: "Come Together",
@@ -228,6 +231,143 @@ test("a listener can choose a download while a track is waiting for review", asy
   assert.ok(pick);
   await api.post(route + "/select", { sessionId, resultId: pick.id });
   await until("the selected file to be imported", async () => status() === "done");
+});
+
+test("a user can resolve a missing track via manual search URL, preview, and browser upload", async () => {
+  await leaveOn((source) => source === "ytdlp");
+  const release = worldRelease(13);
+  const sample = release.files[0];
+  assert.ok(sample);
+
+  const { jobId } = v.parse(
+    v.object({ jobId: v.string() }),
+    await api.post("/library/downloads/track", {
+      artistName: "Slowdive",
+      trackName: "Manual Search URL Test",
+    }),
+  );
+  const statusOf = (id: string) =>
+    aurralRows("SELECT status FROM download_jobs WHERE id = ?", id)[0]?.status;
+  await until("the missing track to fail", async () => statusOf(jobId) === "failed");
+
+  const sourcesPayload = v.parse(
+    v.object({
+      sources: v.array(
+        v.object({
+          id: v.string(),
+          defaultQuery: v.string(),
+          supportsUrl: v.boolean(),
+        }),
+      ),
+      context: v.object({
+        trackName: v.nullable(v.string()),
+        canUpload: v.boolean(),
+      }),
+    }),
+    await api.get(`/playlists/jobs/${jobId}/manual-search/sources?mode=missing`),
+  );
+  const ytdlp = sourcesPayload.sources.find((source) => source.id === "ytdlp");
+  assert.ok(ytdlp);
+  assert.equal(ytdlp.defaultQuery, "Slowdive Manual Search URL Test");
+  assert.equal(ytdlp.supportsUrl, true);
+  assert.equal(sourcesPayload.context.trackName, "Manual Search URL Test");
+  assert.equal(sourcesPayload.context.canUpload, true);
+
+  const route = `/playlists/jobs/${jobId}/manual-search`;
+  const textSearch = v.parse(
+    v.object({
+      results: v.array(
+        v.object({
+          id: v.string(),
+          title: v.string(),
+          previewable: v.boolean(),
+          externalUrl: v.nullable(v.string()),
+        }),
+      ),
+    }),
+    await api.post(route, {
+      mode: "missing",
+      sourceId: "ytdlp",
+      input: `${release.artist} ${sample.title}`,
+    }),
+  );
+  const matched = textSearch.results.find(
+    (entry) => entry.title === sample.title && entry.externalUrl,
+  );
+  assert.ok(matched?.externalUrl);
+  assert.equal(matched.previewable, true);
+
+  const urlSearch = v.parse(
+    v.object({
+      sessionId: v.string(),
+      results: v.array(v.object({ id: v.string(), title: v.string(), previewable: v.boolean() })),
+    }),
+    await api.post(route, {
+      mode: "missing",
+      sourceId: "ytdlp",
+      input: matched.externalUrl,
+    }),
+  );
+  assert.equal(urlSearch.results.length, 1);
+  const directPick = urlSearch.results[0];
+  assert.ok(directPick);
+  assert.equal(directPick.previewable, true);
+
+  const previewRes = await fetch(
+    `${api.base}/api${route}/preview?${new URLSearchParams({
+      sessionId: urlSearch.sessionId,
+      resultId: directPick.id,
+      token: api.token ?? "",
+    })}`,
+    { headers: { range: "bytes=0-15" } },
+  );
+  assert.equal(previewRes.status, 206);
+  assert.equal((await previewRes.arrayBuffer()).byteLength, 16);
+
+  await api.post(`${route}/select`, {
+    sessionId: urlSearch.sessionId,
+    resultId: directPick.id,
+  });
+  await until("the URL-selected file to be imported", async () => statusOf(jobId) === "done");
+
+  const { jobId: uploadJobId } = v.parse(
+    v.object({ jobId: v.string() }),
+    await api.post("/library/downloads/track", {
+      artistName: "Slowdive",
+      trackName: "Manual Upload Test",
+    }),
+  );
+  await until("the second missing track to fail", async () => statusOf(uploadJobId) === "failed");
+
+  const librarySearch = v.parse(
+    v.object({ files: v.array(v.object({ fileId: v.number() })) }),
+    await api.get(`/playlists/jobs/${uploadJobId}/library-files?q=Come%20Together`),
+  );
+  const libraryFileId = librarySearch.files[0]?.fileId;
+  assert.ok(libraryFileId);
+  const libraryStreamRes = await fetch(
+    `${api.base}/api/playlists/jobs/${uploadJobId}/library-files/${libraryFileId}/stream?${new URLSearchParams({ token: api.token ?? "" })}`,
+    { headers: { range: "bytes=0-15" } },
+  );
+  assert.equal(libraryStreamRes.status, 206);
+  assert.equal((await libraryStreamRes.arrayBuffer()).byteLength, 16);
+
+  const flacBytes = await readFile(
+    path.join(paths.world, WORLD_RELEASES, release.name, sample.name),
+  );
+  const uploadRes = await fetch(
+    `${api.base}/api/playlists/jobs/${uploadJobId}/upload-file?filename=${encodeURIComponent(sample.name)}&mode=missing`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${api.token ?? ""}`,
+        "content-type": "audio/flac",
+      },
+      body: flacBytes,
+    },
+  );
+  assert.equal(uploadRes.status, 200, await uploadRes.text());
+  assert.equal(statusOf(uploadJobId), "done");
 });
 
 test("a failed standalone request can stop daily searches from Activity", async () => {
@@ -412,6 +552,76 @@ async function finishedPlaylistJob(track: Awaited<ReturnType<typeof requestPlayl
   );
 }
 
+const sourceVideoIdFor = (release: ReturnType<typeof worldRelease>, track = 0) => {
+  const index = readWorldManifest(paths.world).findIndex(({ id }) => id === release.id);
+  assert.ok(index >= 0);
+  return worldSongId(index, track);
+};
+
+const playlistSourceJob = (trackName: string) =>
+  until(
+    `${trackName} to finish downloading`,
+    async () => {
+      const [found] = aurralRows(
+        "SELECT status, download_source, source_video_id, final_path FROM download_jobs WHERE track_name = ?",
+        trackName,
+      );
+      return found && FINISHED.includes(String(found.status)) && found;
+    },
+    280_000,
+  );
+
+test("a playlist track with a source video ID downloads that exact video", async () => {
+  await leaveOn((source) => source === "ytdlp");
+  const release = worldRelease(10);
+  const sample = release.files[0];
+  assert.ok(sample);
+  const sourceVideoId = sourceVideoIdFor(release);
+  const trackName = "Wrong Title For Exact Video Lookup";
+  await api.post("/playlists/static-playlists", {
+    name: trackName,
+    tracks: [
+      {
+        artistName: release.artist,
+        trackName,
+        albumName: "Wrong Album",
+        durationMs: sample.durationMs,
+        sourceVideoId,
+      },
+    ],
+  });
+  const job = await playlistSourceJob(trackName);
+  assert.equal(job.status, "done");
+  assert.equal(job.download_source, "ytdlp");
+  assert.equal(job.source_video_id, sourceVideoId);
+  assert.ok(job.final_path);
+});
+
+test("a playlist track falls back to a text search when its source video is gone", async () => {
+  await leaveOn((source) => source === "ytdlp");
+  const release = worldRelease(11);
+  const sample = release.files[0];
+  assert.ok(sample);
+  const missingVideoId = "missing0000";
+  await api.post("/playlists/static-playlists", {
+    name: "Missing source video fallback",
+    tracks: [
+      {
+        artistName: release.artist,
+        trackName: sample.title,
+        albumName: release.album,
+        durationMs: sample.durationMs,
+        sourceVideoId: missingVideoId,
+      },
+    ],
+  });
+  const job = await playlistSourceJob(sample.title);
+  assert.equal(job.status, "done");
+  assert.equal(job.download_source, "ytdlp");
+  assert.equal(job.source_video_id, missingVideoId);
+  assert.ok(job.final_path);
+});
+
 test.skipIf(!available("slskd"))(
   "a playlist track imports the renamed slskd download and leaves the same-sized original alone",
   async () => {
@@ -434,17 +644,43 @@ test.skipIf(!available("slskd"))(
 );
 
 test.skipIf(!available("qbittorrent"))(
-  "a playlist track downloads only its file from a scene release",
+  "each playlist track downloads only its file from the same scene release",
   async () => {
     const release = worldAlbum("Get Ready");
     await leaveOn((source) => source === "qbittorrent");
-    const track = await requestPlaylistTrack(release, release.album, 5);
-    const job = await finishedPlaylistJob(track);
-    assert.deepEqual(job, { status: "done", download_source: "qbittorrent" });
-    const files = await readdir(path.join(paths.downloads, "qbittorrent", release.name));
-    assert.deepEqual(
-      files.filter((file) => file.endsWith(".flac")),
-      ["06-new_order-slow_jam.flac"],
+    const downloaded = async () =>
+      (await readdir(path.join(paths.downloads, "qbittorrent", release.name)))
+        .filter((file) => file.endsWith(".flac"))
+        .sort();
+    const kept: string[] = [];
+    for (const index of [5, 1]) {
+      const track = await requestPlaylistTrack(release, release.album, index);
+      const job = await finishedPlaylistJob(track);
+      assert.deepEqual(job, { status: "done", download_source: "qbittorrent" });
+      const name = release.files[index]?.name;
+      assert.ok(name);
+      kept.push(name);
+      assert.deepEqual(await downloaded(), kept.toSorted());
+    }
+
+    const base = local(ports.qbittorrent);
+    const login = await fetch(`${base}/api/v2/auth/login`, {
+      method: "POST",
+      headers: { referer: base },
+      body: new URLSearchParams(LOGIN),
+    });
+    const torrents = v.parse(
+      v.array(v.object({ name: v.string(), seeding_time_limit: v.number() })),
+      await getJson(`${base}/api/v2/torrents/info`, {
+        headers: {
+          cookie: login.headers.getSetCookie()[0]?.split(";")[0] ?? "",
+        },
+      }),
+    );
+    assert.equal(
+      torrents.find((torrent) => torrent.name === release.name)?.seeding_time_limit,
+      600,
+      "the torrent carries the seed time Prowlarr has for its indexer",
     );
   },
 );

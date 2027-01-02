@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { afterAll, afterEach, beforeEach, test, vi } from "vite-plus/test";
 import {
   cleanupIsolatedState,
@@ -12,6 +11,7 @@ import {
 } from "../helpers/backendTestHarness.ts";
 import { signedInAs } from "../helpers/honoApp.ts";
 import { testUser } from "../helpers/userFixtures.ts";
+import { zip } from "../helpers/zipArchive.ts";
 
 const [
   state,
@@ -20,7 +20,7 @@ const [
   { default: mcpRoutes },
   { pluginsDir },
   { stopAllPlugins },
-  { listPlugins, updatePlugin },
+  { listPlugins },
   {
     checkPluginUpdates,
     fetchOfficialCatalog,
@@ -30,9 +30,6 @@ const [
     unpackPluginArchive,
     updatePluginFromSource,
   },
-  { pendingLidarrConversion, setUpLidarrPlugin },
-  { encryptWithKey },
-  { getSettingsEncryptionKey },
 ] = await setupIsolatedBackend(
   "plugin-install",
   () => import("../../backend/config/db-sqlite.ts"),
@@ -42,54 +39,12 @@ const [
   () => import("../../backend/services/plugins/pluginHost.ts"),
   () => import("../../backend/services/plugins/pluginService.ts"),
   () => import("../../backend/services/plugins/pluginInstaller.ts"),
-  () => import("../../backend/services/lidarrConversionReport.ts"),
-  () => import("../../backend/config/encryption.ts"),
-  () => import("../../backend/db/helpers/settings.ts"),
 );
 
 const admin = signedInAs(testUser(1, { username: "admin", role: "admin" })).route(
   "/",
   pluginRoutes,
 );
-
-function zip(files: Record<string, string>) {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const [name, content] of Object.entries(files)) {
-    const data = Buffer.from(content);
-    const packed = zlib.deflateRawSync(data);
-    const fileName = Buffer.from(name);
-    const fields = (header: Buffer, at: number) => {
-      header.writeUInt16LE(8, at);
-      header.writeUInt32LE(zlib.crc32(data), at + 6);
-      header.writeUInt32LE(packed.length, at + 10);
-      header.writeUInt32LE(data.length, at + 14);
-      header.writeUInt16LE(fileName.length, at + 18);
-    };
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    fields(local, 8);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    fields(central, 10);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, fileName, packed);
-    centrals.push(central, fileName);
-    offset += local.length + fileName.length + packed.length;
-  }
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(Object.keys(files).length, 8);
-  end.writeUInt16LE(Object.keys(files).length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
 
 const manifest = (version: string, id = "box") =>
   JSON.stringify({
@@ -230,85 +185,6 @@ test("a GitHub repo link offers each plugin in it and installs the ones chosen",
       ["crate", "1.1.0", repo],
     ],
   );
-});
-
-test("an install converted from Lidarr sets up the official Lidarr plugin with Lidarr's saved connection", async (t) => {
-  const requested: string[] = [];
-  const server = await createMockHttpServer((request, response) => {
-    requested.push(String(request.url));
-    if (request.url === "/repos/lklynet/aurral-plugins/releases/latest") {
-      response.statusCode = 404;
-      response.end();
-      return;
-    }
-    response.end(
-      zip({
-        "aurral-plugins-1a2b/lidarr/manifest.json": JSON.stringify({
-          id: "lidarr",
-          name: "Lidarr",
-          version: "1.0.0",
-          api: 1,
-          settings: [
-            { key: "url", label: "Lidarr URL", type: "text", required: true },
-            { key: "apiKey", label: "API key", type: "password", required: true },
-            { key: "rootFolder", label: "Root folder for new artists", type: "text" },
-          ],
-          test: true,
-        }),
-        "aurral-plugins-1a2b/lidarr/index.js": `export default {
-          test: ({ settings }) => {
-            if (settings.apiKey !== "key") throw new Error("Lidarr answered HTTP 401");
-            return { message: "Connected" };
-          },
-        };`,
-        "aurral-plugins-1a2b/box/manifest.json": manifest("1.0.0"),
-        "aurral-plugins-1a2b/box/index.js": "export default {};",
-      }),
-    );
-  });
-  t.onTestFinished(server.close);
-  const realFetch = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
-    realFetch(String(input).replace("https://api.github.com", server.url), init),
-  );
-  db.prepare("INSERT INTO settings (key, value) VALUES ('lidarrConversion', ?)").run(
-    JSON.stringify({
-      convertedAt: 1,
-      folders: [],
-      connection: {
-        url: "http://lidarr.test",
-        apiKey: encryptWithKey("old", getSettingsEncryptionKey()),
-        rootFolder: "",
-      },
-    }),
-  );
-  const lidarr = async () => {
-    const { plugins } = await listPlugins();
-    return plugins.map((plugin) => [plugin.id, plugin.enabled, plugin.settings, plugin.sourceUrl]);
-  };
-
-  await assert.rejects(setUpLidarrPlugin(), /HTTP 401/);
-  assert.deepEqual(await lidarr(), [
-    [
-      "lidarr",
-      false,
-      { url: "http://lidarr.test", apiKey: "old" },
-      "https://github.com/lklynet/aurral-plugins",
-    ],
-  ]);
-
-  updatePlugin("lidarr", { settings: { apiKey: "key" } });
-  assert.deepEqual(await setUpLidarrPlugin(), { message: "Connected" });
-  assert.deepEqual(await lidarr(), [
-    [
-      "lidarr",
-      true,
-      { url: "http://lidarr.test", apiKey: "key" },
-      "https://github.com/lklynet/aurral-plugins",
-    ],
-  ]);
-  assert.equal(requested.length, 2);
-  assert.equal(pendingLidarrConversion(), null);
 });
 
 test("the daily check finds newer versions with what they add, and Update all installs them", async (t) => {

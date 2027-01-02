@@ -3,7 +3,7 @@ import { parseResponse } from "hono/client";
 import { useNavigate } from "react-router";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
-import { activityPath } from "../navigation/activityNavConfig";
+import { reviewPath } from "../navigation/activityNavConfig";
 import { queryClient, queryKeys } from "../queryClient";
 import type { ActiveDownloadTrack, DownloadStatus } from "../utils/activeDownloads";
 import { playlistJobsClient } from "../utils/api/clients/playlistJobs";
@@ -119,9 +119,9 @@ export async function retryTrack(jobId: string) {
   }
 }
 
-export function useTrackDownload() {
+export function useTrackDownload(scopeKey?: string | number | null) {
   const { hasFeature } = useAuth();
-  const { trackDownload } = useActiveDownloads();
+  const { trackDownload, isTrackStatePending } = useActiveDownloads(scopeKey);
   const isSubmitting = useSubmittingTrack();
   const { showError } = useToast();
   const navigate = useNavigate();
@@ -133,10 +133,6 @@ export function useTrackDownload() {
     } catch (error) {
       showError(getApiErrorMessage(error, "Couldn’t retry download"));
     }
-  }
-
-  function review(trackName: string | null | undefined) {
-    void navigate(activityPath("review"), { state: { reviewTrack: trackName } });
   }
 
   return (track: ActiveDownloadTrack, onAdd: () => void, saving = false): TrackDownloadAction => {
@@ -151,19 +147,20 @@ export function useTrackDownload() {
         label: trackDownloadActionLabel(status, !!jobId),
         disabled: !jobId,
         onSelect: () => {
-          if (jobId) return blocked ? review(job.trackName) : void retry(jobId);
+          if (jobId) return blocked ? void navigate(reviewPath(job.trackName)) : void retry(jobId);
         },
       };
     }
+    const disabled = Boolean(status) || isTrackStatePending(track);
     return {
       status,
       label: trackDownloadActionLabel(status),
-      disabled: !!status,
+      disabled,
       onSelect: () => {
         cancelScheduledPrepare();
         onAdd();
       },
-      ...(!status &&
+      ...(!disabled &&
         canPrepare && {
           onPrepare: () => scheduleTrackPrepare(track),
           onPrepareNow: () => triggerTrackPrepare(track),

@@ -268,6 +268,9 @@ test("listing titles parse common album file layouts without changing song subti
     ["Evil Genius - CD1 - 01 Off the Boat.flac", "Off the Boat"],
     ["[1.03] Moscow Olympics.flac", "Moscow Olympics"],
     ["Grateful Dead - 01 - Estimated Prophet.flac", "Estimated Prophet"],
+    ["Radiohead_Ok Computer_02_Paranoid Android.flac", "Paranoid Android"],
+    ["Radiohead - OK Computer - 02. Paranoid Android.flac", "Paranoid Android"],
+    ["Radiohead - OK Computer (1997) - 02 Paranoid Android.flac", "Paranoid Android"],
     ["Lost Horizons (01).flac", "Lost Horizons"],
     ["06.flac", null],
   ];
@@ -280,6 +283,9 @@ test("listing titles parse common album file layouts without changing song subti
     ["Track07.mp3", 7],
     ["Audio Track 12.flac", 12],
     ["Track Star.flac", null],
+    ["Radiohead_Ok Computer_02_Paranoid Android.flac", 2],
+    ["Radiohead - OK Computer - 02. Paranoid Android.flac", 2],
+    ["Radiohead - OK Computer (1997) - 02 Paranoid Android.flac", 2],
   ] satisfies [unknown, unknown][]) {
     assert.equal(parseListingTitle(path).trackNumber, trackNumber, path);
   }
@@ -352,6 +358,20 @@ test("a version named at the end of a title is another recording", () => {
       assert.equal(verifyDownloadedRecording(wanted, candidate).decision, "no_match", offered);
     }
   }
+});
+
+test("a release year in an ordinary title note stays part of the title", () => {
+  const wanted = {
+    title: "Love (Summer)",
+    artists: ["X"],
+    durationMs: 200000,
+    releaseYear: 1982,
+  };
+  const result = verifyDownloadedRecording(wanted, {
+    ...wanted,
+    title: "Love (Summer 1982)",
+  });
+  assert.ok(result.titleSimilarity < 1, `${result.titleSimilarity}`);
 });
 
 test("matching live versions compare the song core while retaining variant identity", () => {
@@ -822,5 +842,30 @@ test("dual-script requests and files match across single-script renditions witho
       "no_match",
       `reject verify ${reqTitle} -> ${candTitle}`,
     );
+  }
+});
+
+test("a repeated title keeps its old rule when the list cannot place the request (#2635)", () => {
+  const wanted = {
+    title: "Interlude",
+    artists: ["The Band"],
+    albumName: "Album",
+    durationMs: 200000,
+    trackNumber: 2,
+    albumTrackTitles: ["Opener", "Interlude", "Middle", "Interlude"],
+  };
+  const other = {
+    title: "Interlude",
+    artists: ["The Band"],
+    album: "Album",
+    durationMs: 200000,
+    trackNumber: 4,
+  };
+  assert.equal(verifyDownloadedRecording(wanted, other).decision, "no_match");
+  for (const request of [
+    { ...wanted, discNumber: 2 },
+    { ...wanted, albumTrackTitles: ["Opener", "Middle", "Outro", "Interlude"] },
+  ]) {
+    assert.equal(verifyDownloadedRecording(request, other).decision, "matched");
   }
 });

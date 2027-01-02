@@ -1,5 +1,6 @@
 import path from "node:path";
 import { db } from "../config/db-sqlite.ts";
+import { verifyAndRepairLibraryRollups } from "../config/library-rollups.ts";
 import { asAppError } from "../../lib/errors.ts";
 import { isServiceUnavailable } from "../../lib/http.ts";
 import type { LibraryArtistsRow, DownloadJobsRow } from "../db/rows.ts";
@@ -21,6 +22,7 @@ import {
   getUntaggedLibraryAlbums,
   isLibraryAlbumReleaseGroup,
   noteLibraryAlbumLookup,
+  noteLibraryArtistLookup,
   assignLibraryAlbumReleaseGroup,
   removeLibraryMediaFiles,
   removeMissingLibraryMediaFiles,
@@ -37,12 +39,14 @@ import {
 import { selectAlbumRelease } from "./providers/metadataRanking.ts";
 import type { NormalizedAlbum } from "./providers/metadataMappers.ts";
 import { mapWithConcurrency } from "./discovery/helpers.ts";
-import { COMBINED_ARTIST_CREDIT_PATTERN, isVariousArtistsCredit } from "../../lib/artistCredit.ts";
+import { COMBINED_ARTIST_CREDIT_PATTERN } from "../../lib/artistCredit.ts";
 import { flowPlaylistConfig } from "./playlists/flowPlaylistConfig.ts";
 import { removePlaylistTracksWithoutDownloads } from "./playlists/trackRemoval.ts";
 import { isLibrarySearchIndexDirty, rebuildLibrarySearchIndex } from "./librarySearchIndex.ts";
 import { rebuildLibraryGenreStats } from "./libraryQueryService.ts";
 import { recordCatalogGenres } from "./libraryCatalogGenres.ts";
+import { recordAlbumNames } from "./libraryCatalogNames.ts";
+import { albumTrackArtistNameFor } from "./releaseResolver.ts";
 import type { LibraryScanRequest } from "./libraryScanRequest.ts";
 import { musicbrainzGetArtistNameByMbid } from "./apiClients/index.ts";
 import { matchLibraryArtist } from "./artistMatch.ts";
@@ -265,9 +269,9 @@ function logProviderUnavailable(message: string, error: unknown) {
   });
 }
 
-async function resolveUnmatchedLibraryArtists() {
+async function resolveUnmatchedLibraryArtists(retry: boolean) {
   let changed = false;
-  for (const artist of getUnresolvedLibraryArtists()) {
+  for (const artist of getUnresolvedLibraryArtists({ retry })) {
     let mbid;
     try {
       mbid = await matchLibraryArtist(artist.name, artist.albums);
@@ -278,7 +282,8 @@ async function resolveUnmatchedLibraryArtists() {
       );
       break;
     }
-    if (mbid && assignLibraryArtistMbid(artist.id, mbid)) changed = true;
+    if (!mbid) noteLibraryArtistLookup(artist.id, artist.basis);
+    else if (assignLibraryArtistMbid(artist.id, mbid)) changed = true;
   }
   return changed;
 }
@@ -349,15 +354,13 @@ function storeAlbumTrackListFromMetadata(
     ? chooseLibraryAlbumRelease(album, validMetadata.releases, selectAlbumRelease(validMetadata))
     : null;
   const release = chosen && { ...chosen, title: chosen.title || validMetadata?.title };
-  const artists = new Map<string | null | undefined, string>(
-    (metadata?.artists || []).map((artist) => [artist.id, artist.name]),
-  );
-  const compilation = isVariousArtistsCredit(artists.get(metadata?.artistId), metadata?.artistId);
-  return storeLibraryAlbumTrackList(album.id, {
+  const stored = storeLibraryAlbumTrackList(album.id, {
     release,
     basis: album.basis,
-    artistNameFor: (track) => (compilation ? artists.get(track.artistId) : null) || null,
+    artistNameFor: metadata ? albumTrackArtistNameFor(metadata) : undefined,
   });
+  if (validMetadata) recordAlbumNames(album.releaseGroupMbid, validMetadata);
+  return stored;
 }
 
 async function completeLibraryTrackLists() {
@@ -571,7 +574,7 @@ async function runPostScanReconciliation(
   force: boolean,
   progress: LibraryScanProgressTracker,
 ) {
-  const artistsResolved = await resolveUnmatchedLibraryArtists();
+  const artistsResolved = await resolveUnmatchedLibraryArtists(force);
   progress.step();
   const albumsMatched = await matchUntaggedLibraryAlbums(force);
   progress.step();
@@ -697,11 +700,13 @@ function hasScanChanges(ctx: ResolvedScanContext, state: ScanDerivedState) {
 function finalizeLibraryDerivedIndexes(ctx: ResolvedScanContext, state: ScanDerivedState) {
   const anyChanged = hasScanChanges(ctx, state);
   const searchIndexDirty = isLibrarySearchIndexDirty();
-  if (!anyChanged && !searchIndexDirty) return;
-  if (state.scanFailed || !ctx.searchState.synced || searchIndexDirty) {
-    rebuildLibrarySearchIndex();
+  if (anyChanged || searchIndexDirty) {
+    if (state.scanFailed || !ctx.searchState.synced || searchIndexDirty) {
+      rebuildLibrarySearchIndex();
+    }
+    if (anyChanged && !ctx.targeted) rebuildLibraryGenreStats();
   }
-  if (anyChanged && !ctx.targeted) rebuildLibraryGenreStats();
+  if (!ctx.targeted) verifyAndRepairLibraryRollups(db, { full: true });
 }
 
 async function reconcileScannedLibrary(ctx: ResolvedScanContext) {

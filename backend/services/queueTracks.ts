@@ -14,7 +14,7 @@ import { findAlbumForTrack, resolveLibraryTracks } from "./libraryTrackLookup.ts
 import type { PlaylistTrackInput } from "./playlists/playlistTracks.ts";
 import { buildPublicLibrary } from "./publicLibrary.ts";
 
-export type QueueTrackRecord = {
+type QueueTrackRecord = {
   id: number;
   title: string | null;
   artistName: string | null;
@@ -32,6 +32,7 @@ export type QueueTrackRecord = {
   streamFormat?: string | null;
   quality?: { quality?: { name?: string | null } | null; audioFormat?: string | null } | null;
   durationMs?: number | null;
+  lufs?: number | null;
   trackArtworkUrl: string | null;
   albumCoverUrl: string | null;
 };
@@ -85,6 +86,7 @@ export function buildQueueTrack(record: QueueTrackRecord) {
     streamFormat: firstTruthy(record.streamFormat),
     quality: firstTruthy(record.quality?.quality?.name, record.quality?.audioFormat),
     durationMs: orNull(record.durationMs),
+    ...(record.lufs != null && { lufs: record.lufs }),
     artistMbid: performer.mbid,
     ...(artistMbids && { artistMbids }),
     albumMbid: firstTruthy(record.albumReleaseGroupMbid, record.albumMbid),
@@ -145,6 +147,7 @@ function buildQueueTrackFromLibraryEntry(
     streamFormat: firstTruthy(file.format),
     quality: orNull(file.quality),
     durationMs: orNull(file.durationMs),
+    lufs: file.lufs,
     trackArtworkUrl: "artworkUrl" in track ? track.artworkUrl : null,
     albumCoverUrl: album.coverUrl,
   });
@@ -180,7 +183,7 @@ export function toQueueTracks(trackIds: number[], fileIds?: Map<number, number>)
   });
 }
 
-export type ArtistAppearsOnTrack = ReturnType<typeof buildQueueTrack> & {
+type ArtistAppearsOnTrack = ReturnType<typeof buildQueueTrack> & {
   albumArtist: string | null;
 };
 
@@ -275,6 +278,7 @@ export function getArtistAppearsOnTracks({
           streamFormat: firstTruthy(file.format),
           quality: orNull(file.quality),
           durationMs: orNull(file.durationMs),
+          lufs: file.lufs,
           trackArtworkUrl: customTrack
             ? buildCustomArtworkUrl("track", track.id, customTrack)
             : null,
@@ -381,6 +385,7 @@ function ownedQueueTrack(
     streamFormat: file.format,
     quality: file.quality,
     durationMs: file.durationMs,
+    lufs: file.lufs,
     trackArtworkUrl: trackArtworkFor(library, track.id),
     albumCoverUrl: albumCoverFor(library, album.id, albumVersion),
   });

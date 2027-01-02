@@ -98,7 +98,7 @@ export const jobAlbumConflicts = (
 type PlaylistJobMatchFields = Pick<
   JobSummary,
   "artistName" | "trackName" | "albumName" | "albumMbid" | "trackMbid"
-> & { durationMs?: number | null };
+> & { durationMs?: number | null; sourceVideoId?: string | null };
 
 const playlistTrackMbid = (track: PlaylistTrackInput) =>
   String(track.trackMbid ?? track.recordingMbid ?? track.recordingId ?? track.mbid ?? "").trim();
@@ -317,16 +317,13 @@ function linkTrackToJobInTransaction({
   const existing = referenced ?? bestLibraryJob(index, track);
   if (existing) {
     keepFor(existing, startedByPlaylist);
-    // Jobs are shared, so whoever named the video first keeps it.
-    if (track.youtubeId && !downloadTracker.getJob(existing.id)?.youtubeId) {
-      downloadTracker.setYoutubeId(existing.id, track.youtubeId);
-    }
+    downloadTracker.fillSourceVideoId(existing.id, track.sourceVideoId);
+    existing.sourceVideoId ||= track.sourceVideoId ?? null;
     if (download && existing !== referenced && canRequeue(existing)) queued.add(existing.id);
     return { reused: true, linkedTrack: { ...track, canonicalJobId: existing.id } };
   }
-  const jobId = downloadTracker.addJob(track, LIBRARY, { saved: true, cause });
+  const jobId = downloadTracker.addJob(track, LIBRARY, { saved: true, startedByPlaylist, cause });
   if (!jobId) return { reused: false, linkedTrack: track };
-  if (startedByPlaylist) downloadTracker.setStartedByPlaylist(jobId, startedByPlaylist);
   createdJobIds.push(jobId);
   if (download) queued.add(jobId);
   indexJobSummary(index, jobId);
@@ -391,6 +388,7 @@ export async function linkTracksToLibrary(
   const queued = new Set<string>();
   const createdJobIds: string[] = [];
   let reusedCount = 0;
+  let stagedRevision: number | undefined;
   try {
     db.transaction(() => {
       for (const [i, track] of tracks.entries()) {
@@ -408,6 +406,7 @@ export async function linkTracksToLibrary(
         if (result.reused) reusedCount += 1;
         linked.push(result.linkedTrack);
       }
+      if (queued.size > 1) stagedRevision = downloadTracker.getRevision();
     })();
   } catch (error) {
     await discardLibraryJobs(createdJobIds);
@@ -421,9 +420,22 @@ export async function linkTracksToLibrary(
     createdJobIds,
     commit<T>(save: () => T) {
       try {
+        // Read the history inputs between the two writes. Other connections can
+        // save here, and we check the jobs revision again under the write lock.
+        const fresh =
+          stagedRevision !== undefined && queuedJobIds.every((id, i) => id === createdJobIds[i])
+            ? {
+                revision: stagedRevision,
+                jobs: queuedJobIds.map((id) => downloadTracker.getJob(id)),
+              }
+            : null;
         return db.transaction(() => {
           const saved = save();
           if (saved === null) return saved;
+          if (fresh && downloadTracker.queueNewLibraryJobs(queuedJobIds, fresh.revision)) {
+            for (const job of fresh.jobs) recordTrackJobQueued(job, requester);
+            return saved;
+          }
           for (const id of queuedJobIds) {
             const job = downloadTracker.getJob(id);
             if (job && requeue(job, cause))

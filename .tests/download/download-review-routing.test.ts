@@ -6,12 +6,11 @@ import path from "node:path";
 import { watch } from "node:fs";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { parseFile } from "music-metadata";
+import { parseFile } from "music-metadata/node";
 
 import {
   setupIsolatedBackend,
   cleanupIsolatedState,
-  createMockHttpServer,
   resetDatabase,
 } from "../helpers/backendTestHarness.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
@@ -25,13 +24,11 @@ const [
   { downloadTracker },
   { ytdlpSource, isYtdlpLiveResult },
   { usenetSource, downloadedAudioFiles },
-  { deemixSource },
   { dbOps, userOps },
   { db },
   pipelineHelpersModule,
   ,
   downloadWorkerModule,
-  cancellationModule,
   { processPipelinePayload },
   { getDownloadClient },
   { getScheduledLibraryScanJobId, scanRegistrySchema },
@@ -43,13 +40,11 @@ const [
   () => import("../../backend/services/downloadJobs/downloadTracker.ts"),
   () => import("../../backend/services/ytdlpSource.ts"),
   () => import("../../backend/services/usenetSource.ts"),
-  () => import("../../backend/services/deemixSource.ts"),
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/config/db-sqlite.ts"),
   () => import("../../backend/services/pipelineHelpers.ts"),
   () => import("../../backend/services/playlists/playlistManager.ts"),
   () => import("../../backend/services/downloadJobs/downloadWorker.ts"),
-  () => import("../../backend/services/downloadJobs/downloadCancellation.ts"),
   () => import("../../backend/services/downloadPipeline.ts"),
   () => import("../../backend/services/download/downloadClientSettings.ts"),
   () => import("../../backend/services/libraryScanWorker.ts"),
@@ -61,7 +56,6 @@ const [
 const { blockPipelineJobForReview, finalizePipelineJobSuccess } = pipelineHelpersModule;
 
 const { downloadWorker, startWorkerIfPending } = downloadWorkerModule;
-const { cancelDownloadJob } = cancellationModule;
 
 test("yt-dlp keeps ordinary not-live results and excludes live statuses", () => {
   assert.equal(isYtdlpLiveResult({ liveStatus: "not_live" }), false);
@@ -143,7 +137,7 @@ test("yt-dlp searches a compilation track by its own artist and reverses an empt
 });
 
 test("Usenet file collection only scans the current history directory", async () => {
-  const sharedRoot = path.join(process.env.DOWNLOAD_FOLDER!, "usenet-shared-root");
+  const sharedRoot = path.join(process.env.LIBRARY_FOLDER!, "usenet-shared-root");
   const currentRoot = path.join(sharedRoot, "current-release");
   const unrelatedPath = path.join(sharedRoot, "unrelated.mp3");
   const currentPath = path.join(currentRoot, "current.mp3");
@@ -158,46 +152,6 @@ test("Usenet file collection only scans the current history directory", async ()
     assert.deepEqual(await downloadedAudioFiles({}, "nzbget"), []);
   } finally {
     await rm(sharedRoot, { recursive: true, force: true });
-  }
-});
-
-test("a cancelled deemix download leaves the file deemix saved in the Library untouched", async () => {
-  const filePath = path.join(process.env.WEEKLY_FLOW_FOLDER!, "existing-library-song.mp3");
-  await writeOneSecondMp3(filePath);
-  const jobId = createTrackedJob(
-    downloadTracker,
-    { artistName: "Artist Name", trackName: "Correct Track", albumName: "Album Name" },
-    "deemix-source-safety",
-  );
-  downloadTracker.setDownloading(jobId);
-  const server = await createMockHttpServer((req, res) => {
-    req.resume();
-    const queue = new URL(req.url!, "http://deemix.test").pathname === "/api/getQueue";
-    if (queue) cancelDownloadJob(jobId);
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify(
-        queue
-          ? { queue: { track_1_1: { status: "completed", files: [{ path: filePath }] } } }
-          : { result: true },
-      ),
-    );
-  });
-
-  try {
-    dbOps.updateSettings({
-      integrations: { deemix: { enabled: true, url: server.url, bitrate: 1 } },
-    });
-    const result = await processSourcePipelinePayload(
-      { phase: "poll", source: "deemix", jobId, pendingId: "track_1_1" },
-      deemixSource,
-      { failOrTryNextSource: failIfPipelineFallsThrough },
-    );
-
-    assert.equal(result, null);
-    await access(filePath);
-  } finally {
-    await server.close();
   }
 });
 
@@ -218,7 +172,7 @@ test("pipeline completion queues only committed files and settling does not expa
       { artistName: "Artist", trackName: playlistType },
       playlistType,
     );
-    const filePath = path.join(process.env.DOWNLOAD_FOLDER!, "Artist", `${playlistType}.flac`);
+    const filePath = path.join(process.env.LIBRARY_FOLDER!, "Artist", `${playlistType}.flac`);
     committedPaths.push(filePath);
     await finalizePipelineJobSuccess({
       downloadTracker,
@@ -237,6 +191,25 @@ test("pipeline completion queues only committed files and settling does not expa
   assert.deepEqual(registry.changedPaths, committedPaths);
   assert.notEqual(registry.force, true);
   assert.equal(registry.includeReadOnly, false);
+});
+
+test("a finished download has its loudness measured before anyone plays it", async () => {
+  const filePath = await writeAudioFixture(
+    path.join(process.env.LIBRARY_FOLDER!, "Loudness Artist", "Track.flac"),
+  );
+  const jobId = createTrackedJob(
+    downloadTracker,
+    { artistName: "Loudness Artist", trackName: "Track" },
+    "library",
+  );
+  await finalizePipelineJobSuccess({
+    downloadTracker,
+    job: trackedJob(downloadTracker, jobId),
+    committedFinalPath: filePath,
+  });
+  await vi.waitFor(() =>
+    assert.ok(db.prepare("SELECT 1 FROM audio_loudness WHERE path = ?").get(filePath)),
+  );
 });
 
 const writeOneSecondMp3 = (
@@ -265,10 +238,6 @@ function addDurationMismatchJob(playlistId: string) {
   return jobId;
 }
 
-async function failIfPipelineFallsThrough(): Promise<never> {
-  assert.fail("blocked download fell through to source retry");
-}
-
 async function assertReviewable(jobId: string, source: string) {
   const job = trackedJob(downloadTracker, jobId);
   assert.equal(job.status, "blocked");
@@ -278,7 +247,7 @@ async function assertReviewable(jobId: string, source: string) {
   return job.stagingPath;
 }
 
-const downloadSourceIds = ["slskd", "deemix", "ytdlp", "nzbget", "sabnzbd"] as const;
+const downloadSourceIds = ["slskd", "ytdlp", "nzbget", "sabnzbd"] as const;
 
 function useOnlySources(
   t: import("vite-plus/test").TestContext,
@@ -475,7 +444,7 @@ async function untilNextDownload(payload: SourcePayload, helpers: SourceHelpers)
 }
 
 test("Usenet tries its other releases before sending a file to review", async () => {
-  const completedDir = path.join(process.env.DOWNLOAD_FOLDER!, "usenet-complete");
+  const completedDir = path.join(process.env.LIBRARY_FOLDER!, "usenet-complete");
   const releaseDir = (name: string) => path.join(completedDir, name);
   await writeOneSecondMp3(path.join(releaseDir("first"), "01 Correct Track.mp3"));
   await writeOneSecondMp3(path.join(releaseDir("second"), "01 Correct Track.mp3"));
@@ -521,14 +490,14 @@ test("Usenet tries its other releases before sending a file to review", async ()
 });
 
 test("an automatic Usenet upgrade drops a file it cannot verify and keeps the Library copy", async () => {
-  const completedDir = path.join(process.env.DOWNLOAD_FOLDER!, "usenet-upgrade-complete");
+  const completedDir = path.join(process.env.LIBRARY_FOLDER!, "usenet-upgrade-complete");
   const candidatePath = path.join(completedDir, "release", "01 Correct Track.flac");
   await writeAudioFixture(candidatePath, {
     input: "anullsrc=r=44100:cl=stereo",
     seconds: 1,
     tags: { title: "Correct Track", artist: "Artist Name" },
   });
-  const originalPath = path.join(process.env.DOWNLOAD_FOLDER!, "upgrade-original.mp3");
+  const originalPath = path.join(process.env.LIBRARY_FOLDER!, "upgrade-original.mp3");
   await writeOneSecondMp3(originalPath);
   finishedNzbs({ 1: path.dirname(candidatePath) });
   const sourceJobId = addDurationMismatchJob("usenet-upgrade");
@@ -571,8 +540,8 @@ test("an automatic Usenet upgrade drops a file it cannot verify and keeps the Li
 });
 
 test("upgrade duration mismatches remain available for review", async () => {
-  const originalPath = path.join(process.env.DOWNLOAD_FOLDER!, "original.mp3");
-  const candidatePath = path.join(process.env.DOWNLOAD_FOLDER!, "candidate.mp3");
+  const originalPath = path.join(process.env.LIBRARY_FOLDER!, "original.mp3");
+  const candidatePath = path.join(process.env.LIBRARY_FOLDER!, "candidate.mp3");
   await writeOneSecondMp3(originalPath);
   await writeOneSecondMp3(candidatePath);
 
@@ -610,61 +579,6 @@ test("upgrade duration mismatches remain available for review", async () => {
     .find((entry) => entry.metadata?.jobId === upgradeJobId && entry.status === "blocked");
   assert.equal(blockedHistory?.metadata?.sourceFilename, path.basename(candidatePath));
   await access(candidatePath);
-});
-
-test("deemix drops its queue entry once a track it finished goes to review", async (t) => {
-  useOnlySources(t, "deemix");
-  const removed: (string | null)[] = [];
-  const filePath = path.join(
-    process.env.DOWNLOAD_FOLDER!,
-    "deemix-complete",
-    "Artist Name - Correct Track.mp3",
-  );
-  await writeOneSecondMp3(filePath);
-  const server = await createMockHttpServer((req, res) => {
-    req.resume();
-    const url = new URL(req.url!, "http://deemix.test");
-    if (url.pathname === "/api/removeFromQueue") removed.push(url.searchParams.get("uuid"));
-    const queue = removed.length
-      ? {}
-      : { track_1_1: { status: "completed", files: [{ path: filePath }] } };
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(url.pathname === "/api/getQueue" ? { queue } : { result: true }));
-  });
-
-  try {
-    dbOps.updateSettings({
-      integrations: { deemix: { enabled: true, url: server.url, bitrate: 1 } },
-    });
-    const jobId = addDurationMismatchJob("deemix-review");
-    assert.ok(jobId != null);
-    downloadTracker.updateDownloadMetadata(jobId, {
-      downloadSource: "deemix",
-      downloadClient: "deemix",
-      downloadClientId: "track_1_1",
-      releaseGuid: "1",
-      remoteFilename: "Correct Track",
-    });
-
-    let step: Awaited<ReturnType<typeof processPipelinePayload>> = {
-      phase: "poll",
-      source: "deemix",
-      jobId,
-      pendingId: "track_1_1",
-      destination: "deemix-review/Artist Name/Album Name",
-      candidates: [
-        { raw: { id: "1", title: "Correct Track", artist: "Artist Name", album: "Album Name" } },
-      ],
-      candidateIndex: 0,
-    };
-    while (isStepFrom(step, "deemix")) step = await processPipelinePayload(step);
-
-    assert.equal(step, null);
-    await assertReviewable(jobId, "deemix");
-    assert.deepEqual(removed, ["track_1_1"]);
-  } finally {
-    await server.close();
-  }
 });
 
 test("Soulseek tries the other candidates before sending a file to review", async (t) => {
@@ -957,7 +871,7 @@ test("denying a review removes its file and yt-dlp folder but leaves a Library f
     "deny-cleanup",
     "Artist Name - Correct Track.mp3",
   );
-  await review(inLibrary, "deemix");
+  await review(inLibrary, "plugin:tapes");
   await access(inLibrary);
 });
 

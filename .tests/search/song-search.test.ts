@@ -92,11 +92,11 @@ test("a recording takes the id of the upload of the same length, title and artis
       artistName,
       durationMs,
     });
-  const upload = (key: string, youtubeId: string, durationMs: number, title?: string) =>
+  const upload = (key: string, sourceVideoId: string, durationMs: number, title?: string) =>
     song({
       key,
       source: "youtube",
-      youtubeId,
+      sourceVideoId,
       durationMs,
       title: title ?? "While My Guitar Gently Weeps",
       artistName: "Prince, Tom Petty",
@@ -111,7 +111,7 @@ test("a recording takes the id of the upload of the same length, title and artis
     upload("up-wrong-title", "wrongTITLE1", 380000, "Something Else Entirely"),
   ]);
   assert.deepEqual(
-    rows.map((row) => [row.key, row.youtubeId ?? null]),
+    rows.map((row) => [row.key, row.sourceVideoId ?? null]),
     [
       ["rec-380", "dWRCooFKk3c"],
       ["rec-374", null],
@@ -131,11 +131,11 @@ test("a recording with no length takes the first upload that names every credite
   ) => song({ key, source: "musicbrainz", title, artistName, durationMs: null });
   const upload = (
     key: string,
-    youtubeId: string,
+    sourceVideoId: string,
     artistName: string,
     title: string,
     durationMs = 300000,
-  ) => song({ key, source: "youtube", youtubeId, artistName, title, durationMs });
+  ) => song({ key, source: "youtube", sourceVideoId, artistName, title, durationMs });
   const uploads = [
     upload(
       "up-liveaid",
@@ -167,7 +167,7 @@ test("a recording with no length takes the first upload that names every credite
   ];
   const rows = pairRecordingsWithVideos([recording("rec", "Robert Plant and Queen"), ...uploads]);
   assert.deepEqual(
-    rows.map((row) => [row.key, row.youtubeId ?? null, row.durationMs ?? null]),
+    rows.map((row) => [row.key, row.sourceVideoId ?? null, row.durationMs ?? null]),
     [
       ["rec", "VgCKs9qxO1Q", 356000],
       ["up-liveaid", "LIVEAID0001", 232000],
@@ -181,7 +181,7 @@ test("a recording with no length takes the first upload that names every credite
     uploads[2]!,
   ]);
   assert.deepEqual(
-    alone.map((row) => [row.key, row.youtubeId ?? null]),
+    alone.map((row) => [row.key, row.sourceVideoId ?? null]),
     [
       ["rec", null],
       ["up-liveaid", "LIVEAID0001"],
@@ -194,7 +194,7 @@ test("a recording with no length takes the first upload that names every credite
     uploads[3]!,
   ]);
   assert.deepEqual(
-    lengthKnown.map((row) => [row.key, row.youtubeId ?? null]),
+    lengthKnown.map((row) => [row.key, row.sourceVideoId ?? null]),
     [
       ["rec-len", "VgCKs9qxO1Q"],
       ["up-second", "SECOND00001"],

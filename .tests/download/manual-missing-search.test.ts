@@ -9,6 +9,7 @@ import {
   resetDatabase,
 } from "../helpers/backendTestHarness.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
+import type { PipelinePayload } from "../../backend/services/downloadPipeline.ts";
 
 const [
   isolatedState,
@@ -63,9 +64,9 @@ test("manual search exposes opaque result ids and binds the selection to its use
   const response = searchService.storeManualMissingSearch({
     jobId: "job-1",
     actorId: "user-1",
-    sourceOption: { id: "deemix", label: "deemix", source: "deemix", input: null },
+    sourceOption: { id: "ytdlp", label: "ytdlp", source: "ytdlp", input: null },
     query: "An Artist A Song",
-    found: [{ raw, selection: { source: "deemix", candidate: { raw } } }],
+    found: [{ raw, selection: { source: "ytdlp", candidate: { raw } } }],
   });
 
   assert.equal(response.results.length, 1);
@@ -88,7 +89,7 @@ test("manual search exposes opaque result ids and binds the selection to its use
     jobId: "job-1",
     actorId: "user-1",
   });
-  assert.equal(selection.source, "deemix");
+  assert.equal(selection.source, "ytdlp");
   assert.equal(selection.mode, "missing");
   assert.equal(selection.playlistId, null);
   assert.deepEqual(selection.candidate, { raw });
@@ -114,8 +115,15 @@ test("manual search exposes opaque result ids and binds the selection to its use
   );
 });
 
+// The real queue would start yt-dlp on any computer that has it.
+const queuedBy = () => {
+  const queued: PipelinePayload[] = [];
+  const tracker = new DownloadTracker({ enqueuePipeline: (payload) => queued.push(payload) });
+  return { tracker, queued };
+};
+
 test("manual selection queues only the exact selected candidate", async () => {
-  const tracker = new DownloadTracker();
+  const { tracker, queued } = queuedBy();
   const jobId = createTrackedJob(
     tracker,
     { artistName: "An Artist", trackName: "A Song" },
@@ -132,15 +140,15 @@ test("manual selection queues only the exact selected candidate", async () => {
     },
   };
 
-  assert.equal(await tracker.enqueueManualSelection(jobId, { source: "deemix", candidate }), true);
-  const { downloadPipelineQueue } = await import("../../backend/services/jobs/queues.ts");
-  const queued = downloadPipelineQueue.list().find((entry) => entry.payload?.jobId === jobId);
-  assert.ok(queued?.payload != null);
-  assert.equal(queued.payload.phase, "download");
-  assert.equal(queued.payload.source, "deemix");
-  assert.equal(queued.payload.manualSelection, true);
-  assert.deepEqual(queued.payload.allowedSources, ["deemix"]);
-  assert.deepEqual(queued.payload.candidates, [candidate]);
+  assert.equal(await tracker.enqueueManualSelection(jobId, { source: "ytdlp", candidate }), true);
+  assert.equal(queued.length, 1);
+  const payload = requireFixture(queued[0]);
+  assert.equal(payload.jobId, jobId);
+  assert.equal(payload.phase, "download");
+  assert.equal(payload.source, "ytdlp");
+  assert.equal(payload.manualSelection, true);
+  assert.deepEqual(payload.allowedSources, ["ytdlp"]);
+  assert.deepEqual("candidates" in payload && payload.candidates, [candidate]);
 });
 
 test("failed manual queue handoff keeps the job failed and available to retry", async () => {
@@ -158,7 +166,7 @@ test("failed manual queue handoff keeps the job failed and available to retry", 
   tracker.setFailed(jobId, "Automatic search found nothing");
 
   const queued = await tracker.enqueueManualSelection(jobId, {
-    source: "deemix" as const,
+    source: "ytdlp" as const,
     candidate: { raw: { id: "chosen", title: "A Song", artist: "An Artist" } },
   });
 
@@ -168,8 +176,8 @@ test("failed manual queue handoff keeps the job failed and available to retry", 
   assert.equal(tracker.isSlskdDispatched(jobId), false);
 });
 
-test("manual replacement queues the exact candidate without changing the current track first", async () => {
-  const tracker = new DownloadTracker();
+test("manual replacement queues the exact candidate without changing the current track first", () => {
+  const { tracker, queued } = queuedBy();
   const sourceJobId = createTrackedJob(
     tracker,
     {
@@ -186,7 +194,7 @@ test("manual replacement queues the exact candidate without changing the current
 
   assert.equal(
     tracker.enqueueManualReplacementSelection(sourceJobId, {
-      source: "deemix" as const,
+      source: "ytdlp" as const,
       candidate,
     }),
     true,
@@ -197,14 +205,12 @@ test("manual replacement queues the exact candidate without changing the current
   const replacement = tracker.findActiveUpgradeJob(trackedJob(tracker, sourceJobId));
   assert.ok(replacement);
   assert.equal(replacement.manualReplacementSearch, true);
-  const { downloadPipelineQueue } = await import("../../backend/services/jobs/queues.ts");
-  const queued = downloadPipelineQueue
-    .list()
-    .find((entry) => entry.payload?.jobId === replacement.id);
-  assert.ok(queued?.payload != null);
-  assert.equal(queued.payload.manualSelection, true);
-  assert.deepEqual(queued.payload.allowedSources, ["deemix"]);
-  assert.deepEqual(queued.payload.candidates, [candidate]);
+  assert.equal(queued.length, 1);
+  const payload = requireFixture(queued[0]);
+  assert.equal(payload.jobId, replacement.id);
+  assert.equal(payload.manualSelection, true);
+  assert.deepEqual(payload.allowedSources, ["ytdlp"]);
+  assert.deepEqual("candidates" in payload && payload.candidates, [candidate]);
 });
 
 test("failed manual replacement handoff leaves the current track intact", () => {
@@ -226,7 +232,7 @@ test("failed manual replacement handoff leaves the current track intact", () => 
 
   assert.equal(
     tracker.enqueueManualReplacementSelection(sourceJobId, {
-      source: "deemix" as const,
+      source: "ytdlp" as const,
       candidate: { raw: { id: "chosen-replacement", title: "Current Song", artist: "An Artist" } },
     }),
     false,
@@ -244,10 +250,10 @@ test("manual pipeline failures cannot fall back to another source", () => {
       jobId: "job-1",
       phase: "download",
       manualSelection: true,
-      source: "deemix" as const,
-      allowedSources: ["deemix"],
+      source: "ytdlp" as const,
+      allowedSources: ["ytdlp"],
     },
-    "deemix",
+    "ytdlp",
     "download failed",
   );
   assert.equal(next, null);
@@ -255,7 +261,7 @@ test("manual pipeline failures cannot fall back to another source", () => {
 
 test("unexpected manual download errors fail once instead of entering worker retry", async () => {
   const failures: {
-    failedPayload: import("../../backend/services/downloadPipeline.ts").PipelinePayload;
+    failedPayload: PipelinePayload;
     message: string;
   }[] = [];
   const payload = {
@@ -363,7 +369,7 @@ test("manual selection trusts the chosen track identity after technical audio ch
     request: { artistName: "Expected Artist", trackName: "Expected Song", durationMs: 240000 },
     candidate: { raw: { id: "manually-selected" } },
     filePath: "selected.mp3",
-    source: "deemix" as const,
+    source: "ytdlp" as const,
     options: { manualSelection: true, parseFile: async () => parsed },
   });
   assert.equal(validation.valid, true);
@@ -373,7 +379,7 @@ test("manual selection trusts the chosen track identity after technical audio ch
   const unreadable = await postDownloadValidator.validateDownloadedTrackFile({
     request: { artistName: "Expected Artist", trackName: "Expected Song" },
     filePath: "broken.mp3",
-    source: "deemix" as const,
+    source: "ytdlp" as const,
     options: {
       manualSelection: true,
       parseFile: async () => {
@@ -462,7 +468,15 @@ test("manual search offers Usenet a search text and hands the typed text to it",
   assert.ok(usenetSource.manualInput?.label);
   assert.deepEqual(
     searchService.getManualDownloadSources(job, "missing").find(({ id }) => id === "usenet"),
-    { id: "usenet", label: "Usenet", source: "usenet", input: usenetSource.manualInput },
+    {
+      id: "usenet",
+      label: "Usenet",
+      source: "usenet",
+      kind: "album",
+      defaultQuery: "Erika Beispiel Der Leuchtturm",
+      supportsUrl: false,
+      input: usenetSource.manualInput,
+    },
   );
   for (const input of ["  Der Leuchtturm  ", "   "]) {
     await searchService.createManualMissingSearch({
@@ -533,77 +547,337 @@ test("manual Soulseek search retains ownership after an uncertain creation respo
   }
 });
 
-test("manual deemix search falls back to artist aliases and title-only queries when mixed-script search is empty (#2426)", async (t) => {
-  const { deemixSource } = await import("../../backend/services/deemixSource.ts");
+test("manual search supports custom queries and ranks Soulseek results before capping", async (t) => {
+  dbOps.updateSettings({
+    integrations: {
+      slskd: { enabled: true, url: "http://slskd.local", apiKey: "key" },
+      ytdlp: { enabled: false },
+    },
+  });
   const { getDownloadClient } =
     await import("../../backend/services/download/downloadClientSettings.ts");
-  const deemix = getDownloadClient("deemix");
-  const queries: string[] = [];
-  vi.spyOn(deemix, "search").mockImplementation(async (query: string) => {
-    queries.push(query);
-    if (query === "Grazhdanskaya Oborona Дембельская Лунный переворот") {
-      return [
-        {
-          id: "dz-cover",
-          title: "Дембельская (Acoustic Cover)",
-          artist: "Random Cover Band",
-          album: "Tribute Covers",
-          albumId: "dz-alb-cover",
-          albumUrl: "https://www.deezer.com/album/cover",
-          durationSec: 220,
-          url: "https://www.deezer.com/track/cover",
-          readable: true,
-        },
-      ];
-    }
-    if (query === 'artist:"Grazhdanskaya Oborona" track:"Дембельская"') {
-      throw new Error("deemix search timeout");
-    }
-    if (query === 'artist:"Гражданская Оборона" track:"Дембельская"') {
-      return [
-        {
-          id: "dz-1",
-          title: "Дембельская",
-          artist: "Гражданская Оборона",
-          album: "Лунный переворот",
-          albumId: "dz-alb-1",
-          albumUrl: "https://www.deezer.com/album/1",
-          durationSec: 185,
-          url: "https://www.deezer.com/track/1",
-          readable: true,
-        },
-      ];
-    }
-    return [];
-  });
+  const slskd = getDownloadClient("slskd");
+  const searchSpy = vi.spyOn(slskd, "searchQuery").mockResolvedValue([
+    {
+      user: "slow-queued",
+      file: "Music/Other/01 Random Track.mp3",
+      bitRate: 128,
+      bitrate: 128,
+      bitDepth: null,
+      sampleRate: null,
+      length: 420,
+      size: 3_000_000,
+      slots: 0,
+      queueLength: 180,
+      speed: 20_000,
+      extension: "mp3",
+      locked: false,
+      isLocked: false,
+    },
+    {
+      user: "fast-flac",
+      file: "Lossless/Radiohead/OK Computer/02 Paranoid Android.flac",
+      bitRate: null,
+      bitrate: null,
+      bitDepth: 24,
+      sampleRate: 96000,
+      length: 383,
+      size: 85_000_000,
+      slots: 1,
+      queueLength: 0,
+      speed: 2_500_000,
+      extension: "flac",
+      locked: false,
+      isLocked: false,
+    },
+  ]);
   t.onTestFinished(() => {
     vi.restoreAllMocks();
   });
 
-  const results = await deemixSource.tracks.manualSearch({
-    artistName: "Grazhdanskaya Oborona",
-    artistAliases: ["Гражданская Оборона"],
-    trackName: "Дембельская",
-    albumName: "Лунный переворот",
+  const tracker = trackerModule.downloadTracker;
+  const jobId = createTrackedJob(
+    tracker,
+    {
+      artistName: "Radiohead",
+      trackName: "Paranoid Android",
+      albumName: "OK Computer",
+      durationMs: 383_000,
+    },
+    "manual-test",
+  );
+  tracker.setFailed(jobId, "Automatic search found nothing");
+  const job = trackedJob(tracker, jobId);
+
+  const sourceOption = searchService
+    .getManualDownloadSources(job, "missing")
+    .find(({ id }) => id === "slskd");
+  assert.equal(sourceOption?.defaultQuery, "Radiohead Paranoid Android");
+  assert.ok(sourceOption?.input);
+
+  const response = await searchService.createManualMissingSearch({
+    job,
+    sourceId: "slskd",
+    actorId: "user-1",
+    input: "Paranoid Android 24bit",
+  });
+  assert.equal(searchSpy.mock.calls[0]?.[0], "Paranoid Android 24bit");
+  assert.equal(response.totalFound, 2);
+  assert.equal(response.results[0]?.title, "02 Paranoid Android.flac");
+  assert.equal(response.results[0]?.format, "FLAC");
+  assert.equal(response.results[0]?.qualityRank, 100);
+  assert.equal(response.results[0]?.freeSlot, true);
+  assert.equal(response.results[0]?.bitDepth, 24);
+  assert.equal(response.results[0]?.sampleRate, 96000);
+  assert.ok(response.results[0]?.details.includes("24-bit / 96 kHz"));
+  assert.ok(response.results[1]?.details.includes("Queue: 180"));
+});
+
+test("manual yt-dlp search accepts single YouTube links, rejects playlists/hosts, and merges songs with videos", async (t) => {
+  const { ytdlpSource } = await import("../../backend/services/ytdlpSource.ts");
+  const { parseYoutubeVideoUrl } = await import("../../backend/services/ytdlpClient.ts");
+  const { youtubeSongSearch } = await import("../../backend/services/apiClients/youtube.ts");
+  const { getDownloadClient } =
+    await import("../../backend/services/download/downloadClientSettings.ts");
+  const ytdlp = getDownloadClient("ytdlp");
+
+  assert.deepEqual(parseYoutubeVideoUrl("https://youtu.be/dQw4w9WgXcQ?si=abc"), {
+    id: "dQw4w9WgXcQ",
+    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    isMusic: false,
+  });
+  assert.deepEqual(
+    parseYoutubeVideoUrl("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"),
+    {
+      id: "dQw4w9WgXcQ",
+      url: "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+      isMusic: true,
+    },
+  );
+  assert.equal(parseYoutubeVideoUrl("https://www.youtube.com/playlist?list=PL123"), null);
+  assert.equal(parseYoutubeVideoUrl("https://evil.example/watch?v=dQw4w9WgXcQ"), null);
+
+  const track = {
+    artistName: "The Cheetah Girls",
+    artistAliases: [],
+    trackName: "Cheetah Sisters",
+    albumName: "Disney Classics",
     artistMbid: null,
     albumMbid: null,
     releaseMbid: null,
     trackMbid: null,
     recordingMbidAliases: [],
     youtubeId: null,
-    releaseYear: "2005",
-    durationMs: 185000,
+    releaseYear: null,
+    durationMs: 187_000,
     trackNumber: null,
     discNumber: null,
     albumTrackCount: null,
     albumTrackTitles: [],
     manualReplacementSearch: false,
     upgradeForJobId: null,
+  };
+
+  const lookupSpy = vi.spyOn(ytdlp, "lookupVideo").mockResolvedValue({
+    id: "QU8QLHraFk4",
+    title: "Cheetah Sisters (Original)",
+    url: "https://www.youtube.com/watch?v=QU8QLHraFk4",
+    channel: "Disney Music",
+    durationSec: 187,
+    liveStatus: "",
+  });
+  const songSpy = vi.spyOn(youtubeSongSearch, "search").mockResolvedValue([
+    {
+      id: "QU8QLHraFk4",
+      title: "Cheetah Sisters",
+      artists: ["The Cheetah Girls"],
+      album: "The Cheetah Girls",
+      durationSec: 187,
+      cover: null,
+    },
+  ]);
+  const videoSpy = vi.spyOn(ytdlp, "search").mockResolvedValue([
+    {
+      id: "QU8QLHraFk4",
+      title: "Duplicate Video",
+      url: "https://www.youtube.com/watch?v=QU8QLHraFk4",
+      channel: "Channel",
+      durationSec: 187,
+      liveStatus: "",
+    },
+    {
+      id: "AbCdEfGhIjK",
+      title: "Cheetah Sisters (Live)",
+      url: "https://www.youtube.com/watch?v=AbCdEfGhIjK",
+      channel: "Concert Clips",
+      durationSec: 210,
+      liveStatus: "",
+    },
+  ]);
+  t.onTestFinished(() => {
+    vi.restoreAllMocks();
   });
 
-  assert.deepEqual(
-    results.map((entry) => entry.id),
-    ["dz-cover", "dz-1"],
+  const fromUrl = await ytdlpSource.tracks.manualSearch(
+    track,
+    "https://www.youtube.com/watch?v=QU8QLHraFk4&list=RD123",
   );
-  assert.ok(queries.includes('artist:"Гражданская Оборона" track:"Дембельская"'));
+  assert.equal(lookupSpy.mock.calls[0]?.[0], "https://www.youtube.com/watch?v=QU8QLHraFk4");
+  assert.equal(fromUrl.length, 1);
+  assert.equal(fromUrl[0]?.id, "QU8QLHraFk4");
+
+  await assert.rejects(
+    ytdlpSource.tracks.manualSearch(track, "https://www.youtube.com/playlist?list=PL123"),
+    /single YouTube/i,
+  );
+  await assert.rejects(
+    ytdlpSource.tracks.manualSearch(track, "https://evil.example/watch?v=QU8QLHraFk4"),
+    /single YouTube/i,
+  );
+
+  lookupSpy.mockResolvedValueOnce({
+    id: "QU8QLHraFk4",
+    title: "Live Stream",
+    url: "https://www.youtube.com/watch?v=QU8QLHraFk4",
+    channel: "Live",
+    durationSec: null,
+    liveStatus: "is_live",
+  });
+  await assert.rejects(
+    ytdlpSource.tracks.manualSearch(track, "https://youtu.be/QU8QLHraFk4"),
+    /Live streams/i,
+  );
+
+  const fromText = await ytdlpSource.tracks.manualSearch(track, "custom query");
+  assert.equal(songSpy.mock.calls[0]?.[0], "custom query");
+  assert.equal(videoSpy.mock.calls[0]?.[0], "custom query");
+  assert.deepEqual(
+    fromText.map((entry) => entry.id),
+    ["QU8QLHraFk4", "AbCdEfGhIjK"],
+  );
+
+  const stored = searchService.storeManualMissingSearch({
+    jobId: "yt-job",
+    actorId: "user-1",
+    sourceOption: { id: "ytdlp", label: "yt-dlp", source: "ytdlp", input: ytdlpSource.manualInput },
+    query: "custom query",
+    found: fromText.map((raw) => ({ raw, selection: { source: "ytdlp", candidate: { raw } } })),
+  });
+  assert.equal(stored.results[0]?.previewable, true);
+  assert.equal(stored.results[0]?.badge, "YouTube Music");
+  assert.equal(stored.results[0]?.externalUrl, "https://music.youtube.com/watch?v=QU8QLHraFk4");
+  assert.equal(stored.results[1]?.badge, "YouTube");
+  assert.equal(stored.results[1]?.externalUrl, "https://www.youtube.com/watch?v=AbCdEfGhIjK");
+});
+
+test("manual qBittorrent search takes free text, skips auto filters, and returns release metadata", async (t) => {
+  dbOps.updateSettings({
+    integrations: {
+      prowlarr: { enabled: true, url: "http://prowlarr.local", apiKey: "prowlarr-key" },
+      qbittorrent: { enabled: true, url: "http://qbit.local" },
+      ytdlp: { enabled: false },
+    },
+    qualityProfile: {
+      order: ["flac-hires"],
+      enabled: ["flac-hires"],
+      cutoff: "flac-hires",
+    },
+  });
+  vi.spyOn(prowlarrClient, "getEnabledTorrentIndexers").mockResolvedValue([
+    {
+      id: 7,
+      name: "RED",
+      protocol: "torrent",
+      enabled: true,
+      enabledInProwlarr: true,
+      supportsSearch: true,
+      musicSearch: true,
+      categories: [3000],
+      priority: 10,
+    },
+  ]);
+  const searchSpy = vi.spyOn(prowlarrClient, "search").mockResolvedValue([
+    {
+      guid: "magnet:?xt=urn:btih:dead000",
+      title: "Glass Coast - Lowlands (2024) [MP3 320]",
+      size: 110_000_000,
+      files: 10,
+      grabs: 5,
+      publishDate: null,
+      downloadUrl: "",
+      magnetUrl: "magnet:?xt=urn:btih:dead000",
+      indexerId: 7,
+      indexer: "RED",
+      protocol: "torrent",
+      categories: [3000],
+      seeders: 0,
+    },
+    {
+      guid: "magnet:?xt=urn:btih:live111",
+      title: "Glass Coast - Lowlands (Deluxe) (2024) [FLAC 24bit]",
+      size: 620_000_000,
+      files: 14,
+      grabs: 42,
+      publishDate: null,
+      downloadUrl: "http://prowlarr.local/download?apikey=secret",
+      magnetUrl: "",
+      indexerId: 7,
+      indexer: "RED",
+      protocol: "torrent",
+      categories: [3000],
+      seeders: 14,
+    },
+  ]);
+  t.onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+
+  const tracker = trackerModule.downloadTracker;
+  const jobId = createTrackedJob(
+    tracker,
+    {
+      artistName: "Glass Coast",
+      trackName: "Tide",
+      albumName: "Lowlands",
+      albumMbid: "alb-1",
+      requestGroupId: "grp-1",
+    },
+    "manual-test",
+  );
+  const siblingId = createTrackedJob(
+    tracker,
+    {
+      artistName: "Glass Coast",
+      trackName: "Dune",
+      albumName: "Lowlands",
+      albumMbid: "alb-1",
+      requestGroupId: "grp-1",
+    },
+    "manual-test",
+  );
+  tracker.setFailed(jobId, "Automatic search found nothing");
+  tracker.setFailed(siblingId, "Automatic search found nothing");
+  const job = trackedJob(tracker, jobId);
+
+  assert.equal(searchService.countSiblingFailedAlbumTracks(job, "missing"), 1);
+  assert.equal(searchService.countSiblingFailedAlbumTracks(job, "replacement"), 0);
+
+  const response = await searchService.createManualMissingSearch({
+    job,
+    sourceId: "qbittorrent",
+    actorId: "user-1",
+    input: "Lowlands Deluxe",
+  });
+  assert.equal(searchSpy.mock.calls[0]?.[0], "Lowlands Deluxe");
+  assert.equal(response.results.length, 2);
+  assert.equal(response.results[0]?.title, "Glass Coast - Lowlands (Deluxe) (2024) [FLAC 24bit]");
+  assert.equal(response.results[0]?.seeders, 14);
+  assert.equal(response.results[0]?.indexer, "RED");
+  assert.equal(response.results[0]?.sizeBytes, 620_000_000);
+  assert.equal(response.results[0]?.qualityRank, 100);
+  // Raw indexer URLs carrying credentials must never leak to clients.
+  assert.equal(JSON.stringify(response).includes("apikey=secret"), false);
+  // Zero-seeder torrents stay visible after seeded ones.
+  assert.equal(response.results[1]?.seeders, 0);
+  assert.equal(response.results[1]?.format, "MP3");
 });

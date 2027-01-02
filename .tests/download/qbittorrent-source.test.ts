@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
-import fs, { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { access, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, test, vi, type TestContext } from "vite-plus/test";
@@ -19,10 +19,11 @@ const [
   state,
   { db },
   { dbOps },
-  { qbittorrentSource, removeSeededTorrents },
+  { qbittorrentSource, removeSeededTorrents, torrentSearches },
   { qbittorrentClient },
+  { prowlarrClient },
   { DownloadSourceError },
-  { processSourcePipelinePayload },
+  { processSourcePipelinePayload, resolveTrack },
   { downloadTracker },
 ] = await setupIsolatedBackend(
   "qbittorrent-source",
@@ -30,6 +31,7 @@ const [
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/services/qbittorrentSource.ts"),
   () => import("../../backend/services/qbittorrentClient.ts"),
+  () => import("../../backend/services/prowlarrClient.ts"),
   () => import("../../backend/services/download/downloadSource.ts"),
   () => import("../../backend/services/download/sourcePipeline.ts"),
   () => import("../../backend/services/downloadJobs/downloadTracker.ts"),
@@ -45,7 +47,7 @@ type Torrent = {
   tags: string;
   save_path: string;
   private?: boolean;
-  files: { name: string; size: number; priority: number }[];
+  files: { name: string; size: number; priority: number; progress?: number }[];
 };
 
 const MAGNET = "magnet:?xt=urn:btih:abc";
@@ -73,6 +75,8 @@ async function startFake() {
     releases: [] as Record<string, unknown>[],
     musicReleases: null as Record<string, unknown>[] | null,
     unavailable: new Set<string>(),
+    searches: [] as (string | null)[],
+    indexerFields: [] as { name: string; value?: unknown }[],
     added: [] as FormData[],
     duplicateStatus: null as 200 | 409 | null,
     started: [] as string[],
@@ -82,6 +86,8 @@ async function startFake() {
     deletedTags: [] as string[],
     failTagDeletion: false,
     onAdd: (_tag: string) => {},
+    onList: () => {},
+    onStart: (_torrent: Torrent) => {},
   };
   const rememberTags = (value: string) => {
     for (const tag of value.split(",").map((entry) => entry.trim()))
@@ -106,7 +112,10 @@ async function startFake() {
         response.writeHead(403);
         return response.end("Forbidden");
       }
-      if (url.pathname === "/api/v2/torrents/info") return json(response, fake.torrents);
+      if (url.pathname === "/api/v2/torrents/info") {
+        fake.onList();
+        return json(response, fake.torrents);
+      }
       if (url.pathname === "/api/v2/app/version") return response.end("v5.0.0");
       if (url.pathname === "/api/v2/torrents/files") {
         const torrent = byHash(url.searchParams.get("hash"));
@@ -129,7 +138,10 @@ async function startFake() {
         const hash = String(new URLSearchParams(payload.toString()).get("hashes") ?? "");
         fake.started.push(hash);
         const torrent = byHash(hash);
-        if (torrent) Object.assign(torrent, { state: "stalledUP", progress: 1 });
+        if (torrent) {
+          fake.onStart(torrent);
+          Object.assign(torrent, { state: "stalledUP", progress: 1 });
+        }
         return response.end();
       }
       if (url.pathname === "/api/v2/torrents/add") {
@@ -200,12 +212,14 @@ async function startFake() {
           enable: true,
           protocol: "torrent",
           supportsSearch: true,
+          fields: fake.indexerFields,
           capabilities: {
             categories: [{ id: 3000 }],
             musicSearchParams: ["q", "artist", "album"],
           },
         },
       ]);
+    if (url.pathname === "/api/v1/search") fake.searches.push(url.searchParams.get("query"));
     if (
       url.pathname === "/api/v1/search" &&
       fake.unavailable.has(String(url.searchParams.get("type")))
@@ -249,6 +263,7 @@ function release(
 
 beforeEach(async () => {
   resetDatabase(db);
+  torrentSearches.clear();
   fake = await startFake();
   folder = await mkdtemp(path.join(tmpdir(), "aurral-qbittorrent-"));
   const settings = dbOps.getSettings();
@@ -307,6 +322,7 @@ test("an album search prefers quality first, then more seeders within a quality 
     ["popular-flac", "flac", "unknown-seeders"],
   );
 
+  torrentSearches.clear();
   fake.musicReleases = [release("mp3", "Glass Coast - Lowlands (2020) [MP3 320]", 40)];
   const broader = await search({ currentTier: "mp3-320" });
   assert.deepEqual(
@@ -346,6 +362,7 @@ test("an album search falls back to the plain query when the artist/album query 
   );
   fake.musicReleases = null;
 
+  torrentSearches.clear();
   fake.unavailable.add("music");
   fake.unavailable.add("search");
   await assert.rejects(
@@ -353,6 +370,35 @@ test("an album search falls back to the plain query when the artist/album query 
     (error) =>
       error instanceof DownloadSourceError && /indexers being unavailable/.test(error.message),
   );
+});
+
+test("the tracks of an album share one search for each query, and a failed search runs again", async () => {
+  const trackSearches = () =>
+    ["First", "Second", "Third"].map((trackName) =>
+      processSourcePipelinePayload(
+        {
+          jobId: createTrackedJob(
+            downloadTracker,
+            { artistName: "Glass Coast", trackName, albumName: "Lowlands", durationMs: 1000 },
+            "qbittorrent-source",
+          ),
+          phase: "search",
+          source: "qbittorrent",
+        },
+        qbittorrentSource,
+        { failOrTryNextSource: async () => null },
+      ),
+    );
+  fake.unavailable = new Set(["music", "search"]);
+  await Promise.all(trackSearches());
+  const queries = [...new Set(fake.searches)];
+  assert.equal(queries.length, 2);
+
+  fake.searches = [];
+  fake.unavailable.clear();
+  await Promise.all(trackSearches());
+  await Promise.all(trackSearches());
+  assert.deepEqual(fake.searches, queries);
 });
 
 test("a download hands qBittorrent the torrent file, or the magnet Prowlarr's link redirects to, and moves on when qBittorrent already has it", async () => {
@@ -401,6 +447,52 @@ test("a download hands qBittorrent the torrent file, or the magnet Prowlarr's li
   assert.deepEqual(fake.deletedTags, [fake.offeredTags[2]]);
 });
 
+test.for([
+  { set: "both limits", ratio: 1.5, time: 4320, expected: ["1.5", "4320"] },
+  { set: "only a seed time", ratio: undefined, time: 4320, expected: [null, "4320"] },
+  { set: "zeros", ratio: 0, time: 0, expected: [null, null] },
+])(
+  "an indexer with $set in Prowlarr passes on only what is set, for automatic and manual picks",
+  async ({ ratio, time, expected }) => {
+    fake.indexerFields = [
+      { name: "torrentBaseSettings.seedRatio", value: ratio },
+      { name: "torrentBaseSettings.seedTime", value: time },
+    ];
+    // Prowlarr's indexer list is kept for a few minutes.
+    await prowlarrClient.listIndexers("torrent", { force: true });
+    const context = {
+      album: ALBUM,
+      directory: path.join(folder, "staging"),
+      signal: new AbortController().signal,
+    };
+    fake.releases = [release("automatic", "Glass Coast - Lowlands [FLAC]", 5)];
+    const [automatic] = await qbittorrentSource.albums.search(ALBUM, {
+      upgrade: null,
+      track: null,
+      denied: new Set(),
+      release: null,
+    });
+    const jobId = createTrackedJob(
+      downloadTracker,
+      { artistName: ALBUM.artist, trackName: "Tide", albumName: ALBUM.title },
+      "qbittorrent-source",
+    );
+    const [manual] = await qbittorrentSource.albums.manualSearch(
+      ALBUM,
+      resolveTrack({}, trackedJob(downloadTracker, jobId)),
+      "Glass Coast Lowlands",
+    );
+    assert.ok(automatic && manual);
+    for (const result of [automatic, manual])
+      await qbittorrentSource.albums.download({ result, ...context });
+
+    assert.deepEqual(
+      fake.added.map((form) => [form.get("ratioLimit"), form.get("seedingTimeLimit")]),
+      [expected, expected],
+    );
+  },
+);
+
 const hexHash = "0123456789abcdef0123456789abcdef01234567";
 const base32Hash = "AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH";
 
@@ -425,13 +517,13 @@ test("a duplicate magnet or torrent file reuses a completed Aurral import", asyn
     const magnetTorrent = existingTorrent("music, aurral-imported");
     fake.torrents = [fileTorrent, magnetTorrent];
     const magnet = `magnet:?xt=urn:btih:${hash}`;
-    assert.equal(await qbittorrentClient.addTorrent({ magnet }, "aurral-new"), true);
+    assert.equal(await qbittorrentClient.addTorrent({ magnet }, "aurral-new"), "aurral-new");
     assert.equal(magnetTorrent.tags, "music, aurral-imported, aurral-new");
   }
 
   fake.duplicateStatus = 200;
   const file = Buffer.from("d4:infod4:name8:Lowlandsee");
-  assert.equal(await qbittorrentClient.addTorrent({ file }, "aurral-file"), true);
+  assert.equal(await qbittorrentClient.addTorrent({ file }, "aurral-file"), "aurral-file");
   assert.equal(fileTorrent.tags, "aurral-imported, aurral-file");
 });
 
@@ -445,7 +537,7 @@ test("a duplicate never gives Aurral control of personal or unfinished torrents"
   ]) {
     fake.torrents = [torrent];
     const before = torrent.tags;
-    assert.equal(await qbittorrentClient.addTorrent({ magnet }, "aurral-new"), false);
+    assert.equal(await qbittorrentClient.addTorrent({ magnet }, "aurral-new"), null);
     assert.equal(torrent.tags, before);
   }
 });
@@ -503,6 +595,55 @@ test("status waits for the torrent, signs in again when its session ends, then l
   assert.equal((await qbittorrentClient.testConnection()).connected, false);
 });
 
+test.for(["stoppedUP", "pausedUP"])(
+  "a %s torrent with every file skipped wakes its job and lets it try another release",
+  async (state) => {
+    const id = "aurral-1";
+    const directory = path.join(folder, "staging");
+    const torrent = {
+      hash: "h1",
+      name: "Lowlands",
+      state,
+      progress: 0,
+      time_active: 69,
+      tags: id,
+      save_path: "/downloads",
+      files: [{ name: "Tide.flac", size: 5, priority: 0 }],
+    };
+    fake.torrents = [torrent];
+    assert.deepEqual(await qbittorrentSource.inFlight([id]), new Map());
+    await assert.rejects(qbittorrentSource.status({ id, directory }), /no selected files/);
+    torrent.files[0]!.priority = 1;
+    assert.deepEqual(await qbittorrentSource.status({ id, directory }), { done: false });
+  },
+);
+
+test("a second track selection cannot disable every file of an already narrowed torrent", async () => {
+  const id = "aurral-1";
+  const torrent = {
+    hash: "h1",
+    name: "Lowlands",
+    state: "downloading",
+    progress: 0,
+    tags: id,
+    save_path: "/downloads",
+    files: [
+      { name: "Tide.flac", size: 5, priority: 0 },
+      { name: "Night Drive.flac", size: 5, priority: 1 },
+    ],
+  };
+  fake.torrents = [torrent];
+  await assert.rejects(
+    qbittorrentSource.albums.files.keep({ id, paths: ["Missing.flac"] }),
+    /no selected files/,
+  );
+  assert.deepEqual(
+    torrent.files.map((file) => file.priority),
+    [0, 1],
+  );
+  assert.equal(torrent.state, "downloading");
+});
+
 test("status fails a torrent qBittorrent has kept active for an hour without receiving data, and lets a queued one wait", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 11, 7, 9, 0, 0) });
   const now = Date.UTC(2026, 11, 7, 9, 0, 0) / 1000;
@@ -526,6 +667,10 @@ test("status fails a torrent qBittorrent has kept active for an hour without rec
       (error) =>
         error instanceof DownloadSourceError &&
         error.message === "qBittorrent received no data for an hour",
+    );
+    assert.deepEqual(
+      await qbittorrentSource.status({ id: "aurral-1", directory, since: Date.now() - 60_000 }),
+      { done: false },
     );
     Object.assign(torrent, { state: "metaDL", progress: 0 });
     assert.deepEqual(await qbittorrentSource.inFlight(["aurral-1"]), new Map());
@@ -701,7 +846,11 @@ test("a stalled torrent records the release as tried, tries the next release, an
       time_active: 3600,
       last_activity: now - 3600,
     });
-    const nextTry = await processSourcePipelinePayload(pollStep, qbittorrentSource, helpers);
+    const nextTry = await processSourcePipelinePayload(
+      { ...pollStep, pollingSince: Date.now() - 3_600_000 },
+      qbittorrentSource,
+      helpers,
+    );
     assert.ok(nextTry && "phase" in nextTry && nextTry.phase === "download");
     assert.equal(nextTry.candidateIndex, 1);
     assert.deepEqual(fake.deleted, []);
@@ -792,10 +941,10 @@ test("cleanup removes Aurral download tags no torrent carries, but keeps its cle
 async function lowlandsTorrent(
   name = (title: string, place: number) => `0${place} ${title}`,
   extra: Partial<Torrent> = {},
+  titles = ["Tide", "Night Drive"],
 ) {
   const album = path.join(folder, "Glass Coast - Lowlands");
   await mkdir(album);
-  const titles = ["Tide", "Night Drive"];
   for (const [index, title] of titles.entries())
     await writeFlacFixture(
       path.join(album, `${name(title, index + 1)}.flac`),
@@ -819,6 +968,18 @@ async function lowlandsTorrent(
       })),
     });
 }
+
+const lowlandsTrackJob = () =>
+  createTrackedJob(
+    downloadTracker,
+    {
+      artistName: "Glass Coast",
+      trackName: "Night Drive",
+      albumName: "Lowlands",
+      durationMs: 1000,
+    },
+    "qbittorrent-source",
+  );
 
 async function runPipeline(start: Payload, last?: string) {
   const fail = async (_payload: Payload, _job: unknown, message: string) => {
@@ -1001,49 +1162,51 @@ test("discarding a private torrent clears its kept files", async () => {
   );
 });
 
-test("a finished torrent Aurral can't take files from fails with the cause and isn't downloaded again", async (t) => {
+test("a finished torrent whose files Aurral can't copy fails with the cause and isn't downloaded again", async (t) => {
   t.onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  const cases = [
-    {
-      prepare: () => rm(path.join(folder, "Glass Coast - Lowlands"), { recursive: true }),
-      error: /can't find .*Glass Coast - Lowlands.* Add a remote path mapping for qBittorrent/,
-    },
-    {
-      prepare: async () => {
-        const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
-        vi.spyOn(fs, "link").mockRejectedValue(full);
-        vi.spyOn(fs, "copyFile").mockRejectedValue(full);
-      },
-      error: /Aurral couldn't copy .*Night Drive\.flac: no space left on device$/,
-    },
-  ];
-  for (const { prepare, error } of cases) {
-    db.exec("DELETE FROM rejected_download_sources");
-    await rm(folder, { recursive: true, force: true });
-    await mkdir(folder);
-    fake.torrents = [];
-    fake.added = [];
-    fake.deleted = [];
-    await lowlandsTorrent();
-    await prepare();
-    const jobId = createTrackedJob(
-      downloadTracker,
-      { artistName: "Glass Coast", trackName: "Night Drive", albumName: "Lowlands" },
-      "qbittorrent-source",
-    );
-    const search = { jobId, phase: "search", source: "qbittorrent" } as const;
+  const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  vi.spyOn(fs, "link").mockRejectedValue(full);
+  vi.spyOn(fs, "copyFile").mockRejectedValue(full);
+  await lowlandsTorrent();
+  const jobId = lowlandsTrackJob();
+  const search = { jobId, phase: "search", source: "qbittorrent" } as const;
 
-    await assert.rejects(runPipeline(search), error);
-    await assert.rejects(runPipeline(search), /No matching album/);
-    assert.equal(fake.added.length, 1);
-    assert.deepEqual(fake.deleted, []);
-    assert.match(
-      fake.torrents.find((torrent) => torrent.hash === "h1")?.tags ?? "",
-      /aurral-rejected/,
+  await assert.rejects(
+    runPipeline(search),
+    /Aurral couldn't copy .*Night Drive\.flac: no space left on device$/,
+  );
+  await assert.rejects(runPipeline(search), /No matching album/);
+  assert.equal(fake.added.length, 1);
+  assert.deepEqual(fake.deleted, []);
+  assert.match(fake.torrents[0]?.tags ?? "", /aurral-rejected/);
+});
+
+test("Aurral adds no more torrents while it can't see a finished one, then takes the song from it", async () => {
+  await lowlandsTorrent(undefined, { hash: "5fac2723600ed4e3784feb464a216a43e5b98b96" });
+  fake.releases.push(release("other", "Glass Coast - Lowlands (2020) [MP3 320]", 50));
+  const album = path.join(folder, "Glass Coast - Lowlands");
+  await rename(album, `${album} elsewhere`);
+  const jobId = lowlandsTrackJob();
+  const search = { jobId, phase: "search", source: "qbittorrent" } as const;
+
+  for (const attempt of ["first", "second"]) {
+    await assert.rejects(
+      runPipeline(search),
+      /can't find .*Glass Coast - Lowlands\. Add a remote path mapping for qBittorrent/,
+      attempt,
     );
+    assert.equal(fake.added.length, 1, attempt);
   }
+  assert.match(fake.torrents[0]?.tags ?? "", /aurral-unreadable/);
+
+  await rename(`${album} elsewhere`, album);
+  fake.duplicateStatus = 409;
+  await runPipeline(search);
+  assert.equal(trackedJob(downloadTracker, jobId).status, "done");
+  assert.equal(fake.torrents.length, 1);
+  assert.doesNotMatch(fake.torrents[0]?.tags ?? "", /aurral-unreadable/);
 });
 
 test("a track request downloads the whole album when the file names don't show the track, and picks it by its tags", async () => {
@@ -1078,6 +1241,92 @@ test("a track request downloads the whole album when the file names don't show t
 });
 
 // A request for the second track of Lowlands, whose release has these tracks.
+const priorities = () => fake.torrents[0]?.files.map((file) => file.priority);
+
+for (const indexer of ["same", "another"] as const) {
+  for (const imported of [false, true]) {
+    test(`a second track from ${indexer} indexer's copy of ${imported ? "an imported" : "an unfinished"} torrent adds its file`, async () => {
+      await lowlandsTorrent(undefined, { hash: hexHash });
+      const offer = (guid: string) => {
+        fake.releases = fake.releases.map((entry) => ({
+          ...entry,
+          guid,
+          downloadUrl: undefined,
+          magnetUrl: `magnet:?xt=urn:btih:${hexHash}`,
+        }));
+      };
+      const request = (trackName: string) => ({
+        jobId: createTrackedJob(
+          downloadTracker,
+          { artistName: "Glass Coast", trackName, albumName: "Lowlands", durationMs: 1000 },
+          "qbittorrent-shared",
+        ),
+        phase: "search",
+        source: "qbittorrent" as const,
+      });
+
+      offer("first");
+      const first = request("Night Drive");
+      await runPipeline(first, imported ? undefined : "download");
+      assert.deepEqual(priorities(), [0, 1]);
+      const torrent = fake.torrents[0];
+      assert.ok(torrent);
+      if (!imported) Object.assign(torrent, { state: "downloading", progress: 0.4 });
+
+      if (indexer === "another") offer("second");
+      const second = request("Tide");
+      await runPipeline(second);
+      assert.deepEqual(priorities(), [1, 1]);
+      assert.equal(trackedJob(downloadTracker, second.jobId).status, "done");
+      assert.match(
+        String(trackedJob(downloadTracker, second.jobId).finalPath),
+        /Tide[^/]*\.flac$/u,
+      );
+      assert.equal(fake.added.length, 1);
+      assert.equal(fake.torrents.length, 1);
+      assert.equal(torrent.tags.split(",").filter((tag) => /aurral-\w{8}-/u.test(tag)).length, 1);
+    });
+  }
+}
+
+test("a finished torrent waits for a file that was just turned back on", async () => {
+  const torrent = existingTorrent("aurral-1");
+  fake.torrents = [torrent];
+  torrent.files = [{ name: "Tide.flac", size: 10, priority: 1, progress: 0.2 }];
+  assert.deepEqual(await qbittorrentSource.status({ id: "aurral-1", directory: folder }), {
+    done: false,
+  });
+});
+
+test("a finished torrent starts only once qBittorrent sees the file turned back on, so its seeding limit can't stop it", async () => {
+  const torrent = existingTorrent("aurral-1, aurral-imported");
+  fake.torrents = [torrent];
+  torrent.files = [
+    { name: "Tide.flac", size: 10, priority: 0, progress: 0 },
+    { name: "Night Drive.flac", size: 10, priority: 1, progress: 1 },
+  ];
+  let reads = 0;
+  fake.onList = () => {
+    if (torrent.files[0]?.priority === 1 && ++reads === 3) torrent.progress = 0.5;
+  };
+  const progressAtStart: number[] = [];
+  fake.onStart = ({ progress }) => progressAtStart.push(progress);
+  await qbittorrentSource.albums.files.keep({ id: "aurral-1", paths: ["Tide.flac"] });
+  assert.deepEqual(progressAtStart, [0.5]);
+});
+
+test("dropping a job on a torrent Aurral imported from keeps it seeding", async () => {
+  const torrent = existingTorrent("aurral-1, aurral-imported", 0.5);
+  fake.torrents = [torrent];
+  torrent.files = [
+    { name: "Night Drive.flac", size: 10, priority: 1, progress: 1 },
+    { name: "Tide.flac", size: 10, priority: 1, progress: 0.1 },
+  ];
+  await qbittorrentSource.discard("aurral-1");
+  assert.deepEqual(fake.deleted, []);
+  assert.deepEqual(priorities(), [1, 0]);
+});
+
 async function lowlandsAlbumJob(t: TestContext, titles: string[]) {
   await serveGroups(t, [
     brainzmashGroup({
@@ -1142,7 +1391,7 @@ for (const style of ["numbered", "scene", "underscored", "multi-disc-underscored
   });
 }
 
-test("an album attempt that joins a torrent another attempt narrowed leaves its picks alone", async (t) => {
+test("an album attempt that joins a torrent another attempt narrowed adds its own picks", async (t) => {
   await lowlandsTorrent();
   const first = await lowlandsAlbumJob(t, ["Tide", "Night Drive"]);
   const second = createTrackedJob(
@@ -1172,7 +1421,7 @@ test("an album attempt that joins a torrent another attempt narrowed leaves its 
   assert.equal(fake.added.length, 1);
   assert.deepEqual(
     fake.torrents[0]?.files.map((file) => file.priority),
-    [0, 1],
+    [1, 1],
   );
 });
 
@@ -1328,24 +1577,34 @@ test("an album attempt rejects a release whose named files lack the requested bo
   assert.equal(trackedJob(downloadTracker, jobId).status, "done");
 });
 
-test("an album attempt still selects only the requested track when the torrent is a shorter edition that includes it", async (t) => {
-  await lowlandsTorrent();
-  const jobId = await lowlandsAlbumJob(t, ["Tide", "Night Drive", "Afterglow"]);
+test.for([
+  { torrent: "is a shorter edition that includes it", third: [], picked: [0, 1] },
+  {
+    torrent: "labels another track as an instrumental",
+    third: ["Afterglow - Instrumental"],
+    picked: [0, 1, 0],
+  },
+])(
+  "an album attempt still selects only the requested track when the torrent $torrent",
+  async ({ third, picked }, t) => {
+    await lowlandsTorrent(undefined, {}, ["Tide", "Night Drive", ...third]);
+    const jobId = await lowlandsAlbumJob(t, ["Tide", "Night Drive", "Afterglow"]);
 
-  await runPipeline({
-    jobId,
-    phase: "search",
-    source: "qbittorrent",
-    albumGrab: true,
-    albumGroupJobIds: [jobId],
-    releaseMbid: "lowlands-release",
-  });
-  assert.deepEqual(
-    fake.torrents[0]?.files.map((file) => file.priority),
-    [0, 1],
-  );
-  assert.equal(trackedJob(downloadTracker, jobId).status, "done");
-});
+    await runPipeline({
+      jobId,
+      phase: "search",
+      source: "qbittorrent",
+      albumGrab: true,
+      albumGroupJobIds: [jobId],
+      releaseMbid: "lowlands-release",
+    });
+    assert.deepEqual(
+      fake.torrents[0]?.files.map((file) => file.priority),
+      picked,
+    );
+    assert.equal(trackedJob(downloadTracker, jobId).status, "done");
+  },
+);
 
 test("an album attempt keeps all files when another requested track might be in an opaque file", async (t) => {
   const album = path.join(folder, "Glass Coast - Lowlands");
