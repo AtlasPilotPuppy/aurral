@@ -25,6 +25,7 @@ import {
   resolveLocalNetworkBypassUser,
   resolveSessionUserFromToken,
   resolveProxyUser,
+  resolveUserFromApiKey,
 } from "./auth.ts";
 import type { getPlaylistStatusSnapshot } from "./playlists/playlistStatusSnapshot.ts";
 import type { ReadyQueueTrack } from "./queueTracks.ts";
@@ -87,7 +88,7 @@ type WebSocketClient = {
   id: string;
   ws: WebSocket;
   user: ClientUser | null;
-  authSource: "session" | "local-network-bypass" | null;
+  authSource: "session" | "api-key" | "local-network-bypass" | null;
   sessionToken?: string;
   subscriptions: Set<string>;
   connectedAt: number;
@@ -110,6 +111,10 @@ function rawDataByteLength(data: RawData): number {
   if (Array.isArray(data)) return data.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   return data.byteLength;
 }
+
+// Header only: a key in the URL would end up in access logs.
+const apiKeyUser = (req: IncomingMessage) =>
+  resolveUserFromApiKey(String(req.headers["x-api-key"] ?? "").trim());
 
 class WebSocketService extends EventEmitter {
   declare wss: WebSocketServer | null;
@@ -182,6 +187,8 @@ class WebSocketService extends EventEmitter {
       return { user, authSource: "session" as const, sessionToken };
     }
     if (!strict) {
+      user = apiKeyUser(req);
+      if (user) return { user, authSource: "api-key" as const, sessionToken: undefined };
       user = resolveLocalNetworkBypassUser({
         headers: req.headers,
         socket: req.socket,
@@ -485,6 +492,14 @@ class WebSocketService extends EventEmitter {
 
   disconnectSession(token: string) {
     return this.disconnect((client) => client.sessionToken === token, 4401, "Signed out");
+  }
+
+  disconnectApiKey(userId: number) {
+    return this.disconnect(
+      (client) => client.authSource === "api-key" && Number(client.user?.id) === userId,
+      4401,
+      "API key changed",
+    );
   }
 
   disconnect(matches: (client: WebSocketClient) => boolean, code: number, reason: string) {

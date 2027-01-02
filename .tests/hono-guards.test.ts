@@ -15,6 +15,7 @@ const [
   { db },
   { dbOps, userOps },
   { createSession },
+  { rotateUserApiKey },
   guards,
   { default: filesystem },
   { websocketService },
@@ -23,6 +24,7 @@ const [
   () => import("../backend/config/db-sqlite.ts"),
   () => import("../backend/db/helpers/index.ts"),
   () => import("../backend/config/session-helpers.ts"),
+  () => import("../backend/services/auth.ts"),
   () => import("../backend/middleware/guards.ts"),
   () => import("../backend/routes/filesystem.ts"),
   () => import("../backend/services/websocketService.ts"),
@@ -170,4 +172,42 @@ test("a request from another site never takes a no-auth path", async () => {
   const cover = await app.request(`/api/library/albums/1/cover?token=${token}`, foreign);
   assert.equal(await cover.text(), String(created.id));
   assert.equal(cover.headers.get("cross-origin-resource-policy"), "cross-origin");
+});
+
+test("the websocket accepts a personal API key from the header only", () => {
+  const created = userOps.createUser("hono-guards-socket-key", "password-hash");
+  assert.ok(created);
+  const apiKey = rotateUserApiKey(created.id);
+  assert.ok(apiKey);
+
+  const open = (headers: Record<string, string>, url = "/ws", strictSessionOnly = false) => {
+    type Socket = Parameters<typeof websocketService.handleConnection>[0];
+    type Upgrade = Parameters<typeof websocketService.handleConnection>[1];
+    let code: number | undefined;
+    const ws = {
+      readyState: 1,
+      bufferedAmount: 0,
+      on() {},
+      send() {},
+      close: (closeCode?: number) => (code = closeCode),
+    };
+    websocketService.handleConnection(
+      ws as unknown as Socket,
+      { url, headers: { host: "aurral.local:3001", ...headers }, socket: {} } as Upgrade,
+      { strictSessionOnly },
+    );
+    return { code, client: [...websocketService.clients].at(-1) };
+  };
+
+  const accepted = open({ "x-api-key": apiKey });
+  assert.equal(accepted.code, undefined);
+  assert.equal(accepted.client?.user?.id, created.id);
+  assert.equal(accepted.client?.authSource, "api-key");
+
+  assert.equal(open({ "x-api-key": "wrong" }).code, 4401);
+  assert.equal(open({}, `/ws?api_key=${apiKey}`).code, 4401);
+  assert.equal(open({ "x-api-key": apiKey }, "/ws", true).code, 4401);
+
+  assert.equal(websocketService.disconnectApiKey(created.id), 1);
+  websocketService.clients.clear();
 });

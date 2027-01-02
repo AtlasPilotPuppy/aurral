@@ -333,6 +333,7 @@ export default new Hono<AppEnv>()
   })
   .post("/me/api-key/rotate", requireAuth, requireUserAccount, (c) => {
     const apiKey = rotateUserApiKey(c.var.user.id);
+    if (apiKey) websocketService.disconnectApiKey(c.var.user.id);
     return apiKey ? c.json({ apiKey }, 200) : c.json({ error: "Failed to rotate API key" }, 500);
   })
   .get("/me/listening-history", requireAuth, requireUserAccount, (c) =>
