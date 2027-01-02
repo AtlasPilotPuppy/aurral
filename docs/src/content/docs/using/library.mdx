@@ -94,7 +94,7 @@ If an import or cleanup reports **No MusicBrainz match**, you can correct the fi
 
 Want Aurral to play a collection you organize yourself (like a Lidarr folder or hand-curated archive) without touching it? Add it under **Settings > Library > Add read-only**.
 
-Aurral leaves these files in place for playback, playlists and Flows. Following an artist or requesting missing tracks puts new downloads in the Library folder. To keep the source untouched, leave it read-only and skip **Move into Library**. In Docker, [mount the folder read-only](/getting-started/storage/#mount-a-read-only-folder) too.
+Downloads wait until the first scan of a new folder ends, so Aurral uses what the folder holds instead of downloading it. Aurral leaves these files in place for playback, playlists and Flows. Following an artist or requesting missing tracks puts new downloads in the Library folder. To keep the source untouched, leave it read-only and skip **Move into Library**. In Docker, [mount the folder read-only](/getting-started/storage/#mount-a-read-only-folder) too.
 
 Open a read-only folder under **Folders** to see its full path. **Remove folder** takes the music out of Aurral and leaves files on disk. Tracks needed by playlists and flows may download again. If the folder is inside the Library folder, **Manage folder** hands those files over to Aurral instead.
 

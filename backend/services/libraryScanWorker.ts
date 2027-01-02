@@ -209,6 +209,19 @@ export function hasCompletedLibraryScan(
   );
 }
 
+// A folder added again is unscanned: removing it took its files out of the index.
+const forgetFolderScansStmt = db.prepare<[string]>(
+  `UPDATE library_scan_runs SET status = 'superseded'
+   WHERE source = 'readonly' AND root_path = ? AND status = 'complete'`,
+);
+export const forgetReadOnlyFolderScans = (folder: string) => forgetFolderScansStmt.run(folder);
+
+// Until the first scan of a read-only folder ends, Aurral can't tell which
+// songs the folder already holds.
+export const isNewFolderScanActive = () =>
+  isLibraryScanActive() &&
+  readOnlyFolderPaths().some((folder) => !hasCompletedLibraryScan("readonly", folder));
+
 export function clearScheduledLibraryScan(jobId: number | null = null) {
   let cleared = false;
   while (!cleared) {

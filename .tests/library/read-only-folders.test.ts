@@ -15,6 +15,7 @@ import {
   setupIsolatedBackend,
 } from "../helpers/backendTestHarness.ts";
 import { writeFlacFixture } from "../helpers/flacFixture.ts";
+import { localDownloadWorker } from "../download/fixtures.ts";
 
 vi.mock("../../backend/services/metadataProviderBudget.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../backend/services/metadataProviderBudget.ts")>()),
@@ -370,4 +371,36 @@ test("playlists use a read-only file in place and download their own copy once t
   await processSystemTask({ kind: "read-only-folder-release", folders: [folder] });
   assert.equal(downloadTracker.getJob(reuse.jobId)!.status, "pending");
   assert.deepEqual(await fingerprint(filePath), before);
+});
+
+test("downloads wait for the first scan of a read-only folder, also when it is added again", async (t) => {
+  const folder = await makeFolder("added-again");
+  await makeTrack(folder, "Waiting Artist", "Waiting Album", "Waiting Song");
+  const track = { artistName: "Waiting Artist", trackName: "Waiting Song" };
+  const jobId = downloadTracker.addJob(track, `waiting-playlist-${process.pid}`);
+  assert.ok(jobId);
+  const worker = localDownloadWorker(downloadWorker);
+  vi.spyOn(worker, "start").mockResolvedValue(undefined);
+  const processed = vi.spyOn(worker, "processJob").mockResolvedValue(undefined);
+  worker.running = true;
+  t.onTestFinished(() => {
+    worker.stop();
+    vi.restoreAllMocks();
+  });
+
+  for (const round of ["added", "added again"]) {
+    processed.mockClear();
+    await callLibrary("POST", "/files/read-only-folders", { path: folder });
+    worker._startReadyJobs();
+    assert.equal(processed.mock.calls.length, 0, round);
+    assert.match(String(downloadTracker.getJob(jobId)?.error), /first scan of a read-only folder/);
+
+    await scanConfiguredLibrary({ changedPaths: [folder] });
+    worker._startReadyJobs();
+    assert.equal(processed.mock.calls.length, 1, round);
+    await worker.waitForIdle();
+
+    await callLibrary("DELETE", "/files/read-only-folders", { path: folder });
+    await scanConfiguredLibrary();
+  }
 });

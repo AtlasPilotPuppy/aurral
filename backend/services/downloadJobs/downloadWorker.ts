@@ -31,6 +31,7 @@ import {
 import { AURRAL_FLOWS_DIR, resolveDownloadRoot } from "../downloadPaths.ts";
 import { startDownloadPipelineWorker } from "../downloadPipelineWorker.ts";
 import { readOnlyFolderPaths } from "../libraryFolders.ts";
+import { isNewFolderScanActive } from "../libraryScanWorker.ts";
 import { WORKER_GROUP } from "../jobs/groups.ts";
 import { withLock } from "../jobs/queue.ts";
 import { isPlaylistOwnerActive } from "./playlistOwnerStatus.ts";
@@ -68,6 +69,7 @@ const DEFERRED_RECHECK_MS = 1000;
 const RESEARCH_BATCH_SIZE = 500;
 const REUSE_REPAIR_INTERVAL_MS = 30 * 60 * 1000;
 const PLAYLIST_BUSY_REASON = "Playlist mutation in progress";
+const NEW_FOLDER_REASON = "Waiting for the first scan of a read-only folder";
 const RELEASE_WAIT_REASON = "Waiting for metadata to read the album release";
 type WorkerSettings = ReturnType<DownloadWorker["getWorkerSettings"]>;
 type CurrentJob = Pick<
@@ -491,8 +493,9 @@ export class DownloadWorker {
         return;
       }
       this.ownerTurns.set(job.playlistType, ++this.turnCount);
-      if (this.blockedPlaylistTypes.has(job.playlistType)) {
-        downloadTracker.deferPendingToBack(job.id, PLAYLIST_BUSY_REASON, { keepRetryTier: true });
+      const wait = this._reasonToWait(job);
+      if (wait) {
+        downloadTracker.deferPendingToBack(job.id, wait, { keepRetryTier: true });
         this._scheduleProcessIn(DEFERRED_RECHECK_MS);
         return;
       }
@@ -502,6 +505,11 @@ export class DownloadWorker {
         promise: this._runJob(job, this.runGeneration),
       });
     }
+  }
+
+  _reasonToWait(job: DownloadJob) {
+    if (this.blockedPlaylistTypes.has(job.playlistType)) return PLAYLIST_BUSY_REASON;
+    return isNewFolderScanActive() ? NEW_FOLDER_REASON : null;
   }
 
   async _runJob(job: DownloadJob, runGeneration: number) {
